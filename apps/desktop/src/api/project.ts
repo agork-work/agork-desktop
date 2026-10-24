@@ -1,0 +1,32 @@
+import { invoke } from "@tauri-apps/api/core";
+import type { FileChange, FileEntry, ProjectInfo } from "./types";
+
+// Projetos recentes que ainda existem no disco, do mais recente para o mais antigo.
+export const listarProjetos = () => invoke<ProjectInfo[]>("list_projects");
+export const removerProjetoRecente = (path: string) => invoke<void>("remove_recent_project", { path });
+
+// Projeto atual, ou null quando nenhum está aberto.
+export const projetoAtual = () => invoke<ProjectInfo | null>("current_project");
+
+export const abrirProjetoPorCaminho = (path: string) =>
+  invoke<ProjectInfo>("open_project", { path });
+
+export const criarProjetoEm = (parent: string, name: string) =>
+  invoke<ProjectInfo>("create_project", { parent, name });
+
+// Abre o seletor nativo de pasta; null se o usuário cancelar.
+export const escolherPasta = () => invoke<string | null>("pick_folder");
+
+// path "" = raiz do projeto.
+export const listarDiretorio = (path: string) =>
+  invoke<FileEntry[]>("list_dir", { path });
+
+export const listarImagensDoProjeto = () => invoke<FileEntry[]>("list_project_images");
+export const lerImagemDoProjeto = (path: string) => invoke<number[]>("read_project_image", { path });
+
+export const lerArquivo = (path: string) => invoke<string>("read_file", { path });
+
+export const gravarArquivo = (path: string, content: string) =>
+  invoke<void>("write_file", { path, content });
+
+export const restaurarArquivos = (changes: FileChange[]) => invoke<void>("restore_files", { changes });

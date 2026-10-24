@@ -1,0 +1,318 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  ActionIcon,
+  Alert,
+  Autocomplete,
+  Avatar,
+  Badge,
+  Box,
+  Button,
+  Group,
+  MultiSelect,
+  Paper,
+  SegmentedControl,
+  Select,
+  Stack,
+  Text,
+  TextInput,
+  Tooltip,
+} from "@mantine/core";
+import { IconPencil, IconPlus, IconTrash, IconUpload } from "@tabler/icons-react";
+import type { Agent, Role, Tool, ToolStatus } from "../api/types";
+import { FERRAMENTAS } from "../api/types";
+import { excluirAgente, listarModelosDaFerramenta, salvarAgente } from "../api/agents";
+import { lerPadroesAgente } from "../api/settings";
+import type { SkillInfo } from "../api/skills";
+import { useT, useTextoDoErro } from "./i18n";
+
+interface Props {
+  agents: Agent[];
+  onAgentsChange: (agents: Agent[]) => void;
+  skills: SkillInfo[];
+  roles: Role[];
+  roleNames: string[];
+  toolStatuses: ToolStatus[];
+  // Avisa quando há um formulário aberto, para o modal não descartá-lo com Esc ou clique fora.
+  onEditingChange?: (editing: boolean) => void;
+}
+
+const permissionOptions = [
+  { value: "plan", label: "Plan" },
+  { value: "accept-edits", label: "Accept edits" },
+  { value: "auto", label: "Auto" },
+];
+
+const effortOptions: { value: Agent["effort"]; label: string }[] = [
+  { value: "low", label: "Low" },
+  { value: "medium", label: "Medium" },
+  { value: "high", label: "High" },
+];
+
+const avatarOptions = [
+  { id: "robot", label: "Robot", face: "🤖", color: "blue" },
+  { id: "fox", label: "Fox", face: "🦊", color: "orange" },
+  { id: "owl", label: "Owl", face: "🦉", color: "grape" },
+  { id: "cat", label: "Cat", face: "🐱", color: "pink" },
+  { id: "astronaut", label: "Astronaut", face: "👩‍🚀", color: "cyan" },
+  { id: "alien", label: "Alien", face: "👽", color: "lime" },
+  { id: "plant", label: "Plant", face: "🌱", color: "green" },
+  { id: "lightning", label: "Lightning", face: "⚡️", color: "yellow" },
+];
+
+const emptyAgent: Agent = { id: "", name: "", avatar: "robot", role: "", tool: null, model: "", effort: "medium", skills: [], permission: "plan", issues: [] };
+
+function AvatarAgente({ value, size = "md" }: { value: string; size?: "md" | "lg" }) {
+  const t = useT();
+  const avatarValue = value || "robot";
+  const option = avatarOptions.find((avatar) => avatar.id === avatarValue) ?? avatarOptions[0];
+  const importedImage = avatarValue.startsWith("data:image/");
+  return (
+    <Avatar size={size} radius="xl" color={option.color} aria-label={importedImage ? t("Imported avatar") : t(option.label)}>
+      {importedImage
+        ? <img src={avatarValue} alt="" draggable={false} style={{ display: "block", width: "100%", height: "100%", objectFit: "cover" }} />
+        : option.face}
+    </Avatar>
+  );
+}
+
+// Lista, cria, edita e exclui agentes. O backend valida e devolve as pendências em `issues`.
+export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleNames, toolStatuses, onEditingChange }: Props) {
+  const t = useT();
+  const textoDoErro = useTextoDoErro();
+  const [draft, setDraft] = useState<Agent | null>(null);
+  const [modelOptions, setModelOptions] = useState<string[]>([]);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const selectedTool = draft?.tool;
+
+  useEffect(() => {
+    let canceled = false;
+    setModelOptions([]);
+    if (!selectedTool) {
+      setModelsLoading(false);
+      return () => { canceled = true; };
+    }
+    setModelsLoading(true);
+    void listarModelosDaFerramenta(selectedTool)
+      .then((models) => { if (!canceled) setModelOptions(models); })
+      .catch(() => { if (!canceled) setModelOptions([]); })
+      .finally(() => { if (!canceled) setModelsLoading(false); });
+    return () => { canceled = true; };
+  }, [selectedTool]);
+
+  const editing = draft !== null;
+  useEffect(() => {
+    onEditingChange?.(editing);
+    return () => onEditingChange?.(false);
+  }, [editing, onEditingChange]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const avatarInput = useRef<HTMLInputElement>(null);
+
+  const toolLabel = (tool: Tool | null) => FERRAMENTAS.find((item) => item.valor === tool)?.rotulo ?? t("Tool not set");
+  const permissionLabel = (permission: Agent["permission"]) => t(permissionOptions.find((option) => option.value === permission)?.label ?? permission);
+  const effortLabel = (effort: Agent["effort"]) => t(effortOptions.find((option) => option.value === effort)?.label ?? effort);
+  const inheritedSkills = roles.find((role) => role.name.trim().toLowerCase() === draft?.role.trim().toLowerCase())?.skills ?? [];
+
+  const startNew = async () => {
+    setError(null);
+    try {
+      const defaults = await lerPadroesAgente();
+      setDraft({ ...emptyAgent, tool: defaults.tool, permission: defaults.permission });
+    } catch {
+      setDraft({ ...emptyAgent });
+    }
+  };
+
+  const set = <K extends keyof Agent>(key: K, value: Agent[K]) => setDraft((current) => current && { ...current, [key]: value });
+
+  const save = async () => {
+    if (!draft) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const saved = await salvarAgente(draft);
+      onAgentsChange(draft.id ? agents.map((agent) => agent.id === saved.id ? saved : agent) : [...agents, saved]);
+      setDraft(null);
+    } catch (e) {
+      setError(textoDoErro(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (id: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await excluirAgente(id);
+      onAgentsChange(agents.filter((agent) => agent.id !== id));
+      if (draft?.id === id) setDraft(null);
+    } catch (e) {
+      setError(textoDoErro(e));
+    } finally {
+      setBusy(false);
+      setConfirmDelete(null);
+    }
+  };
+
+  const toolOptions = FERRAMENTAS.map(({ valor, rotulo }) => {
+    const installed = toolStatuses.find((status) => status.tool === valor)?.installed;
+    return { value: valor, label: installed === false ? t("{tool} (not installed)", { tool: rotulo }) : rotulo };
+  });
+
+  return (
+    <Stack gap="xs">
+      {error && <Alert color="red" variant="light" withCloseButton onClose={() => setError(null)}>{error}</Alert>}
+
+      {agents.length === 0 && !draft && <Text className="settings-empty" size="sm" c="dimmed">{t("No agents configured yet.")}</Text>}
+
+      {agents.map((agent) => draft?.id === agent.id ? null : (
+        <Paper key={agent.id} className="settings-item-row" p="sm" radius="md" withBorder>
+          <Group justify="space-between" wrap="nowrap" align="flex-start">
+            <Group miw={0} flex={1} wrap="nowrap" align="center" gap="sm">
+              <AvatarAgente value={agent.avatar} />
+              <Box miw={0}>
+                <Text size="sm" fw={550} truncate>{agent.name}</Text>
+                <Text size="xs" c="dimmed" lineClamp={1}>{`${toolLabel(agent.tool)} · ${agent.model || t("Model not set")} · ${t("Effort: {effort}", { effort: effortLabel(agent.effort) })} · ${permissionLabel(agent.permission)}`}</Text>
+                {agent.issues.length > 0 && <Text size="xs" c="orange" lineClamp={2}>{t("Incomplete: {issues}", { issues: agent.issues.map((issue) => t(issue)).join(", ") })}</Text>}
+              </Box>
+            </Group>
+            <Group gap={4} wrap="nowrap" flex="0 0 auto">
+              <Badge variant="light" color={agent.issues.length ? "orange" : "gray"} flex="0 0 auto">{agent.role || t("No role")}</Badge>
+              <Tooltip label={t("Edit agent")}>
+                <ActionIcon variant="subtle" color="gray" aria-label={t("Edit {name}", { name: agent.name })} onClick={() => { setError(null); setDraft({ ...agent }); }} disabled={busy}><IconPencil size={16} /></ActionIcon>
+              </Tooltip>
+              {confirmDelete === agent.id ? (
+                <Button size="compact-xs" color="red" onClick={() => void remove(agent.id)} loading={busy} onBlur={() => setConfirmDelete(null)} autoFocus>{t("Delete?")}</Button>
+              ) : (
+                <Tooltip label={t("Delete agent")}>
+                  <ActionIcon variant="subtle" color="red" aria-label={t("Delete {name}", { name: agent.name })} onClick={() => setConfirmDelete(agent.id)} disabled={busy}><IconTrash size={16} /></ActionIcon>
+                </Tooltip>
+              )}
+            </Group>
+          </Group>
+        </Paper>
+      ))}
+
+      {draft ? (
+        <Paper className="settings-item-row" p="md" radius="md" withBorder>
+          <Text size="sm" fw={600} mb="sm">{draft.id ? (draft.name ? t("Edit {name}", { name: draft.name }) : t("Edit agent")) : t("New agent")}</Text>
+          <Stack gap="sm">
+            <Group align="center" wrap="nowrap">
+              <AvatarAgente value={draft.avatar} size="lg" />
+              <Stack gap={4}>
+                <Text size="sm" fw={500}>Avatar</Text>
+                <Group gap={4}>
+                  {avatarOptions.map((avatar) => (
+                    <Tooltip key={avatar.id} label={t(avatar.label)}>
+                      <ActionIcon
+                        variant={draft.avatar === avatar.id ? "light" : "subtle"}
+                        color={avatar.color}
+                        size="lg"
+                        radius="xl"
+                        aria-label={t("{name} avatar", { name: t(avatar.label) })}
+                        onClick={() => set("avatar", avatar.id)}
+                      >
+                        <Avatar size="md" radius="xl" color={avatar.color}>{avatar.face}</Avatar>
+                      </ActionIcon>
+                    </Tooltip>
+                  ))}
+                </Group>
+                <input
+                  ref={avatarInput}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  hidden
+                  onChange={(event) => {
+                    const file = event.currentTarget.files?.[0];
+                    event.currentTarget.value = "";
+                    if (!file) return;
+                    if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(file.type)) {
+                      setError(t("Choose a PNG, JPEG, WebP, or GIF image for the avatar."));
+                      return;
+                    }
+                    if (file.size > 2 * 1024 * 1024) {
+                      setError(t("Avatar images must be 2 MB or smaller."));
+                      return;
+                    }
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                      if (typeof reader.result === "string") set("avatar", reader.result);
+                      else setError(t("Could not read the avatar image."));
+                    };
+                    reader.onerror = () => setError(t("Could not read the avatar image."));
+                    reader.readAsDataURL(file);
+                  }}
+                />
+                <Button size="compact-xs" variant="subtle" leftSection={<IconUpload size={14} />} onClick={() => avatarInput.current?.click()}>
+                  {t("Import image")}
+                </Button>
+              </Stack>
+            </Group>
+            <Group grow align="flex-start">
+              <TextInput label={t("Name")} required placeholder={t("e.g. Planner")} value={draft.name} onChange={(event) => set("name", event.currentTarget.value)} />
+              <Autocomplete label={t("Role")} placeholder={t("e.g. Developer")} data={roleNames} value={draft.role} onChange={(value) => set("role", value)} />
+            </Group>
+            <Group grow align="flex-start">
+              <Select
+                label={t("Tool")}
+                placeholder={t("Choose a harness")}
+                data={toolOptions}
+                value={draft.tool}
+                onChange={(value) => {
+                  const tool = value as Tool | null;
+                  setDraft((current) => current && { ...current, tool, model: tool === current.tool ? current.model : "" });
+                }}
+              />
+              <Autocomplete
+                label={t("Model")}
+                placeholder={t("e.g. claude-sonnet-5-5")}
+                data={modelOptions}
+                value={draft.model}
+                onChange={(value) => set("model", value)}
+                description={modelsLoading
+                  ? t("Loading available models…")
+                  : modelOptions.length > 0
+                    ? t("Detected models for {tool}; you can also enter another model.", { tool: toolLabel(draft.tool) })
+                    : draft.tool
+                      ? t("No model catalog is available for this tool; enter a model ID.")
+                      : t("Choose a tool to look for available models.")}
+              />
+            </Group>
+            <Group grow align="flex-start">
+              <Box>
+                <Text size="sm" fw={500} mb={4}>{t("Reasoning effort")}</Text>
+                <SegmentedControl value={draft.effort} onChange={(value) => set("effort", value as Agent["effort"])} data={effortOptions.map((option) => ({ ...option, label: t(option.label) }))} />
+              </Box>
+              <Box>
+                <Text size="sm" fw={500} mb={4}>{t("Permission")}</Text>
+                <SegmentedControl value={draft.permission} onChange={(value) => set("permission", value as Agent["permission"])} data={permissionOptions.map((option) => ({ ...option, label: t(option.label) }))} />
+              </Box>
+            </Group>
+            <Stack gap={4}>
+              <MultiSelect label={t("Agent-specific skills")} description={t("Optional additions for this agent; role skills are inherited automatically.")} placeholder={t("No agent-specific skills")} searchable data={skills.map((skill) => ({ value: skill.name, label: `/${skill.name}` }))} value={draft.skills} onChange={(value) => set("skills", value)} />
+              {draft.role.trim() && (
+                <Group gap={4}>
+                  <Text size="xs" c="dimmed">{t("Inherited from {role}:", { role: draft.role.trim() })}</Text>
+                  {inheritedSkills.length > 0
+                    ? inheritedSkills.map((skill) => <Badge key={skill} size="xs" variant="light" color="blue">/{skill}</Badge>)
+                    : <Text size="xs" c="dimmed">{t("No skills assigned to this role")}</Text>}
+                </Group>
+              )}
+            </Stack>
+            <Text size="xs" c="dimmed">{t("An agent can be saved incomplete, but it only joins a workflow once it has a role, a tool and a model.")}</Text>
+            <Group justify="flex-end" gap="xs">
+              <Button variant="subtle" onClick={() => setDraft(null)} disabled={busy}>{t("Cancel")}</Button>
+              <Button onClick={() => void save()} loading={busy} disabled={!draft.name.trim()}>{t("Save agent")}</Button>
+            </Group>
+          </Stack>
+        </Paper>
+      ) : (
+        <Group>
+          <Button variant="light" leftSection={<IconPlus size={16} />} onClick={() => void startNew()}>{t("Add agent")}</Button>
+        </Group>
+      )}
+    </Stack>
+  );
+}

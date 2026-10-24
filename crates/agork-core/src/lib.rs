@@ -1,0 +1,15 @@
+//! Núcleo do agork: domínio, skills e regras que não dependem de interface nem de banco.
+
+pub mod domain;
+pub mod engine;
+pub mod project;
+pub mod roles;
+pub mod runner;
+pub mod settings;
+pub mod skills;
+
+pub use domain::*;
+pub use project::{Project, ProjectError};
+pub use roles::{Role, RoleError};
+pub use runner::{AgentEvent, AgentRunner, RunError, RunOutcome, RunRequest, Usage};
+pub use settings::{AgentDefaults, AgentLimit, Profile, SettingsError};

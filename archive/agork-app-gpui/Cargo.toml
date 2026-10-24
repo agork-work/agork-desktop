@@ -1,0 +1,30 @@
+[package]
+name = "agork-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agork-core.workspace = true
+agork-store.workspace = true
+agork-adapters.workspace = true
+gpui = "=0.2.2"
+gpui-component = "=0.5.1"
+alacritty_terminal = "=0.26.0"
+gpui-component-assets = "=0.5.1"
+
+# Pacote .deb (cargo-deb). Dependências de sistema usadas pela interface GPUI e pelo cofre de
+# senhas (Secret Service); a lista ainda precisa ser validada numa instalação Linux limpa.
+[package.metadata.deb]
+name = "agork"
+section = "devel"
+priority = "optional"
+maintainer = "Agork <agork@localhost>"
+copyright = "2026, Agork"
+extended-description = "Orquestrador de agentes de IA: agentes com papel, workflows, skills e integração com Claude Code, Codex e Antigravity."
+depends = "libc6, libxkbcommon0, libxkbcommon-x11-0, libxcb1, libwayland-client0, libfontconfig1, libfreetype6, libdbus-1-3"
+assets = [
+    ["target/release/agork-app", "usr/bin/agork", "755"],
+    ["packaging/linux/agork.desktop", "usr/share/applications/agork.desktop", "644"],
+]

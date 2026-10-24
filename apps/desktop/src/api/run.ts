@@ -1,0 +1,17 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { RunEvent } from "./types";
+
+// Progresso sai pelo evento run-event; start_run só confirma o início.
+export const iniciarExecucao = (request: string, selectedAgent?: string, chatOnly = false) =>
+  invoke<void>("start_run", { request, selectedAgent: selectedAgent ?? null, chatOnly });
+
+// Responde à aprovação pendente do plano.
+export const decidirPlano = (approved: boolean, feedback: string) =>
+  invoke<void>("decide_plan", { approved, feedback });
+
+export const cancelarExecucao = () => invoke<void>("cancel_run");
+
+export function ouvirRunEvent(tratar: (evento: RunEvent) => void): Promise<UnlistenFn> {
+  return listen<RunEvent>("run-event", (evento) => tratar(evento.payload));
+}

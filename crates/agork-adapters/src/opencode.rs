@@ -1,0 +1,198 @@
+//! Adaptador do OpenCode CLI para execuções não interativas (`opencode run --format json`).
+
+use agork_core::{
+    AgentEvent, AgentRunner, PermissionMode, RunError, RunOutcome, RunRequest, Tool, Usage,
+};
+use serde_json::{json, Value};
+
+use crate::process::{check_status, find_executable, run_streaming_with_env};
+
+pub struct OpenCodeRunner;
+
+impl AgentRunner for OpenCodeRunner {
+    fn tool(&self) -> Tool {
+        Tool::OpenCode
+    }
+
+    fn run(
+        &self,
+        request: &RunRequest,
+        on_event: &mut dyn FnMut(AgentEvent),
+    ) -> Result<RunOutcome, RunError> {
+        let program = find_executable("opencode", Tool::OpenCode)?;
+        let args = build_args(request);
+        let permissions = permission_config(request.permission);
+        let permission_json = permissions.to_string();
+        let env = [("OPENCODE_PERMISSION", permission_json.as_str())];
+        let mut result = StreamResult::default();
+
+        let process = run_streaming_with_env(
+            &program,
+            &args,
+            &request.working_dir,
+            &request.cancel,
+            &env,
+            |line| {
+                for event in parse_line(line) {
+                    result.record(&event);
+                    on_event(event);
+                }
+            },
+        )?;
+
+        if let Some(message) = result.error.take() {
+            return Err(RunError::Failed {
+                code: process.status.code().filter(|code| *code != 0).or(Some(1)),
+                stderr: message,
+            });
+        }
+        check_status(process)?;
+
+        if result.final_text.is_empty() {
+            return Err(RunError::Protocol(
+                "OpenCode terminou sem emitir texto de resposta".into(),
+            ));
+        }
+
+        Ok(RunOutcome {
+            session_id: result.session_id.or_else(|| request.session_id.clone()),
+            final_text: result.final_text,
+            usage: result.usage,
+        })
+    }
+}
+
+/// Monta o comando headless. O prompt inclui o papel e as skills pois são gerenciados pelo Agork.
+pub fn build_args(request: &RunRequest) -> Vec<String> {
+    let mut args = vec!["run".into(), "--format".into(), "json".into()];
+    if !request.model.trim().is_empty() {
+        args.extend(["--model".into(), request.model.trim().into()]);
+    }
+    args.extend(["--variant".into(), request.effort.as_str().into()]);
+    if let Some(session) = request
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|session| !session.is_empty())
+    {
+        args.extend(["--session".into(), session.into()]);
+    }
+    if request.permission == PermissionMode::Auto {
+        args.push("--auto".into());
+    }
+    args.push(prompt_for(request));
+    args
+}
+
+fn prompt_for(request: &RunRequest) -> String {
+    let mut parts = Vec::new();
+    if !request.role.trim().is_empty() {
+        parts.push(format!("Papel do agente: {}", request.role.trim()));
+    }
+    if !request.skills.is_empty() {
+        parts.push(format!("Skills relevantes: {}.", request.skills.join(", ")));
+    }
+    parts.push(request.prompt.clone());
+    parts.join("\n\n")
+}
+
+/// As permissões ficam limitadas pelo modo escolhido no Agork; Auto usa o modo explícito do CLI.
+fn permission_config(mode: PermissionMode) -> Value {
+    match mode {
+        PermissionMode::Plan => json!({
+            "*": "deny",
+            "read": "allow",
+            "glob": "allow",
+            "grep": "allow",
+        }),
+        PermissionMode::AcceptEdits => json!({
+            "*": "deny",
+            "read": "allow",
+            "glob": "allow",
+            "grep": "allow",
+            "edit": "allow",
+        }),
+        PermissionMode::Auto => json!({ "*": "allow" }),
+    }
+}
+
+fn parse_line(line: &str) -> Vec<AgentEvent> {
+    let Ok(value) = serde_json::from_str::<Value>(line) else {
+        return Vec::new();
+    };
+    let mut events = Vec::new();
+    let event_type = value
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+
+    if event_type == "step_start" {
+        if let Some(session_id) = value.get("sessionID").and_then(Value::as_str) {
+            events.push(AgentEvent::SessionStarted(session_id.to_owned()));
+        }
+    }
+
+    let part = value.get("part").unwrap_or(&Value::Null);
+    match event_type {
+        "text" => {
+            if let Some(text) = part.get("text").and_then(Value::as_str) {
+                if !text.is_empty() {
+                    events.push(AgentEvent::Text(text.to_owned()));
+                }
+            }
+        }
+        "tool_use" => {
+            let name = part
+                .get("tool")
+                .and_then(Value::as_str)
+                .unwrap_or("tool")
+                .to_owned();
+            let summary = part
+                .get("state")
+                .and_then(|state| state.get("input"))
+                .map(Value::to_string)
+                .unwrap_or_default();
+            events.push(AgentEvent::ToolUse { name, summary });
+        }
+        "step_finish" => {
+            if let Some(tokens) = part.get("tokens") {
+                let usage = Usage {
+                    input_tokens: tokens.get("input").and_then(Value::as_u64).unwrap_or(0),
+                    output_tokens: tokens.get("output").and_then(Value::as_u64).unwrap_or(0),
+                };
+                events.push(AgentEvent::Usage(usage));
+            }
+        }
+        "error" => {
+            let message = value
+                .get("error")
+                .and_then(|error| error.get("message").or(Some(error)))
+                .and_then(Value::as_str)
+                .unwrap_or("erro reportado pelo OpenCode")
+                .to_owned();
+            events.push(AgentEvent::Error(message));
+        }
+        _ => {}
+    }
+    events
+}
+
+#[derive(Default)]
+struct StreamResult {
+    session_id: Option<String>,
+    final_text: String,
+    usage: Usage,
+    error: Option<String>,
+}
+
+impl StreamResult {
+    fn record(&mut self, event: &AgentEvent) {
+        match event {
+            AgentEvent::SessionStarted(id) => self.session_id = Some(id.clone()),
+            AgentEvent::Text(text) => self.final_text.push_str(text),
+            AgentEvent::Usage(usage) => self.usage = *usage,
+            AgentEvent::Error(message) => self.error = Some(message.clone()),
+            AgentEvent::ToolUse { .. } | AgentEvent::Limit { .. } => {}
+        }
+    }
+}

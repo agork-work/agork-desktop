@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <title>Agork</title>
+  <style>
+    .structure { stroke: #20242B; }
+    .hub { fill: #20242B; }
+    @media (prefers-color-scheme: dark) {
+      .structure { stroke: #E8EAF0; }
+      .hub { fill: #E8EAF0; }
+    }
+  </style>
+  <g class="structure" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M26 34h18c13 0 15 13 24 22" />
+    <path d="M26 64h27" />
+    <path d="M26 94h18c13 0 15-13 24-22" />
+    <path d="M69 64h39" />
+  </g>
+  <g fill="#6678F5">
+    <circle cx="23" cy="34" r="11" />
+    <circle cx="23" cy="64" r="11" />
+    <circle cx="23" cy="94" r="11" />
+  </g>
+  <circle class="hub" cx="64" cy="64" r="17" />
+  <circle cx="64" cy="64" r="8" fill="#6678F5" />
+  <path d="M99 50 113 64 99 78" stroke="#6678F5" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

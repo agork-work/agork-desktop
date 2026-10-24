@@ -1,0 +1,293 @@
+//! Leitura e escrita de arquivos dentro do projeto aberto.
+//!
+//! Toda entrada passa por `Project::resolve`, que recusa caminhos absolutos, `..` e qualquer
+//! coisa que saia da raiz. Aqui só se acrescenta a listagem e a conversão de erros.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use agork_core::Project;
+
+use crate::dto::FileEntryDto;
+use crate::erro::ErroApp;
+
+/// Nome de pasta que nunca aparece na listagem.
+const PASTA_IGNORADA: &str = ".git";
+
+/// Lista uma pasta do projeto. `""` é a raiz. Pastas vêm primeiro, depois ordem alfabética.
+pub fn listar_pasta(projeto: &Project, caminho: &str) -> Result<Vec<FileEntryDto>, ErroApp> {
+    let pasta = resolver(projeto, caminho)?;
+    if !pasta.is_dir() {
+        return Err(ErroApp::new(
+            "files.not_a_directory",
+            format!("não é uma pasta: {caminho}"),
+        )
+        .param("path", caminho));
+    }
+    let relativo = projeto.display_path(&pasta);
+
+    let mut entradas = Vec::new();
+    for entrada in fs::read_dir(&pasta).map_err(erro_de_arquivo)? {
+        let entrada = entrada.map_err(erro_de_arquivo)?;
+        let nome = entrada.file_name().to_string_lossy().into_owned();
+        if nome == PASTA_IGNORADA {
+            continue;
+        }
+        let path = if relativo.is_empty() {
+            nome.clone()
+        } else {
+            format!("{relativo}/{nome}")
+        };
+        let is_dir = entrada.path().is_dir();
+        entradas.push(FileEntryDto {
+            name: nome,
+            path,
+            is_dir,
+        });
+    }
+
+    entradas.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    Ok(entradas)
+}
+
+/// Lista imagens existentes no projeto, inclusive em subpastas (exceto `.git`).
+pub fn listar_imagens(projeto: &Project) -> Result<Vec<FileEntryDto>, ErroApp> {
+    fn visitar(
+        projeto: &Project,
+        pasta: &str,
+        saida: &mut Vec<FileEntryDto>,
+    ) -> Result<(), ErroApp> {
+        let absoluto = if pasta.is_empty() {
+            projeto.root.clone()
+        } else {
+            resolver(projeto, pasta)?
+        };
+        for entrada in fs::read_dir(&absoluto).map_err(erro_de_arquivo)? {
+            let entrada = entrada.map_err(erro_de_arquivo)?;
+            let nome = entrada.file_name().to_string_lossy().into_owned();
+            if nome == PASTA_IGNORADA || entrada.file_type().map_err(erro_de_arquivo)?.is_symlink()
+            {
+                continue;
+            }
+            let relativo = if pasta.is_empty() {
+                nome.clone()
+            } else {
+                format!("{pasta}/{nome}")
+            };
+            let tipo = entrada.file_type().map_err(erro_de_arquivo)?;
+            if tipo.is_dir() {
+                visitar(projeto, &relativo, saida)?;
+            } else if tipo.is_file() && caminho_e_imagem(&relativo) {
+                saida.push(FileEntryDto {
+                    name: nome,
+                    path: relativo,
+                    is_dir: false,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn caminho_e_imagem(caminho: &str) -> bool {
+        PathBuf::from(caminho)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif"
+                )
+            })
+    }
+
+    let mut imagens = Vec::new();
+    visitar(projeto, "", &mut imagens)?;
+    Ok(imagens)
+}
+
+/// Lê uma imagem do projeto após validar que o caminho fica dentro da raiz.
+pub fn ler_imagem(projeto: &Project, caminho: &str) -> Result<Vec<u8>, ErroApp> {
+    let arquivo = resolver(projeto, caminho)?;
+    let tipo = fs::symlink_metadata(&arquivo)
+        .map_err(erro_de_arquivo)?
+        .file_type();
+    let canonical = arquivo.canonicalize().map_err(erro_de_arquivo)?;
+    if tipo.is_symlink() || !canonical.starts_with(&projeto.root) {
+        return Err(ErroApp::new(
+            "files.invalid_image",
+            "arquivo de imagem inválido",
+        ));
+    }
+    if !canonical.is_file()
+        || !canonical
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif"
+                )
+            })
+    {
+        return Err(ErroApp::new(
+            "files.invalid_image",
+            "arquivo de imagem inválido",
+        ));
+    }
+    fs::read(canonical).map_err(erro_de_arquivo)
+}
+
+/// Lê uma imagem local referenciada na resposta de um agente, dentro do projeto ou da pasta
+/// em que o Antigravity grava imagens geradas.
+pub fn ler_imagem_de_resposta(caminho: &str, raiz_projeto: Option<&Path>) -> Result<Vec<u8>, ErroApp> {
+    let arquivo = PathBuf::from(caminho).canonicalize().map_err(erro_de_arquivo)?;
+    let mut permitidas = Vec::new();
+    if let Some(raiz) = raiz_projeto.and_then(|root| root.canonicalize().ok()) {
+        permitidas.push(raiz);
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let raiz_antigravity = PathBuf::from(home).join(".gemini/antigravity-cli/brain");
+        if let Ok(raiz) = raiz_antigravity.canonicalize() { permitidas.push(raiz); }
+    }
+    if !permitidas.iter().any(|raiz| arquivo.starts_with(raiz)) {
+        return Err(ErroApp::new("files.invalid_image", "imagem fora das pastas permitidas"));
+    }
+    let metadata = fs::metadata(&arquivo).map_err(erro_de_arquivo)?;
+    if !metadata.is_file() || metadata.len() > 20 * 1024 * 1024 || !arquivo.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif")) {
+        return Err(ErroApp::new("files.invalid_image", "arquivo de imagem inválido"));
+    }
+    fs::read(arquivo).map_err(erro_de_arquivo)
+}
+
+/// Lê um arquivo de texto do projeto.
+pub fn ler_arquivo(projeto: &Project, caminho: &str) -> Result<String, ErroApp> {
+    let arquivo = projeto.resolve(caminho).map_err(erro_texto_projeto)?;
+    fs::read_to_string(arquivo).map_err(erro_de_arquivo)
+}
+
+/// Grava um arquivo de texto no projeto, substituindo o conteúdo anterior.
+pub fn gravar_arquivo(projeto: &Project, caminho: &str, conteudo: &str) -> Result<(), ErroApp> {
+    let arquivo = projeto.resolve(caminho).map_err(erro_texto_projeto)?;
+    fs::write(arquivo, conteudo).map_err(erro_de_arquivo)
+}
+
+/// Grava o plano de aprovação no diretório `plan` do projeto.
+pub fn gravar_plano(projeto: &Project, conteudo: &str) -> Result<String, ErroApp> {
+    let pasta = projeto.root.join("plan");
+    fs::create_dir_all(&pasta).map_err(erro_de_arquivo)?;
+    let nome = format!("plan-{}.md", chrono::Utc::now().format("%Y%m%d-%H%M%S-%f"));
+    let caminho = format!("plan/{nome}");
+    gravar_arquivo(projeto, &caminho, conteudo)?;
+    Ok(caminho)
+}
+
+/// Caminho absoluto de uma pasta do projeto. `""` vale a raiz.
+fn resolver(projeto: &Project, caminho: &str) -> Result<PathBuf, ErroApp> {
+    if caminho.is_empty() {
+        return Ok(projeto.root.clone());
+    }
+    projeto.resolve(caminho).map_err(erro_texto_projeto)
+}
+
+fn erro_texto_projeto(erro: agork_core::ProjectError) -> ErroApp {
+    ErroApp::from(erro)
+}
+
+fn erro_de_arquivo(erro: std::io::Error) -> ErroApp {
+    ErroApp::new("files.io", format!("erro de arquivo: {erro}")).param("detail", erro)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn projeto_temporario(rotulo: &str) -> (PathBuf, Project) {
+        let pai =
+            std::env::temp_dir().join(format!("agork-desktop-{rotulo}-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&pai).expect("cria diretório temporário");
+        let projeto = Project::create(&pai, "app").expect("cria projeto");
+        (pai, projeto)
+    }
+
+    #[test]
+    fn recusa_caminhos_que_saem_da_raiz() {
+        let (pai, projeto) = projeto_temporario("traversal");
+        fs::write(pai.join("segredo.txt"), "fora").expect("grava arquivo externo");
+
+        for caminho in ["../segredo.txt", "src/../../segredo.txt", "/etc/passwd"] {
+            assert!(
+                listar_pasta(&projeto, caminho).is_err(),
+                "listar: {caminho}"
+            );
+            assert!(ler_arquivo(&projeto, caminho).is_err(), "ler: {caminho}");
+            assert!(
+                gravar_arquivo(&projeto, caminho, "x").is_err(),
+                "gravar: {caminho}"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(pai.join("segredo.txt")).expect("lê o externo"),
+            "fora",
+            "o arquivo externo não pode ser alterado"
+        );
+
+        fs::remove_dir_all(&pai).ok();
+    }
+
+    #[test]
+    fn raiz_lista_pastas_primeiro_e_ignora_git() {
+        let (pai, projeto) = projeto_temporario("listagem");
+        fs::create_dir(projeto.root.join(".git")).expect("cria .git");
+        fs::create_dir(projeto.root.join("src")).expect("cria src");
+        fs::write(projeto.root.join("zeta.md"), "").expect("cria arquivo");
+        fs::write(projeto.root.join("Alfa.md"), "").expect("cria arquivo");
+
+        // `Project::create` já traz `.agork/` (pasta) e `AGENTS.md` (arquivo).
+        let entradas = listar_pasta(&projeto, "").expect("lista a raiz");
+        let nomes: Vec<(&str, bool)> = entradas
+            .iter()
+            .map(|e| (e.name.as_str(), e.is_dir))
+            .collect();
+        assert_eq!(
+            nomes,
+            vec![
+                (".agork", true),
+                ("src", true),
+                ("AGENTS.md", false),
+                ("Alfa.md", false),
+                ("zeta.md", false),
+            ]
+        );
+        assert_eq!(entradas[1].path, "src");
+
+        fs::remove_dir_all(&pai).ok();
+    }
+
+    #[test]
+    fn subpasta_lista_caminhos_relativos() {
+        let (pai, projeto) = projeto_temporario("subpasta");
+        fs::create_dir_all(projeto.root.join("src/modulos")).expect("cria pastas");
+        fs::write(projeto.root.join("src/main.rs"), "fn main() {}").expect("cria arquivo");
+
+        let entradas = listar_pasta(&projeto, "src").expect("lista src");
+        let caminhos: Vec<&str> = entradas.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(caminhos, vec!["src/modulos", "src/main.rs"]);
+
+        assert_eq!(
+            ler_arquivo(&projeto, "src/main.rs").expect("lê"),
+            "fn main() {}"
+        );
+        gravar_arquivo(&projeto, "src/main.rs", "fn main() { }").expect("grava");
+        assert_eq!(
+            ler_arquivo(&projeto, "src/main.rs").expect("lê de novo"),
+            "fn main() { }"
+        );
+
+        fs::remove_dir_all(&pai).ok();
+    }
+}

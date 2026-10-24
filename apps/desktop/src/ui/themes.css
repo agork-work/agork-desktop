@@ -1,0 +1,219 @@
+/*
+ * Agork maps each named preset to the complete Mantine semantic palette.
+ * Theme selectors live on :root so they also reach portaled modals and menus.
+ */
+:root {
+  --agork-chat-bg: var(--mantine-color-body);
+  --agork-chat-text: var(--mantine-color-text);
+  --agork-chat-message: var(--mantine-color-default);
+  --agork-chat-composer: var(--mantine-color-default);
+  --agork-chat-border: var(--mantine-color-default-border);
+  --agork-user-message: color-mix(in srgb, var(--mantine-primary-color-filled) 11%, var(--mantine-color-body));
+  --agork-user-border: color-mix(in srgb, var(--mantine-primary-color-filled) 24%, var(--mantine-color-default-border));
+}
+
+.sidebar-resize-handle {
+  position: absolute;
+  z-index: 10;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+
+.sidebar-resize-handle span {
+  width: 1px;
+  height: 36px;
+  border-radius: 2px;
+  background: transparent;
+  transition: background-color 120ms ease, height 120ms ease;
+}
+
+.sidebar-resize-handle:hover span,
+.sidebar-resize-handle:focus-visible span,
+.sidebar-resize-handle:active span {
+  height: 52px;
+  background: var(--mantine-primary-color-filled);
+}
+
+.sidebar-list-item {
+  border-radius: var(--mantine-radius-md);
+  overflow: hidden;
+}
+
+:root[data-agork-theme="claude-light"] {
+  color-scheme: light;
+  --mantine-color-body: #f7f5f0;
+  --mantine-color-text: #292724;
+  --mantine-color-default: #fffefa;
+  --mantine-color-default-hover: #f0eee8;
+  --mantine-color-default-color: #292724;
+  --mantine-color-default-border: #e5e1d8;
+  --mantine-color-dimmed: #77736d;
+  --mantine-color-placeholder: #8a867e;
+  --mantine-color-anchor: #b85d3e;
+  --mantine-primary-color-filled: #c76b4b;
+  --mantine-primary-color-filled-hover: #ad573a;
+  --mantine-primary-color-light: #f4e4dc;
+  --mantine-primary-color-light-hover: #eed8cc;
+  --mantine-primary-color-light-color: #8e452c;
+  --mantine-color-blue-text: var(--mantine-primary-color-filled);
+  --mantine-color-blue-filled: var(--mantine-primary-color-filled);
+  --mantine-color-blue-filled-hover: var(--mantine-primary-color-filled-hover);
+  --mantine-color-blue-light: var(--mantine-primary-color-light);
+  --mantine-color-blue-light-hover: var(--mantine-primary-color-light-hover);
+  --mantine-color-blue-light-color: var(--mantine-primary-color-light-color);
+  --mantine-color-blue-outline: var(--mantine-primary-color-filled);
+}
+
+:root[data-agork-theme="claude-dark"] {
+  color-scheme: dark;
+  --mantine-color-body: #262624;
+  --mantine-color-text: #eeede8;
+  --mantine-color-default: #302f2c;
+  --mantine-color-default-hover: #3a3935;
+  --mantine-color-default-color: #eeede8;
+  --mantine-color-default-border: #45443f;
+  --mantine-color-dimmed: #aaa79e;
+  --mantine-color-placeholder: #8e8b83;
+  --mantine-color-anchor: #e18a68;
+  --mantine-primary-color-filled: #d78361;
+  --mantine-primary-color-filled-hover: #e39574;
+  --mantine-primary-color-light: #43332c;
+  --mantine-primary-color-light-hover: #503a31;
+  --mantine-primary-color-light-color: #f0b49a;
+  --mantine-color-blue-text: var(--mantine-primary-color-filled);
+  --mantine-color-blue-filled: var(--mantine-primary-color-filled);
+  --mantine-color-blue-filled-hover: var(--mantine-primary-color-filled-hover);
+  --mantine-color-blue-light: var(--mantine-primary-color-light);
+  --mantine-color-blue-light-hover: var(--mantine-primary-color-light-hover);
+  --mantine-color-blue-light-color: var(--mantine-primary-color-light-color);
+  --mantine-color-blue-outline: var(--mantine-primary-color-filled);
+}
+
+:root[data-agork-theme="codex-light"] {
+  color-scheme: light;
+  --mantine-color-body: #ffffff;
+  --mantine-color-text: #171717;
+  --mantine-color-default: #f7f7f8;
+  --mantine-color-default-hover: #eeeeef;
+  --mantine-color-default-color: #242424;
+  --mantine-color-default-border: #e3e3e5;
+  --mantine-color-dimmed: #6b6b6b;
+  --mantine-color-placeholder: #8b8b8b;
+  --mantine-color-anchor: #087f5b;
+  --mantine-primary-color-filled: #0d8a63;
+  --mantine-primary-color-filled-hover: #087451;
+  --mantine-primary-color-light: #e1f3ec;
+  --mantine-primary-color-light-hover: #d2ecdf;
+  --mantine-primary-color-light-color: #075c42;
+  --mantine-color-blue-text: var(--mantine-primary-color-filled);
+  --mantine-color-blue-filled: var(--mantine-primary-color-filled);
+  --mantine-color-blue-filled-hover: var(--mantine-primary-color-filled-hover);
+  --mantine-color-blue-light: var(--mantine-primary-color-light);
+  --mantine-color-blue-light-hover: var(--mantine-primary-color-light-hover);
+  --mantine-color-blue-light-color: var(--mantine-primary-color-light-color);
+  --mantine-color-blue-outline: var(--mantine-primary-color-filled);
+}
+
+:root[data-agork-theme="codex-dark"] {
+  color-scheme: dark;
+  --mantine-color-body: #212121;
+  --mantine-color-text: #ececec;
+  --mantine-color-default: #2f2f2f;
+  --mantine-color-default-hover: #3a3a3a;
+  --mantine-color-default-color: #ececec;
+  --mantine-color-default-border: #414141;
+  --mantine-color-dimmed: #a0a0a0;
+  --mantine-color-placeholder: #777;
+  --mantine-color-anchor: #45b78e;
+  --mantine-primary-color-filled: #10a37f;
+  --mantine-primary-color-filled-hover: #16b58d;
+  --mantine-primary-color-light: #193c32;
+  --mantine-primary-color-light-hover: #214b3e;
+  --mantine-primary-color-light-color: #83d6b8;
+  --mantine-color-blue-text: var(--mantine-primary-color-filled);
+  --mantine-color-blue-filled: var(--mantine-primary-color-filled);
+  --mantine-color-blue-filled-hover: var(--mantine-primary-color-filled-hover);
+  --mantine-color-blue-light: var(--mantine-primary-color-light);
+  --mantine-color-blue-light-hover: var(--mantine-primary-color-light-hover);
+  --mantine-color-blue-light-color: var(--mantine-primary-color-light-color);
+  --mantine-color-blue-outline: var(--mantine-primary-color-filled);
+}
+
+:root[data-agork-theme="sublime-mariana"] {
+  color-scheme: dark;
+  --mantine-color-body: #263238;
+  --mantine-color-text: #d8dee9;
+  --mantine-color-default: #2e3d45;
+  --mantine-color-default-hover: #394a53;
+  --mantine-color-default-color: #d8dee9;
+  --mantine-color-default-border: #40515a;
+  --mantine-color-dimmed: #9aa7b1;
+  --mantine-color-placeholder: #81919c;
+  --mantine-color-anchor: #82aaff;
+  --mantine-primary-color-filled: #6699cc;
+  --mantine-primary-color-filled-hover: #79a8d5;
+  --mantine-primary-color-light: #344754;
+  --mantine-primary-color-light-hover: #3c5261;
+  --mantine-primary-color-light-color: #a9c5e5;
+  --mantine-color-blue-text: var(--mantine-primary-color-filled);
+  --mantine-color-blue-filled: var(--mantine-primary-color-filled);
+  --mantine-color-blue-filled-hover: var(--mantine-primary-color-filled-hover);
+  --mantine-color-blue-light: var(--mantine-primary-color-light);
+  --mantine-color-blue-light-hover: var(--mantine-primary-color-light-hover);
+  --mantine-color-blue-light-color: var(--mantine-primary-color-light-color);
+  --mantine-color-blue-outline: var(--mantine-primary-color-filled);
+}
+
+:root[data-agork-theme="claude-light"],
+:root[data-agork-theme="claude-dark"] {
+  --agork-chat-bg: var(--mantine-color-body);
+  --agork-chat-text: var(--mantine-color-text);
+  --agork-chat-message: var(--mantine-color-default);
+  --agork-chat-composer: var(--mantine-color-default);
+  --agork-chat-border: var(--mantine-color-default-border);
+}
+
+:root[data-agork-theme="codex-light"],
+:root[data-agork-theme="codex-dark"],
+:root[data-agork-theme="sublime-mariana"] {
+  --agork-chat-bg: var(--mantine-color-body);
+  --agork-chat-text: var(--mantine-color-text);
+  --agork-chat-message: var(--mantine-color-default);
+  --agork-chat-composer: var(--mantine-color-default);
+  --agork-chat-border: var(--mantine-color-default-border);
+}
+
+:root[data-agork-theme="light"] { color-scheme: light; }
+:root[data-agork-theme="dark"] { color-scheme: dark; }
+
+body {
+  background: var(--mantine-color-body);
+  color: var(--mantine-color-text);
+  font-family: var(--agork-font-family, "Fira Sans", sans-serif);
+  font-size: var(--agork-font-size, 14px);
+}
+
+.mantine-AppShell-root,
+.mantine-AppShell-main,
+.mantine-AppShell-navbar,
+.mantine-AppShell-aside,
+.mantine-AppShell-header {
+  color: var(--mantine-color-text);
+  background-color: var(--mantine-color-body);
+}
+
+.mantine-Modal-content,
+.mantine-Menu-dropdown,
+.mantine-Popover-dropdown,
+.mantine-Select-dropdown {
+  color: var(--mantine-color-text);
+  background-color: var(--mantine-color-default);
+  border-color: var(--mantine-color-default-border);
+}

@@ -1,0 +1,35 @@
+# Rust / Tauri build output
+/target/
+**/target/
+
+# JavaScript dependencies and build output
+**/node_modules/
+**/dist/
+**/.vite/
+**/.turbo/
+
+# Generated installers and release artifacts
+/dist/
+*.dmg
+*.AppImage
+*.deb
+*.rpm
+*.msi
+*.exe
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+.agork/
+
+# Logs and temporary files
+*.log
+*.tmp
+*.swp
+
+# Operating system and editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

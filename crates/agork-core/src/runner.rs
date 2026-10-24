@@ -1,0 +1,116 @@
+//! Contrato entre o agork e as ferramentas de IA (Claude Code, Codex, Antigravity, OpenCode, DeepSeek).
+//!
+//! Cada ferramenta implementa `AgentRunner` num crate de adaptadores. O motor de workflow só fala
+//! com este contrato, então não depende de nenhuma ferramenta específica.
+
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+use crate::domain::{PermissionMode, ReasoningEffort, Tool};
+
+/// Uma tarefa enviada a um agente.
+#[derive(Debug, Clone)]
+pub struct RunRequest {
+    pub tool: Tool,
+    /// Modelo na ferramenta (ex.: `claude-opus-5-5`).
+    pub model: String,
+    pub effort: ReasoningEffort,
+    /// Papel do agente, usado como prompt base.
+    pub role: String,
+    /// Nomes das skills do agente. Cada adaptador decide se entrega pelo mecanismo nativo
+    /// da ferramenta ou inclui o conteúdo no prompt.
+    pub skills: Vec<String>,
+    pub permission: PermissionMode,
+    /// Tarefa em si (pedido do usuário ou entrada vinda do nó anterior).
+    pub prompt: String,
+    /// Pasta de trabalho do projeto.
+    pub working_dir: PathBuf,
+    /// Sessão anterior a retomar, se o agente já trabalhou nesta tarefa.
+    pub session_id: Option<String>,
+    /// Sinalizado pelo usuário para cancelar a execução. Adaptadores devem verificar e encerrar
+    /// o processo filho quando estiver `true`.
+    pub cancel: Arc<AtomicBool>,
+}
+
+/// Uso de tokens informado pela ferramenta. Ausente quando a ferramenta não informa.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
+/// Evento normalizado emitido durante a execução, independente da ferramenta.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AgentEvent {
+    /// Sessão criada ou retomada; guarde o id para retomar depois.
+    SessionStarted(String),
+    /// Texto gerado pelo modelo (pode chegar em partes).
+    Text(String),
+    /// Chamada de ferramenta feita pelo agente (ler arquivo, rodar comando, editar).
+    ToolUse { name: String, summary: String },
+    /// Uso de tokens parcial ou final.
+    Usage(Usage),
+    /// Aviso de limite ou expiração de token, para notificar o usuário.
+    Limit { message: String },
+    /// Erro reportado pela ferramenta durante a execução.
+    Error(String),
+}
+
+/// Resultado final de uma execução.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunOutcome {
+    pub session_id: Option<String>,
+    /// Texto final do agente (última resposta).
+    pub final_text: String,
+    pub usage: Usage,
+}
+
+/// Motivo de falha de uma execução.
+#[derive(Debug)]
+pub enum RunError {
+    /// A ferramenta não está instalada ou não está no PATH.
+    NotInstalled { tool: Tool },
+    /// Falha ao iniciar o processo.
+    Spawn(std::io::Error),
+    /// O processo terminou com erro.
+    Failed { code: Option<i32>, stderr: String },
+    /// Cancelado pelo usuário.
+    Cancelled,
+    /// A saída da ferramenta não pôde ser interpretada.
+    Protocol(String),
+}
+
+impl fmt::Display for RunError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RunError::NotInstalled { tool } => {
+                write!(f, "{tool} não está instalado ou não está no PATH")
+            }
+            RunError::Spawn(error) => write!(f, "não foi possível iniciar a ferramenta: {error}"),
+            RunError::Failed { code, stderr } => match code {
+                Some(code) => write!(f, "a ferramenta terminou com código {code}: {stderr}"),
+                None => write!(f, "a ferramenta terminou por sinal: {stderr}"),
+            },
+            RunError::Cancelled => f.write_str("execução cancelada"),
+            RunError::Protocol(detail) => write!(f, "saída inesperada da ferramenta: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for RunError {}
+
+/// Implementado por cada adaptador de ferramenta.
+pub trait AgentRunner: Send + Sync {
+    /// Ferramenta que este adaptador executa.
+    fn tool(&self) -> Tool;
+
+    /// Executa a tarefa, bloqueando até o fim. Eventos são entregues por `on_event` enquanto a
+    /// ferramenta roda.
+    fn run(
+        &self,
+        request: &RunRequest,
+        on_event: &mut dyn FnMut(AgentEvent),
+    ) -> Result<RunOutcome, RunError>;
+}

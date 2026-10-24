@@ -1,0 +1,13 @@
+[package]
+name = "agork-adapters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agork-core = { version = "0.1.0", path = "../agork-core" }
+serde_json = "1.0.154"
+
+[dev-dependencies]
+uuid = { version = "1.26.1", features = ["v4"] }

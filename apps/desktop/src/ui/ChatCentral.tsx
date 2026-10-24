@@ -1,0 +1,782 @@
+import { Fragment, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import {
+  ActionIcon,
+  Alert,
+  Accordion,
+  Avatar,
+  Badge,
+  Box,
+  Button,
+  Divider,
+  Group,
+  Loader,
+  Menu,
+  Modal,
+  Popover,
+  Paper,
+  ScrollArea,
+  Stack,
+  Text,
+  Textarea,
+  UnstyledButton,
+} from "@mantine/core";
+import {
+  IconAt,
+  IconCheck,
+  IconClipboardCheck,
+  IconFile,
+  IconPaperclip,
+  IconPlayerStop,
+  IconPlus,
+  IconSend2,
+  IconSlash,
+  IconSparkles,
+  IconTerminal2,
+  IconUser,
+  IconX,
+  IconTrash,
+  IconArrowBackUp,
+} from "@tabler/icons-react";
+import { invoke } from "@tauri-apps/api/core";
+import { lerImagemDoProjeto, listarDiretorio, listarImagensDoProjeto, restaurarArquivos } from "../api/project";
+import { listarSkills, type SkillInfo } from "../api/skills";
+import { cancelarExecucao, decidirPlano, iniciarExecucao, ouvirRunEvent } from "../api/run";
+import { lerPerfil } from "../api/settings";
+import { FERRAMENTAS, type Agent, type FileChange, type FileEntry, type ProjectInfo, type RunEvent } from "../api/types";
+import { listarAgentes } from "../api/agents";
+import { useT, useTextoDoAviso, useTextoDoErro } from "./i18n";
+import type { ReactNode } from "react";
+import { avatarGuardavel, type ChatMessage } from "./chat-types";
+
+interface Props {
+  projetoAtual: ProjectInfo | null;
+  chatOnly: boolean;
+  messages: ChatMessage[];
+  setMessages: Dispatch<SetStateAction<ChatMessage[]>>;
+}
+
+interface PedidoEnfileirado { request: string; selectedAgentId?: string; chatOnly: boolean }
+
+function formatarInline(text: string, temProjeto: boolean): ReactNode[] {
+  const partes = text.split(/(!\[[^\]]*\]\((?:(?:https?:\/\/|file:\/\/|\/|\.\.?\/|~\/|data:image\/)[^)\n]+|[^)\n]+\.(?:png|jpe?g|gif|webp|bmp|avif)(?:[?#][^)]*)?)\)|`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|\*[^*]+\*|_[^_]+_|\[[^\]]+\]\([^)]+\))/gi);
+  return partes.map((part, index) => {
+    const image = part.match(/^!\[([^\]]*)\]\((.*?)(?:\s+"[^"]*")?\)$/s);
+    if (image) {
+      const source = image[2].trim();
+      if (/^https?:\/\//i.test(source) || /^data:image\//i.test(source)) {
+        return <img key={index} className="chat-image" src={source} alt={image[1]} loading="lazy" />;
+      }
+      if (/^file:\/\//i.test(source)) {
+        try { return <ImagemExterna key={index} source={decodeURIComponent(new URL(source).pathname)} alt={image[1]} />; } catch { return null; }
+      }
+      if (/^(?:\/|~\/)/.test(source)) {
+        const path = source.startsWith("~/") ? source.slice(2) : source;
+        return <ImagemExterna key={index} source={path} alt={image[1]} />;
+      }
+      if (temProjeto && /^(?:\.{1,2}\/)?[^:]+\.(?:png|jpe?g|gif|webp|bmp|avif)(?:[?#].*)?$/i.test(source)) {
+        return <ImagemDoProjeto key={index} path={source.replace(/^\.\//, "").replace(/[?#].*$/, "")} />;
+      }
+    }
+    if (part.startsWith("`") && part.endsWith("`")) return <code key={index}>{part.slice(1, -1)}</code>;
+    if ((part.startsWith("**") && part.endsWith("**")) || (part.startsWith("__") && part.endsWith("__"))) return <strong key={index}>{part.slice(2, -2)}</strong>;
+    if (part.startsWith("~~") && part.endsWith("~~")) return <del key={index}>{part.slice(2, -2)}</del>;
+    if ((part.startsWith("*") && part.endsWith("*")) || (part.startsWith("_") && part.endsWith("_"))) return <em key={index}>{part.slice(1, -1)}</em>;
+    const link = part.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+    if (link) {
+      if (/^file:\/\//i.test(link[2]) && /\.(png|jpe?g|gif|webp|bmp|avif)(?:\?.*)?$/i.test(link[2])) {
+        try { return <ImagemExterna key={index} source={decodeURIComponent(new URL(link[2]).pathname)} alt={link[1]} />; } catch { return link[1]; }
+      }
+      const allowed = /^(https?:\/\/|mailto:)/i.test(link[2]);
+      return allowed ? <a key={index} href={link[2]} target="_blank" rel="noreferrer">{link[1]}</a> : part;
+    }
+    return part;
+  });
+}
+
+function ImagemExterna({ source, alt }: { source: string; alt: string }) {
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    let objectUrl: string | null = null;
+    const extension = source.split(".").pop()?.toLowerCase();
+    const mime = ({ png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", avif: "image/avif" } as Record<string, string>)[extension ?? ""];
+    invoke<number[]>("read_chat_image", { path: source }).then((bytes) => {
+      if (!active || !mime) return;
+      objectUrl = URL.createObjectURL(new Blob([Uint8Array.from(bytes)], { type: mime }));
+      setSrc(objectUrl);
+    }).catch(() => {});
+    return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [source]);
+  return src ? <img className="chat-image" src={src} alt={alt} loading="lazy" /> : null;
+}
+
+function TextoFormatado({ text, temProjeto }: { text: string; temProjeto: boolean }) {
+  const linhas = text.split("\n");
+  const blocos: ReactNode[] = [];
+  let index = 0;
+  while (index < linhas.length) {
+    const line = linhas[index];
+    const fence = line.match(/^\s*```([^`]*)$/);
+    if (fence) {
+      const code: string[] = [];
+      index += 1;
+      while (index < linhas.length && !/^\s*```\s*$/.test(linhas[index])) code.push(linhas[index++]);
+      if (index < linhas.length) index += 1;
+      blocos.push(<pre key={`code-${index}`}><code>{code.join("\n")}</code></pre>);
+      continue;
+    }
+    const heading = line.match(/^\s{0,3}(#{1,6})\s+(.+)$/);
+    if (heading) {
+      const level = Math.min(heading[1].length, 4);
+      const content = formatarInline(heading[2], temProjeto);
+      if (level === 1) blocos.push(<h2 key={index}>{content}</h2>);
+      else if (level === 2) blocos.push(<h3 key={index}>{content}</h3>);
+      else if (level === 3) blocos.push(<h4 key={index}>{content}</h4>);
+      else blocos.push(<h5 key={index}>{content}</h5>);
+      index += 1;
+      continue;
+    }
+    if (/^\s*([-*_])\1\1+\s*$/.test(line)) {
+      blocos.push(<hr key={index} />);
+      index += 1;
+      continue;
+    }
+    if (/^\s*>/.test(line)) {
+      const quote: string[] = [];
+      while (index < linhas.length && /^\s*>/.test(linhas[index])) quote.push(linhas[index++].replace(/^\s*>\s?/, ""));
+      blocos.push(<blockquote key={`quote-${index}`}>{quote.map((value, i) => <Fragment key={i}>{formatarInline(value, temProjeto)}{i < quote.length - 1 && <br />}</Fragment>)}</blockquote>);
+      continue;
+    }
+    if (/^\s*\|/.test(line) && index + 1 < linhas.length && /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(linhas[index + 1])) {
+      const cells = (value: string) => value.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
+      const headers = cells(line);
+      index += 2;
+      const rows: string[][] = [];
+      while (index < linhas.length && /^\s*\|/.test(linhas[index])) rows.push(cells(linhas[index++]));
+      blocos.push(<Box className="chat-table-wrap" key={`table-${index}`}><table><thead><tr>{headers.map((cell, i) => <th key={i}>{formatarInline(cell, temProjeto)}</th>)}</tr></thead><tbody>{rows.map((row, rowIndex) => <tr key={rowIndex}>{headers.map((_, i) => <td key={i}>{formatarInline(row[i] ?? "", temProjeto)}</td>)}</tr>)}</tbody></table></Box>);
+      continue;
+    }
+    const unordered = line.match(/^\s*[-*+]\s+(.+)$/);
+    const ordered = line.match(/^\s*\d+[.)]\s+(.+)$/);
+    if (unordered || ordered) {
+      const isOrdered = Boolean(ordered);
+      const items: string[] = [];
+      while (index < linhas.length) {
+        const item = linhas[index].match(isOrdered ? /^\s*\d+[.)]\s+(.+)$/ : /^\s*[-*+]\s+(.+)$/);
+        if (!item) break;
+        items.push(item[1]);
+        index += 1;
+        while (index < linhas.length && /^\s{2,}\S/.test(linhas[index]) && !/^\s{2,}[-*+]\s+/.test(linhas[index])) {
+          items[items.length - 1] += ` ${linhas[index].trim()}`;
+          index += 1;
+        }
+      }
+      const content = items.map((item, i) => <li key={i}>{formatarInline(item, temProjeto)}</li>);
+      blocos.push(isOrdered ? <ol key={`list-${index}`}>{content}</ol> : <ul key={`list-${index}`}>{content}</ul>);
+      continue;
+    }
+    if (!line.trim()) { index += 1; continue; }
+    const paragraph: string[] = [];
+    // Tabelas válidas já foram tratadas acima. Uma barra vertical em texto comum não
+    // pode interromper o parágrafo, senão o loop não avança e trava a janela.
+    while (index < linhas.length && linhas[index].trim() && !/^\s*(#{1,6}\s|```|>|[-*+]\s+|\d+[.)]\s+)/.test(linhas[index])) paragraph.push(linhas[index++]);
+    blocos.push(<p key={`p-${index}`}>{paragraph.map((value, i) => <Fragment key={i}>{formatarInline(value, temProjeto)}{i < paragraph.length - 1 && <br />}</Fragment>)}</p>);
+  }
+  return <div className="chat-formatted">{blocos}</div>;
+}
+
+function ImagemDoProjeto({ path }: { path: string }) {
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    let objectUrl: string | null = null;
+    const extension = path.split(".").pop()?.toLowerCase();
+    const mime = ({ png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", avif: "image/avif" } as Record<string, string>)[extension ?? ""];
+    lerImagemDoProjeto(path).then((bytes) => {
+      if (!active || !mime) return;
+      objectUrl = URL.createObjectURL(new Blob([Uint8Array.from(bytes)], { type: mime }));
+      setSrc(objectUrl);
+    }).catch(() => {});
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [path]);
+  return src ? <img className="chat-image" src={src} alt={path} loading="lazy" /> : null;
+}
+
+function linhasDoDiff(original: string | null, atualizado: string | null): { tipo: "igual" | "removida" | "adicionada"; texto: string }[] {
+  const antes = original ? original.split("\n") : [];
+  const depois = atualizado ? atualizado.split("\n") : [];
+  if (antes.length > 900 || depois.length > 900) {
+    return [...antes.map((texto) => ({ tipo: "removida" as const, texto })), ...depois.map((texto) => ({ tipo: "adicionada" as const, texto }))];
+  }
+  const tabela = Array.from({ length: antes.length + 1 }, () => new Uint16Array(depois.length + 1));
+  for (let i = antes.length - 1; i >= 0; i -= 1) for (let j = depois.length - 1; j >= 0; j -= 1) {
+    tabela[i][j] = antes[i] === depois[j] ? tabela[i + 1][j + 1] + 1 : Math.max(tabela[i + 1][j], tabela[i][j + 1]);
+  }
+  const resultado: { tipo: "igual" | "removida" | "adicionada"; texto: string }[] = [];
+  let i = 0; let j = 0;
+  while (i < antes.length || j < depois.length) {
+    if (i < antes.length && j < depois.length && antes[i] === depois[j]) resultado.push({ tipo: "igual", texto: antes[i++] }), j++;
+    else if (i < antes.length && (j === depois.length || tabela[i + 1][j] >= tabela[i][j + 1])) resultado.push({ tipo: "removida", texto: antes[i++] });
+    else resultado.push({ tipo: "adicionada", texto: depois[j++] });
+  }
+  return resultado;
+}
+
+function ChangesCard({ changes, onUndo }: { changes: FileChange[]; onUndo: () => Promise<void> }) {
+  const t = useT();
+  const [expanded, setExpanded] = useState(false);
+  const [selected, setSelected] = useState<FileChange | null>(null);
+  const [undoing, setUndoing] = useState(false);
+  const additions = changes.reduce((sum, change) => sum + change.additions, 0);
+  const deletions = changes.reduce((sum, change) => sum + change.deletions, 0);
+  const undo = async () => { setUndoing(true); try { await onUndo(); } finally { setUndoing(false); } };
+  return (
+    <Paper className="chat-changes" withBorder radius="md" mt="sm">
+      <Group justify="space-between" p="sm" wrap="nowrap">
+        <Stack gap={2}>
+          <Text size="sm" fw={600}>{t("Edited {count} files", { count: changes.length })}</Text>
+          <Group gap="xs"><Text size="xs" c="green">+{additions}</Text><Text size="xs" c="red">-{deletions}</Text></Group>
+        </Stack>
+        <Group gap="xs" wrap="nowrap">
+          <Button size="xs" variant="subtle" color="gray" leftSection={<IconArrowBackUp size={14} />} onClick={() => void undo()} loading={undoing} disabled={changes.some((change) => change.diffAvailable === false)}>{t("Undo")}</Button>
+          <Button size="xs" variant="default" onClick={() => setSelected(changes[0] ?? null)}>{t("View changes")}</Button>
+        </Group>
+      </Group>
+      <Divider />
+      {(expanded ? changes : changes.slice(0, 3)).map((change) => (
+        <UnstyledButton key={change.path} className="chat-changes__file" onClick={() => setSelected(change)}>
+          <Text size="xs" truncate>{change.path}</Text>
+          <Group gap={6} wrap="nowrap"><Text size="xs" c="green">+{change.additions}</Text><Text size="xs" c="red">-{change.deletions}</Text></Group>
+        </UnstyledButton>
+      ))}
+      {changes.length > 3 && <Button variant="subtle" color="gray" size="compact-xs" px="sm" onClick={() => setExpanded((value) => !value)}>{expanded ? t("Show fewer files") : t("Show {count} more files", { count: changes.length - 3 })}</Button>}
+      <Modal opened={selected !== null} onClose={() => setSelected(null)} title={selected?.path} size="xl" centered>
+        {selected && (selected.diffAvailable === false
+          ? <Text size="sm" c="dimmed">{t("Diff is available until this chat is closed.")}</Text>
+          : <Box component="pre" className="chat-diff-code">{linhasDoDiff(selected.original, selected.updated).map((line, index) => <div key={index} className={`chat-diff-line chat-diff-line--${line.tipo}`}>{line.tipo === "adicionada" ? "+ " : line.tipo === "removida" ? "− " : "  "}{line.texto || " "}</div>)}</Box>)}
+      </Modal>
+    </Paper>
+  );
+}
+
+export function ChatCentral({ projetoAtual, chatOnly, messages, setMessages }: Props) {
+  const t = useT();
+  const textoDoErro = useTextoDoErro();
+  // O ouvinte de eventos da execução é registrado uma vez; lê o tradutor atual por aqui.
+  const tAtual = useRef(t);
+  tAtual.current = t;
+  const textoDoErroAtual = useRef(textoDoErro);
+  textoDoErroAtual.current = textoDoErro;
+  const textoDoAviso = useTextoDoAviso();
+  const textoDoAvisoAtual = useRef(textoDoAviso);
+  textoDoAvisoAtual.current = textoDoAviso;
+  const [draft, setDraft] = useState("");
+  const [files, setFiles] = useState<string[]>([]);
+  const [projectFiles, setProjectFiles] = useState<FileEntry[]>([]);
+  const [skills, setSkills] = useState<SkillInfo[]>([]);
+  const [agents, setAgents] = useState<Agent[]>([]);
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
+  const [running, setRunning] = useState(false);
+  const [eventsReady, setEventsReady] = useState(false);
+  const [profile, setProfile] = useState<{ name: string; avatar: string }>({ name: "", avatar: "" });
+  const [error, setError] = useState<string | null>(null);
+  const [suggestion, setSuggestion] = useState<"file" | "skill" | null>(null);
+  const [pendingPlan, setPendingPlan] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState("");
+  const [deciding, setDeciding] = useState(false);
+  const imagensAntesDaExecucao = useRef<{ root: string; paths: Set<string> } | null>(null);
+  const filaExecucao = useRef<PedidoEnfileirado[]>([]);
+  const iniciarPedidoRef = useRef<(prompt: string, selectedAgentId?: string, chatOnly?: boolean) => Promise<void>>(async () => {});
+  const proximoDaFilaRef = useRef<() => void>(() => {});
+  const mensagensAtuais = useRef(messages);
+  mensagensAtuais.current = messages;
+  const chatOnlyAtual = useRef(chatOnly);
+  chatOnlyAtual.current = chatOnly;
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  const selectedAgent = agents.find((agent) => agent.id === selectedAgentId) ?? null;
+  // Imagens de avatar não ficam na mensagem (ver avatarGuardavel): vêm do perfil ou do agente.
+  const agenteDaMensagem = (message: ChatMessage) =>
+    message.role === "assistant"
+      ? agents.find((agent) => agent.id === message.agentId) ?? agents.find((agent) => agent.name === message.name)
+      : undefined;
+  const avatarDaMensagem = (message: ChatMessage) =>
+    message.avatar ?? (message.role === "user" ? profile.avatar : agenteDaMensagem(message)?.avatar);
+
+  useEffect(() => {
+    listarAgentes().then(setAgents).catch(() => setAgents([]));
+  }, []);
+
+  useEffect(() => {
+    if (!chatOnly) setSelectedAgentId(null);
+  }, [chatOnly]);
+
+  useEffect(() => {
+    let mounted = true;
+    const refreshProfile = () => lerPerfil().then((current) => {
+      if (mounted) setProfile({ name: current.name, avatar: current.avatar ?? "" });
+    }).catch(() => {});
+    refreshProfile();
+    window.addEventListener("agork:profile-updated", refreshProfile);
+    return () => {
+      mounted = false;
+      window.removeEventListener("agork:profile-updated", refreshProfile);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!projetoAtual) {
+      setProjectFiles([]);
+      return;
+    }
+    listarDiretorio("")
+      .then((entries) => setProjectFiles(entries.filter((entry) => !entry.isDir)))
+      .catch(() => setProjectFiles([]));
+  }, [projetoAtual]);
+
+  useEffect(() => {
+    const atualizarSkills = () => listarSkills().then(setSkills).catch(() => setSkills([]));
+    atualizarSkills();
+    window.addEventListener("agork:skills-updated", atualizarSkills);
+    return () => window.removeEventListener("agork:skills-updated", atualizarSkills);
+  }, [projetoAtual]);
+
+  useEffect(() => {
+    // O listen resolve depois; se a limpeza vier antes (StrictMode), remove assim que resolver.
+    let unlisten: (() => void) | undefined;
+    let cancelado = false;
+    // Texto do modelo e avisos do Agork entram na última mensagem do assistente.
+    const acrescentar = (texto: string) =>
+      setMessages((current) => {
+        const last = current.at(-1);
+        if (last?.role === "assistant") {
+          return [...current.slice(0, -1), { ...last, text: `${last.text}\n${texto}` }];
+        }
+        return [...current, { role: "assistant", text: texto, name: "Agork" }];
+      });
+    ouvirRunEvent((event: RunEvent) => {
+      if (event.kind === "log") {
+        acrescentar(event.text);
+      } else if (event.kind === "notice") {
+        acrescentar(textoDoAvisoAtual.current(event));
+      } else if (event.kind === "agent") {
+        setMessages((current) => [...current, { role: "assistant", text: "", agentId: event.id, name: event.name, avatar: avatarGuardavel(event.avatar), model: event.model, tool: event.tool, agentRole: event.role }]);
+      } else if (event.kind === "tool-use") {
+        setMessages((current) => {
+          const last = current.at(-1);
+          if (!last || last.role !== "assistant") return current;
+          return [...current.slice(0, -1), { ...last, tools: [...(last.tools ?? []), { name: event.name, summary: event.summary }] }];
+        });
+      } else if (event.kind === "approval") {
+        if (!chatOnlyAtual.current) {
+          invoke<string>("save_plan", { content: event.plan }).then((path) => {
+            window.dispatchEvent(new CustomEvent("agork:plan-open", { detail: path }));
+          }).catch((failure) => setError(textoDoErroAtual.current(failure)));
+        }
+        setPendingPlan(event.plan);
+        setFeedback("");
+      } else if (event.kind === "node-started" || event.kind === "node-finished") {
+        // Workflow progress is rendered in PainelWorkflow.
+      } else {
+        setPendingPlan(null);
+        if (event.status === "completed" && imagensAntesDaExecucao.current && !chatOnlyAtual.current) {
+          const { root, paths: anteriores } = imagensAntesDaExecucao.current;
+          imagensAntesDaExecucao.current = null;
+          listarImagensDoProjeto().then((arquivos) => {
+            const novas = arquivos.map((arquivo) => arquivo.path).filter((path) => !anteriores.has(path));
+            if (novas.length) {
+              setMessages((current) => {
+                let index = -1;
+                for (let i = current.length - 1; i >= 0; i -= 1) {
+                  if (current[i].role === "assistant" && current[i].name !== "Agork") { index = i; break; }
+                }
+                const imagens = novas.map((path) => ({ root, path }));
+                if (index < 0) return [...current, { role: "assistant", text: "", name: "Agork", images: imagens }];
+                return current.map((message, messageIndex) => messageIndex === index
+                  ? { ...message, images: [...(message.images ?? []), ...imagens.filter((image) => !message.images?.some((saved) => saved.root === image.root && saved.path === image.path))] }
+                  : message);
+              });
+              setProjectFiles((current) => [...current, ...arquivos.filter((file) => novas.includes(file.path))]);
+            }
+          }).catch(() => {});
+        } else {
+          imagensAntesDaExecucao.current = null;
+        }
+        // Conclusão normal não precisa de mensagem; cancelamento, falha e avisos sim.
+        const changes = chatOnlyAtual.current ? [] : event.changes;
+        if (event.status !== "completed" || event.warnings.length > 0 || changes.length > 0) {
+          const traduzir = tAtual.current;
+          let texto = event.status === "completed" && changes.length > 0 && event.warnings.length === 0
+            ? ""
+            : event.status === "completed"
+            ? traduzir("Execução concluída")
+            : event.status === "cancelled"
+              ? traduzir("Execução cancelada")
+              : traduzir("Execução falhou: {reason}", { reason: event.error ? textoDoErroAtual.current(event.error) : event.text });
+          if (event.warnings.length > 0) texto += ` ${traduzir("(avisos: {warnings})", { warnings: event.warnings.join("; ") })}`;
+          setMessages((current) => [...current, { role: "assistant", text: texto, name: "Agork", changes: changes.length ? changes : undefined }]);
+        }
+        proximoDaFilaRef.current();
+      }
+    })
+      .then((stop) => {
+        if (cancelado) stop();
+        else {
+          unlisten = stop;
+          setEventsReady(true);
+        }
+      })
+      .catch((e) => {
+        setError(textoDoErro(e));
+        setEventsReady(false);
+      });
+    return () => {
+      cancelado = true;
+      unlisten?.();
+    };
+  }, []);
+
+  const token = useMemo(() => {
+    const match = draft.match(/(?:^|\s)([@/])([^\s]*)$/);
+    return match ? { trigger: match[1], query: match[2] } : null;
+  }, [draft]);
+
+  useEffect(() => {
+    setSuggestion(token ? (token.trigger === "@" ? "file" : "skill") : null);
+  }, [token]);
+
+  const fileMatches = projectFiles.filter((file) => file.path.toLowerCase().includes(token?.query.toLowerCase() ?? ""));
+  const skillMatches = skills.filter((skill) => skill.name.toLowerCase().includes(token?.query.toLowerCase() ?? ""));
+  const agentMatches = agents.filter((agent) => agent.issues.length === 0 && `${agent.name} ${agent.model}`.toLowerCase().includes(token?.query.toLowerCase() ?? ""));
+
+  const insertReference = (value: string) => {
+    if (!token) return;
+    setDraft((current) => current.replace(/(?:^|\s)([@/])([^\s]*)$/, (match) => {
+      const prefix = match.startsWith(" ") ? " " : "";
+      return `${prefix}${token.trigger}${value} `;
+    }));
+    setSuggestion(null);
+    textarea.current?.focus();
+  };
+
+  const attachFiles = async () => {
+    try {
+      const selected = await invoke<string[]>("pick_files");
+      if (selected.length) setFiles((current) => [...new Set([...current, ...selected])]);
+    } catch (e) {
+      setError(textoDoErro(e));
+    }
+  };
+
+  iniciarPedidoRef.current = async (prompt, agentId, isChatOnly) => {
+    imagensAntesDaExecucao.current = !isChatOnly && projetoAtual
+      ? { root: projetoAtual.root, paths: new Set((await listarImagensDoProjeto()).map((image) => image.path)) }
+      : null;
+    await iniciarExecucao(prompt, agentId, isChatOnly);
+  };
+
+  proximoDaFilaRef.current = () => {
+    const next = filaExecucao.current.shift();
+    if (!next) {
+      setRunning(false);
+      return;
+    }
+    const historico = next.chatOnly
+      ? mensagensAtuais.current
+        .filter((message) => message.role === "user" || (message.role === "assistant" && message.name !== t("Agork") && message.text.trim()))
+        .map((message) => `${message.role === "user" ? message.name || profile.name || t("Você") : message.name || t("Agork")}:\n${message.text}`)
+        .join("\n\n")
+      : "";
+    const prompt = historico
+      ? `Você está dando continuidade a uma conversa compartilhada. O histórico abaixo pode incluir respostas e trabalho iniciado por outros agentes. Leia-o como contexto de continuidade, identifique o objetivo atual e o que já foi feito, e prossiga a partir daí sem repetir etapas concluídas. Se faltar informação, pergunte ao usuário.\n\nHistórico da conversa:\n${historico}\n\nNova mensagem do usuário:\n${next.request}`
+      : next.request;
+    setRunning(true);
+    void iniciarPedidoRef.current(prompt, next.selectedAgentId, next.chatOnly).catch((failure) => {
+      filaExecucao.current = [];
+      setRunning(false);
+      setError(textoDoErroAtual.current(failure));
+    });
+  };
+
+  // Responde à aprovação pendente. Reprovar exige comentário, que volta ao primeiro agente.
+  const decide = async (approved: boolean) => {
+    const comment = feedback.trim();
+    if (!approved && !comment) return;
+    setDeciding(true);
+    try {
+      await decidirPlano(approved, comment);
+      setMessages((current) => [...current, { role: "user", text: approved ? t("Plano aprovado.") : `${t("Plano reprovado:")}\n${comment}`, avatar: avatarGuardavel(profile.avatar), name: profile.name }]);
+      setPendingPlan(null);
+      setFeedback("");
+      setError(null);
+    } catch (e) {
+      setError(textoDoErro(e));
+    } finally {
+      setDeciding(false);
+    }
+  };
+
+  const submit = async () => {
+    const text = draft.trim();
+    if (!text && files.length === 0) return;
+    if (!projetoAtual && !chatOnly) {
+      setError(t("Abra um projeto antes de enviar uma mensagem."));
+      return;
+    }
+    if (chatOnly && !selectedAgentId) {
+      setError(t("Use @ para marcar o agente com quem deseja conversar."));
+      return;
+    }
+    const request = [text, files.length ? `\n\n${t("Arquivos anexados:")}\n${files.map((file) => `- ${file}`).join("\n")}` : ""].join("").trim();
+    const historico = chatOnly
+      ? messages
+        .filter((message) => message.role === "user" || (message.role === "assistant" && message.name !== t("Agork") && message.text.trim()))
+        .map((message) => `${message.role === "user" ? message.name || profile.name || t("Você") : message.name || t("Agork")}:\n${message.text}`)
+        .join("\n\n")
+      : "";
+    const prompt = historico
+      ? `Você está dando continuidade a uma conversa compartilhada. O histórico abaixo pode incluir respostas e trabalho iniciado por outros agentes. Leia-o como contexto de continuidade, identifique o objetivo atual e o que já foi feito, e prossiga a partir daí sem repetir etapas concluídas. Se faltar informação, pergunte ao usuário.\n\nHistórico da conversa:\n${historico}\n\nNova mensagem do usuário:\n${request}`
+      : request;
+    setMessages((current) => [...current, { role: "user", text: request, avatar: avatarGuardavel(profile.avatar), name: profile.name }]);
+    setDraft("");
+    setFiles([]);
+    setError(null);
+    if (running) {
+      filaExecucao.current.push({ request, selectedAgentId: selectedAgentId ?? undefined, chatOnly });
+      return;
+    }
+    setRunning(true);
+    try {
+      await iniciarPedidoRef.current(prompt, selectedAgentId ?? undefined, chatOnly);
+    } catch (e) {
+      setRunning(false);
+      setError(textoDoErro(e));
+    }
+  };
+
+  return (
+    <Box className="chat-central">
+      <ScrollArea className="chat-central__history" type="auto" offsetScrollbars>
+        {messages.length === 0 ? (
+          <Stack className="chat-central__welcome" align="center" gap="sm">
+            <Avatar size={52} radius="xl" color="blue" variant="light"><IconSparkles size={24} /></Avatar>
+            <Text size="xl" fw={600}>{t("Em que posso ajudar?")}</Text>
+            <Text size="sm" c="dimmed" ta="center">{t("Descreva uma tarefa. Use @ para incluir arquivos e / para chamar uma skill.")}</Text>
+          </Stack>
+        ) : (
+          <Stack className="chat-central__messages" gap="lg">
+            {messages.map((message, index) => {
+              const agent = agenteDaMensagem(message);
+              const avatar = avatarDaMensagem(message);
+              const model = message.model ?? agent?.model;
+              const tool = message.tool ?? agent?.tool;
+              const role = message.agentRole ?? agent?.role;
+              const toolLabel = FERRAMENTAS.find((item) => item.valor === tool)?.rotulo ?? tool;
+              const avatarContent = (
+                <Avatar size={28} radius="xl" color={message.role === "user" ? "blue" : "grape"} src={avatar?.startsWith("data:image/") ? avatar : undefined}>
+                  {message.role === "user"
+                    ? message.name?.trim().slice(0, 1).toUpperCase() || <IconUser size={16} />
+                    : avatar && !avatar.startsWith("data:image/")
+                      ? ({ robot: "🤖", fox: "🦊", owl: "🦉", cat: "🐱", astronaut: "👩‍🚀", alien: "👽", plant: "🌱", lightning: "⚡️" } as Record<string, string>)[avatar] ?? message.name?.slice(0, 1).toUpperCase()
+                      : message.name?.slice(0, 1).toUpperCase()}
+                </Avatar>
+              );
+              return (
+              <Paper key={index} className={`chat-message chat-message--${message.role}`} p="md" radius="lg">
+                <Group justify="space-between" gap={6} mb={6}>
+                  <Group gap={6}>
+                  {agent ? (
+                    <Popover position="bottom-start" shadow="md" radius="md" withArrow>
+                      <Popover.Target>
+                        <UnstyledButton className="chat-agent-avatar-trigger" aria-label={`${message.name}: ${t("Agent details")}`}>
+                          {avatarContent}
+                        </UnstyledButton>
+                      </Popover.Target>
+                      <Popover.Dropdown className="chat-agent-card">
+                        <Stack gap="sm" align="center">
+                          <Avatar size={56} radius="xl" color="grape" src={avatar?.startsWith("data:image/") ? avatar : undefined}>
+                            {avatar && !avatar.startsWith("data:image/")
+                              ? ({ robot: "🤖", fox: "🦊", owl: "🦉", cat: "🐱", astronaut: "👩‍🚀", alien: "👽", plant: "🌱", lightning: "⚡️" } as Record<string, string>)[avatar] ?? message.name?.slice(0, 1).toUpperCase()
+                              : message.name?.slice(0, 1).toUpperCase()}
+                          </Avatar>
+                          <Text fw={600} ta="center">{message.name}</Text>
+                        </Stack>
+                        <Stack gap="xs" mt="md">
+                          <Group justify="space-between" gap="md" wrap="nowrap"><Text size="xs" c="dimmed">{t("Model")}</Text><Text size="xs" ta="right">{model || "—"}</Text></Group>
+                          <Group justify="space-between" gap="md" wrap="nowrap"><Text size="xs" c="dimmed">{t("Tool")}</Text><Text size="xs" ta="right">{toolLabel || "—"}</Text></Group>
+                          <Group justify="space-between" gap="md" wrap="nowrap"><Text size="xs" c="dimmed">{t("Role")}</Text><Text size="xs" ta="right">{role || "—"}</Text></Group>
+                        </Stack>
+                      </Popover.Dropdown>
+                    </Popover>
+                  ) : avatarContent}
+                  <Text size="xs" c="dimmed">{message.role === "user" ? message.name || t("Você") : message.name || t("Agork")}</Text>
+                  </Group>
+                  <ActionIcon variant="subtle" color="red" size="sm" aria-label={t("Excluir mensagem")} onClick={() => setMessages((current) => current.filter((_, messageIndex) => messageIndex !== index))}>
+                    <IconTrash size={14} />
+                  </ActionIcon>
+                </Group>
+                {message.role === "assistant" ? <TextoFormatado text={message.text} temProjeto={Boolean(projetoAtual)} /> : <Text size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "break-word", wordBreak: "normal" }}>{message.text}</Text>}
+                {!chatOnly && message.changes && message.changes.length > 0 && <ChangesCard changes={message.changes} onUndo={async () => {
+                  await restaurarArquivos(message.changes!);
+                  setMessages((current) => current.map((item, messageIndex) => messageIndex === index ? { ...item, changes: undefined } : item));
+                  listarDiretorio("").then((entries) => setProjectFiles(entries.filter((entry) => !entry.isDir))).catch(() => {});
+                }} />}
+                {message.images?.filter((image) => image.root === projetoAtual?.root).map((image) => <ImagemDoProjeto key={`${image.root}:${image.path}`} path={image.path} />)}
+                {message.tools && message.tools.length > 0 && (
+                  <Accordion className="chat-tool-accordion" variant="default" radius="md" mt="sm">
+                    <Accordion.Item value="tools">
+                      <Accordion.Control>
+                        <Group gap="xs" wrap="nowrap">
+                          <IconTerminal2 size={15} stroke={1.7} />
+                          <Text size="xs" fw={600}>{t("Comandos de checagem")}</Text>
+                          <Badge size="xs" variant="light" color="gray">{message.tools.length}</Badge>
+                        </Group>
+                      </Accordion.Control>
+                      <Accordion.Panel>
+                        <Stack gap={0}>
+                          {message.tools.map((tool, toolIndex) => (
+                            <Box className="chat-tool-item" key={`${tool.name}-${toolIndex}`}>
+                              <Text size="xs" fw={600}>{tool.name}</Text>
+                              {tool.summary && <Text size="xs" className="chat-tool-summary">{tool.summary}</Text>}
+                            </Box>
+                          ))}
+                        </Stack>
+                      </Accordion.Panel>
+                    </Accordion.Item>
+                  </Accordion>
+                )}
+              </Paper>
+              );
+            })}
+          </Stack>
+        )}
+        {running && (
+          <Group className="chat-central__activity" gap="xs" role="status" aria-live="polite">
+            <Loader size={16} color="blue" />
+            <Text size="sm" c="dimmed">{t("Processando…")}</Text>
+          </Group>
+        )}
+      </ScrollArea>
+
+      <Box className="chat-central__composer-wrap">
+        {error && <Alert color="red" mb="sm" withCloseButton onClose={() => setError(null)}>{error}</Alert>}
+        {pendingPlan !== null && (
+          <Paper className="chat-approval" p="sm" radius="lg" withBorder mb="sm">
+            <Group gap="xs" mb="xs">
+              <IconClipboardCheck size={18} />
+              <Text size="sm" fw={600}>{t("O plano aguarda sua aprovação")}</Text>
+            </Group>
+            <Textarea
+              autosize
+              minRows={1}
+              maxRows={5}
+              placeholder={t("Comentário para reprovar (o primeiro agente refaz o plano com ele)")}
+              value={feedback}
+              onChange={(event) => setFeedback(event.currentTarget.value)}
+              disabled={deciding}
+            />
+            <Group justify="flex-end" gap="xs" mt="xs">
+              <Button size="xs" variant="default" color="red" leftSection={<IconX size={14} />} onClick={() => void decide(false)} disabled={!feedback.trim()} loading={deciding}>
+                {t("Reprovar")}
+              </Button>
+              <Button size="xs" leftSection={<IconCheck size={14} />} onClick={() => void decide(true)} loading={deciding}>
+                {t("Aprovar")}
+              </Button>
+            </Group>
+          </Paper>
+        )}
+        <Paper className="chat-composer" p="sm" radius="lg" withBorder>
+          {selectedAgent && (
+            <Group gap="xs" mb="xs" className="chat-agent-selection">
+              <Avatar size={28} radius="xl" color="grape" src={selectedAgent.avatar.startsWith("data:image/") ? selectedAgent.avatar : undefined}>
+                {selectedAgent.avatar && !selectedAgent.avatar.startsWith("data:image/")
+                  ? ({ robot: "🤖", fox: "🦊", owl: "🦉", cat: "🐱", astronaut: "👩‍🚀", alien: "👽", plant: "🌱", lightning: "⚡️" } as Record<string, string>)[selectedAgent.avatar] ?? selectedAgent.name.slice(0, 1)
+                  : selectedAgent.name.slice(0, 1)}
+              </Avatar>
+              <Text size="xs" c="dimmed">{selectedAgent.name} · {selectedAgent.model}</Text>
+              <ActionIcon size="xs" variant="subtle" color="gray" aria-label={t("Remover agente") } onClick={() => setSelectedAgentId(null)}><IconX size={12} /></ActionIcon>
+            </Group>
+          )}
+          {files.length > 0 && (
+            <Group gap="xs" mb="xs" wrap="wrap">
+              {files.map((file) => (
+                <Button key={file} size="compact-xs" variant="light" leftSection={<IconFile size={13} />} onClick={() => setFiles((current) => current.filter((item) => item !== file))}>
+                  {file.split(/[\\/]/).at(-1)} ×
+                </Button>
+              ))}
+            </Group>
+          )}
+          <Textarea
+            ref={textarea}
+            className="chat-composer__input"
+            variant="unstyled"
+            autosize
+            minRows={2}
+            maxRows={8}
+            placeholder={chatOnly ? t("Escreva sua mensagem e use @ para escolher um agente…") : projetoAtual ? t("Envie uma mensagem para o Agork…") : t("Abra um projeto para começar")}
+            value={draft}
+            onChange={(event) => setDraft(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !suggestion) {
+                event.preventDefault();
+                void submit();
+              }
+              if (event.key === "Escape") setSuggestion(null);
+            }}
+            disabled={(!projetoAtual && !chatOnly) || !eventsReady}
+          />
+
+          {suggestion && token && (
+            <Paper className="chat-suggestions" shadow="md" withBorder>
+              <Text className="chat-suggestions__heading" size="xs" c="dimmed">{suggestion === "file" ? t("Agentes e arquivos") : t("Skills disponíveis")}</Text>
+              <ScrollArea mah={220} type="auto">
+                <Stack gap={2}>
+                  {suggestion === "file" && agentMatches.length > 0 && <Text px="sm" pt="xs" size="xs" c="dimmed">{t("Agentes")}</Text>}
+                  {suggestion === "file" && agentMatches.slice(0, 8).map((agent) => (
+                    <Button key={agent.id} variant="subtle" color="gray" justify="flex-start" size="compact-sm" leftSection={<IconUser size={15} />} onMouseDown={(event) => event.preventDefault()} onClick={() => { setSelectedAgentId(agent.id); insertReference(agent.name); }}>
+                      {agent.name}<Text size="xs" c="dimmed" ml="xs">{agent.model}</Text>
+                    </Button>
+                  ))}
+                  {suggestion === "file" && fileMatches.length > 0 && <Text px="sm" pt="xs" size="xs" c="dimmed">{t("Arquivos do projeto")}</Text>}
+                  {suggestion === "file" ? fileMatches.slice(0, 8).map((file) => (
+                    <Button key={file.path} variant="subtle" color="gray" justify="flex-start" size="compact-sm" leftSection={<IconFile size={15} />} onMouseDown={(event) => event.preventDefault()} onClick={() => insertReference(file.path)}>{file.path}</Button>
+                  )) : skillMatches.slice(0, 8).map((skill) => (
+                    <Button key={skill.name} variant="subtle" color="gray" justify="flex-start" size="compact-sm" leftSection={<IconSlash size={15} />} onMouseDown={(event) => event.preventDefault()} onClick={() => insertReference(skill.name)}>{skill.name}<Text size="xs" c="dimmed" ml="xs">{skill.description}</Text></Button>
+                  ))}
+                  {((suggestion === "file" && fileMatches.length === 0 && agentMatches.length === 0) || (suggestion === "skill" && skillMatches.length === 0)) && <Text px="sm" py="xs" size="sm" c="dimmed">{t("Nenhum resultado encontrado")}</Text>}
+                </Stack>
+              </ScrollArea>
+            </Paper>
+          )}
+
+          <Group justify="space-between" mt="xs">
+            <Group gap={4}>
+              <ActionIcon variant="subtle" color="gray" aria-label={t("Anexar arquivos")} onClick={() => void attachFiles()} disabled={!projetoAtual || chatOnly}>
+                <IconPaperclip size={18} />
+              </ActionIcon>
+              <Menu shadow="md" width={230}>
+                <Menu.Target><ActionIcon variant="subtle" color="gray" aria-label={t("Inserir referência")}><IconPlus size={18} /></ActionIcon></Menu.Target>
+                <Menu.Dropdown>
+                  <Menu.Item leftSection={<IconAt size={16} />} onClick={() => { setDraft((current) => `${current}${current && !current.endsWith(" ") ? " " : ""}@`); textarea.current?.focus(); }}>{t("Referenciar arquivo")}</Menu.Item>
+                  <Menu.Item leftSection={<IconSlash size={16} />} onClick={() => { setDraft((current) => `${current}${current && !current.endsWith(" ") ? " " : ""}/`); textarea.current?.focus(); }}>{t("Usar uma skill")}</Menu.Item>
+                </Menu.Dropdown>
+              </Menu>
+              <Text size="xs" c="dimmed">{t("@ arquivos · / skills")}</Text>
+            </Group>
+            {running && !draft.trim() && files.length === 0 ? (
+              <ActionIcon color="red" variant="subtle" aria-label={t("Parar")} onClick={() => { filaExecucao.current = []; void cancelarExecucao().catch((e) => setError(textoDoErro(e))); }}>
+                <IconPlayerStop size={18} />
+              </ActionIcon>
+            ) : (
+              <ActionIcon color="blue" variant="filled" aria-label={t("Enviar")} onClick={() => void submit()} disabled={(!draft.trim() && files.length === 0) || !eventsReady}>
+                <IconSend2 size={18} />
+              </ActionIcon>
+            )}
+          </Group>
+        </Paper>
+      </Box>
+    </Box>
+  );
+}
