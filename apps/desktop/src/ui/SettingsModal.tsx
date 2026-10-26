@@ -19,7 +19,6 @@ import {
   Select,
   Stack,
   Text,
-  Textarea,
   TextInput,
   Tooltip,
 } from "@mantine/core";
@@ -28,7 +27,6 @@ import {
   IconArrowDown,
   IconArrowUp,
   IconBrush,
-  IconCheck,
   IconDatabaseX,
   IconFileImport,
   IconLink,
@@ -44,11 +42,10 @@ import {
 } from "@tabler/icons-react";
 import type { Agent, AgentDefaults, Permission, Profile, Role, Tool, ToolStatus } from "../api/types";
 import { FERRAMENTAS } from "../api/types";
-import { limparDadosAgork, lerLimiteAgentes, lerPadroesAgente, lerPerfil, salvarLimiteAgentes, salvarPadroesAgente, salvarPerfil } from "../api/settings";
+import { limparDadosAgork, lerLimiteAgentes, lerPadroesAgente, lerPerfil, listarFontesDoSistema, salvarLimiteAgentes, salvarPadroesAgente, salvarPerfil } from "../api/settings";
 import { listarAgentes, statusFerramentas } from "../api/agents";
 import { lerOrdemWorkflow, listarPapeis, salvarOrdemWorkflow, salvarPapeis } from "../api/roles";
 import { criarSkillDraft as criarSkillDraftApi, importarSkillConteudo, instalarSkillsDoRepositorio, listarSkills, type SkillInfo } from "../api/skills";
-import { gravarArquivo, lerArquivo } from "../api/project";
 import { AgentsSettings } from "./AgentsSettings";
 import { useDebouncedCallback } from "@mantine/hooks";
 import { useT, useTextoDoErro, type Language } from "./i18n";
@@ -89,6 +86,9 @@ type SectionId = "general" | "appearance" | "skills" | "agents" | "roles" | "wor
 interface Props {
   opened: boolean;
   onClose: () => void;
+  onEditSkill: (skill: { path: string; name: string }) => void;
+  editAgentId?: string | null;
+  onAgentEditHandled?: () => void;
   preferences: AppPreferences;
   onPreferencesChange: (preferences: AppPreferences) => void;
 }
@@ -121,13 +121,16 @@ const agentHarnesses = [
   { tool: "opencode", label: "OpenCode", executable: "opencode" },
 ] as const;
 
-export function SettingsModal({ opened, onClose, preferences, onPreferencesChange }: Props) {
+export function SettingsModal({ opened, onClose, onEditSkill, editAgentId, onAgentEditHandled, preferences, onPreferencesChange }: Props) {
   const t = useT();
   const textoDoErro = useTextoDoErro();
   const [activeSection, setActiveSection] = useState<SectionId>("general");
   const [skills, setSkills] = useState<SkillInfo[]>([]);
+  const [fontFamilies, setFontFamilies] = useState<string[]>([]);
+  const [fontFamiliesLoaded, setFontFamiliesLoaded] = useState(false);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [toolStatuses, setToolStatuses] = useState<ToolStatus[]>([]);
+  const [toolStatusesLoaded, setToolStatusesLoaded] = useState(false);
   const [checkingTools, setCheckingTools] = useState(false);
   const [toolStatusError, setToolStatusError] = useState(false);
   const [roles, setRoles] = useState<Role[]>([]);
@@ -137,7 +140,6 @@ export function SettingsModal({ opened, onClose, preferences, onPreferencesChang
   const [skillUrl, setSkillUrl] = useState("");
   const [skillError, setSkillError] = useState<string | null>(null);
   const [skillBusy, setSkillBusy] = useState(false);
-  const [editingSkill, setEditingSkill] = useState<{ path: string; name: string; content: string; original: string } | null>(null);
   const [workflow, setWorkflow] = useState<string[]>([]);
   const [editingAgent, setEditingAgent] = useState(false);
   const [profileName, setProfileName] = useState("");
@@ -197,25 +199,26 @@ export function SettingsModal({ opened, onClose, preferences, onPreferencesChang
     statusFerramentas()
       .then(setToolStatuses)
       .catch(() => setToolStatusError(true))
-      .finally(() => setCheckingTools(false));
+      .finally(() => {
+        setCheckingTools(false);
+        setToolStatusesLoaded(true);
+      });
   }, []);
 
   useEffect(() => {
     if (!opened) return;
-    listarSkills().then(setSkills).catch(() => setSkills([]));
-    listarAgentes().then(setAgents).catch(() => setAgents([]));
-    refreshToolStatuses();
-    carregarPapeis().catch((error) => setRoleError(textoDoErro(error)));
     setBackendError(null);
-    Promise.all([lerPerfil(), lerPadroesAgente(), lerLimiteAgentes()])
-      .then(([profile, defaults, limit]) => {
+    lerPerfil()
+      .then((profile) => {
         setProfileName(profile.name);
         setProfileAvatar(profile.avatar ?? "");
-        setAgentDefaults(defaults);
-        setAgentLimit(limit);
       })
       .catch((error) => setBackendError(textoDoErro(error)));
-  }, [opened, refreshToolStatuses]);
+  }, [opened, textoDoErro]);
+
+  useEffect(() => {
+    if (opened && editAgentId) setActiveSection("agents");
+  }, [opened, editAgentId]);
 
   // Papéis e ordem ficam no backend. Versões antigas guardavam no localStorage: migra uma vez.
   const carregarPapeis = async () => {
@@ -230,6 +233,32 @@ export function SettingsModal({ opened, onClose, preferences, onPreferencesChang
     setRoles(stored);
     setWorkflow(await lerOrdemWorkflow());
   };
+
+  useEffect(() => {
+    if (!opened || activeSection !== "skills") return;
+    listarSkills().then(setSkills).catch(() => setSkills([]));
+  }, [opened, activeSection]);
+
+  useEffect(() => {
+    if (!opened || activeSection !== "appearance" || fontFamiliesLoaded) return;
+    listarFontesDoSistema()
+      .then(setFontFamilies)
+      .catch(() => setFontFamilies([]))
+      .finally(() => setFontFamiliesLoaded(true));
+  }, [opened, activeSection, fontFamiliesLoaded]);
+
+  useEffect(() => {
+    if (!opened || activeSection !== "agents") return;
+    listarAgentes().then(setAgents).catch(() => setAgents([]));
+    if (!toolStatusesLoaded) refreshToolStatuses();
+    lerPadroesAgente().then(setAgentDefaults).catch((error) => setBackendError(textoDoErro(error)));
+    lerLimiteAgentes().then(setAgentLimit).catch((error) => setBackendError(textoDoErro(error)));
+  }, [opened, activeSection, toolStatusesLoaded, refreshToolStatuses, textoDoErro]);
+
+  useEffect(() => {
+    if (!opened || (activeSection !== "agents" && activeSection !== "roles" && activeSection !== "workflow")) return;
+    carregarPapeis().catch((error) => setRoleError(textoDoErro(error)));
+  }, [opened, activeSection, textoDoErro]);
 
   const gravarPapeis = async (next: Role[]) => {
     setRoleError(null);
@@ -260,19 +289,6 @@ export function SettingsModal({ opened, onClose, preferences, onPreferencesChang
 
   const deleteRole = (name: string) => void gravarPapeis(roles.filter((role) => role.name !== name));
 
-  const abrirEditorSkill = async (path: string, name: string) => {
-    setSkillBusy(true);
-    setSkillError(null);
-    try {
-      const content = await lerArquivo(path);
-      setEditingSkill({ path, name, content, original: content });
-    } catch (error) {
-      setSkillError(textoDoErro(error));
-    } finally {
-      setSkillBusy(false);
-    }
-  };
-
   const createSkillDraft = async () => {
     const name = skillName.trim().replace(/^\//, "");
     if (!name) return;
@@ -282,8 +298,8 @@ export function SettingsModal({ opened, onClose, preferences, onPreferencesChang
       const path = await criarSkillDraftApi(name);
       setSkillName("");
       window.dispatchEvent(new Event("agork:skills-updated"));
-      await listarSkills().then(setSkills);
-      await abrirEditorSkill(path, name);
+      void listarSkills().then(setSkills).catch(() => setSkills([]));
+      onEditSkill({ path, name });
     } catch (error) {
       setSkillError(textoDoErro(error));
     } finally {
@@ -320,22 +336,6 @@ export function SettingsModal({ opened, onClose, preferences, onPreferencesChang
         ...imported.map((skill) => ({ ...skill, source: "global" as const })),
       ]);
       setSkillUrl("");
-      window.dispatchEvent(new Event("agork:skills-updated"));
-    } catch (error) {
-      setSkillError(textoDoErro(error));
-    } finally {
-      setSkillBusy(false);
-    }
-  };
-
-  const salvarSkill = async () => {
-    if (!editingSkill) return;
-    setSkillBusy(true);
-    setSkillError(null);
-    try {
-      await gravarArquivo(editingSkill.path, editingSkill.content);
-      setEditingSkill((current) => current ? { ...current, original: current.content } : current);
-      setSkills(await listarSkills());
       window.dispatchEvent(new Event("agork:skills-updated"));
     } catch (error) {
       setSkillError(textoDoErro(error));
@@ -508,15 +508,15 @@ export function SettingsModal({ opened, onClose, preferences, onPreferencesChang
                 <PreferenceGroup title="Theme" description="Use a built-in palette inspired by your preferred coding environment.">
                   <Select label={t("Color theme")} value={preferences.theme} onChange={(value) => value && setPreference("theme", value as AppTheme)} data={THEME_OPTIONS.map((option) => ({ ...option, label: t(option.label) }))} allowDeselect={false} leftSection={<IconBrush size={16} />} />
                 </PreferenceGroup>
-                <PreferenceGroup title="Application font" description="Fira Sans is the default typeface for the interface.">
+                <PreferenceGroup title="Application font" description="Choose a font installed on your operating system.">
                   <Group grow align="flex-end">
-                    <TextInput label={t("Font family")} value={preferences.appFont} onChange={(event) => setPreference("appFont", event.currentTarget.value)} placeholder="Fira Sans" />
+                    <Select label={t("Font family")} value={preferences.appFont} onChange={(value) => value && setPreference("appFont", value)} data={[...new Set([preferences.appFont, ...fontFamilies])].map((font) => ({ value: font, label: font }))} searchable nothingFoundMessage={t("No system fonts found.")} />
                     <NumberInput label={t("Font size")} value={preferences.appFontSize} min={10} max={24} suffix=" px" onChange={(value) => setPreference("appFontSize", Number(value) || 14)} />
                   </Group>
                 </PreferenceGroup>
-                <PreferenceGroup title="Terminal font" description="Fira Mono is the default typeface for terminal output.">
+                <PreferenceGroup title="Terminal font" description="Choose a font installed on your operating system.">
                   <Group grow align="flex-end">
-                    <TextInput label={t("Font family")} value={preferences.terminalFont} onChange={(event) => setPreference("terminalFont", event.currentTarget.value)} placeholder="Fira Mono" />
+                    <Select label={t("Font family")} value={preferences.terminalFont} onChange={(value) => value && setPreference("terminalFont", value)} data={[...new Set([preferences.terminalFont, ...fontFamilies])].map((font) => ({ value: font, label: font }))} searchable nothingFoundMessage={t("No system fonts found.")} />
                     <NumberInput label={t("Font size")} value={preferences.terminalFontSize} min={10} max={24} suffix=" px" onChange={(value) => setPreference("terminalFontSize", Number(value) || 13)} />
                   </Group>
                 </PreferenceGroup>
@@ -546,37 +546,18 @@ export function SettingsModal({ opened, onClose, preferences, onPreferencesChang
                   <Stack gap="xs">{skills.length === 0 ? <EmptyState text="No skills found yet." /> : skills.map((skill) => (
                     <Paper key={`${skill.source}:${skill.name}`} className="settings-item-row" p="sm" radius="md" withBorder>
                       <Group justify="space-between" wrap="nowrap" align="flex-start">
-                        <Box miw={0}>
+                        <Box miw={0} flex="1 1 0">
                           <Text size="sm" fw={550} truncate>/{skill.name}</Text>
                           <Text size="xs" c="dimmed" lineClamp={2}>{skill.description}</Text>
                         </Box>
                         <Group gap="xs" wrap="nowrap">
-                          <Badge variant="light" color="gray">{t(skill.source)}</Badge>
-                          {skill.path && <Button size="xs" variant="light" onClick={() => void abrirEditorSkill(skill.path!, skill.name)} disabled={skillBusy}>{t("Edit")}</Button>}
+                          <Badge variant="light" color="gray" flex="0 0 auto">{t(skill.source)}</Badge>
+                          {skill.path && <Button size="xs" variant="light" flex="0 0 auto" onClick={() => onEditSkill({ path: skill.path!, name: skill.name })} disabled={skillBusy}>{t("Edit")}</Button>}
                         </Group>
                       </Group>
                     </Paper>
                   ))}</Stack>
                 </PreferenceGroup>
-                {editingSkill && (
-                  <PreferenceGroup title={t("Edit /{name}", { name: editingSkill.name })} description="Changes are saved to the skill file and remain available in future sessions.">
-                    <Textarea
-                      aria-label={t("Skill file for {name}", { name: editingSkill.name })}
-                      value={editingSkill.content}
-                      onChange={(event) => {
-                        const content = event.currentTarget.value;
-                        setEditingSkill((current) => current ? { ...current, content } : current);
-                      }}
-                      minRows={16}
-                      autosize
-                      styles={{ input: { fontFamily: "var(--agork-terminal-font)", fontSize: 13 } }}
-                    />
-                    <Group justify="flex-end" mt="sm">
-                      <Button variant="subtle" onClick={() => setEditingSkill(null)} disabled={skillBusy}>{t("Close editor")}</Button>
-                      <Button leftSection={<IconCheck size={16} />} onClick={() => void salvarSkill()} loading={skillBusy} disabled={editingSkill.content === editingSkill.original}>{t("Save changes")}</Button>
-                    </Group>
-                  </PreferenceGroup>
-                )}
               </Stack>
             )}
 
@@ -627,7 +608,7 @@ export function SettingsModal({ opened, onClose, preferences, onPreferencesChang
                   <NumberInput w={140} aria-label={t("Agent limit")} min={1} max={500} clampBehavior="strict" allowDecimal={false} value={agentLimit} onChange={(value) => { const limit = Number(value) || 1; setAgentLimit(limit); salvarLimite(limit); }} onBlur={() => salvarLimite.flush()} />
                 </PreferenceGroup>
                 <PreferenceGroup title="Configured agents" description="Agents pair an enabled harness and model with a required role.">
-                  <AgentsSettings agents={agents} onAgentsChange={setAgents} skills={skills} roles={roles} roleNames={roles.map((role) => role.name)} toolStatuses={toolStatuses} onEditingChange={setEditingAgent} />
+                  <AgentsSettings agents={agents} onAgentsChange={setAgents} skills={skills} roles={roles} roleNames={roles.map((role) => role.name)} toolStatuses={toolStatuses} onEditingChange={setEditingAgent} initialEditAgentId={editAgentId} onInitialEditHandled={onAgentEditHandled} />
                 </PreferenceGroup>
                 <Paper className="settings-note" p="md" radius="md">
                   <Text size="sm" fw={600}>{t("How agents are picked")}</Text>

@@ -18,6 +18,7 @@ fn main() {
         .manage(estado)
         .invoke_handler(tauri::generate_handler![
             commands::get_profile,
+            commands::list_system_fonts,
             commands::initial_setup_pending,
             commands::set_profile,
             commands::get_agent_defaults,
@@ -55,6 +56,7 @@ fn main() {
             commands::restore_files,
             commands::save_plan,
             commands::workflow_preview,
+            commands::set_workflow_edges,
             commands::get_canvas_layout,
             commands::set_canvas_layout,
             commands::start_run,

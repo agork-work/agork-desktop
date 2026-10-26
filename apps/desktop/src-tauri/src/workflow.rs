@@ -6,7 +6,7 @@
 
 use agork_core::engine::sequential_workflow;
 use agork_core::roles::effective_execution_order;
-use agork_core::{Agent, AgentId, Condition, NodeId, NodeKind, Role, WorkflowIssue};
+use agork_core::{Agent, AgentId, Condition, Edge, NodeId, NodeKind, Role, WorkflowIssue};
 
 use crate::dto::{WorkflowEdgeDto, WorkflowNodeDto, WorkflowPreviewDto};
 
@@ -32,7 +32,12 @@ pub fn id_do_papel(nome: &str) -> String {
 
 /// Visão do workflow que o `start_run` rodaria: com papéis, um nó por papel na ordem efetiva;
 /// sem papéis, um nó por agente na ordem de cadastro.
-pub fn previa(agentes: &[Agent], papeis: &[Role], ordem: &[String]) -> WorkflowPreviewDto {
+pub fn previa(
+    agentes: &[Agent],
+    papeis: &[Role],
+    ordem: &[String],
+    arestas_customizadas: Option<&[Edge]>,
+) -> WorkflowPreviewDto {
     let etapas: Vec<Etapa> = if papeis.is_empty() {
         agentes
             .iter()
@@ -120,13 +125,16 @@ pub fn previa(agentes: &[Agent], papeis: &[Role], ordem: &[String]) -> WorkflowP
         })
         .collect();
 
-    let edges = workflow
-        .edges
+    let edges = arestas_customizadas
+        .unwrap_or(&workflow.edges)
         .iter()
         .map(|edge| WorkflowEdgeDto {
             from: id_no_canvas(&edge.from),
             to: id_no_canvas(&edge.to),
             label: rotulo_da_condicao(edge.condition).into(),
+            condition: edge.condition,
+            max_loops: edge.max_loops,
+            when_contains: edge.when_contains.clone(),
         })
         .collect();
 
@@ -232,7 +240,7 @@ mod tests {
             "Reviewer".into(),
         ];
 
-        let visao = previa(&[dev.clone(), planejador.clone()], &papeis, &ordem);
+        let visao = previa(&[dev.clone(), planejador.clone()], &papeis, &ordem, None);
 
         let nos: Vec<(&str, &str, Option<&str>, bool)> = visao
             .nodes
@@ -308,7 +316,7 @@ mod tests {
         ];
         let papeis = [papel("Dev")];
         let ordem = ["Dev".to_string()];
-        let visao = previa(&agentes, &papeis, &ordem);
+        let visao = previa(&agentes, &papeis, &ordem, None);
         assert_eq!(visao.nodes[0].label, "Dev A");
         assert_eq!(visao.nodes[1].label, "Dev B");
         assert_ne!(visao.nodes[0].id, visao.nodes[1].id);
@@ -319,7 +327,7 @@ mod tests {
         let gerente = agente_completo("Gerente");
         let rascunho = Agent::new("Rascunho");
 
-        let visao = previa(&[gerente.clone(), rascunho.clone()], &[], &[]);
+        let visao = previa(&[gerente.clone(), rascunho.clone()], &[], &[], None);
 
         assert_eq!(visao.nodes[0].id, format!("agente:{}", gerente.id.0));
         assert_eq!(visao.nodes[0].issue, None);
@@ -334,7 +342,7 @@ mod tests {
 
     #[test]
     fn sem_agentes_nem_papeis_a_previa_fica_vazia() {
-        let visao = previa(&[], &[], &[]);
+        let visao = previa(&[], &[], &[], None);
         assert!(visao.nodes.is_empty());
         assert!(visao.edges.is_empty());
     }

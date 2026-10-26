@@ -13,6 +13,7 @@ import { PainelTerminal } from "./ui/PainelTerminal";
 import { PainelExplorador } from "./ui/PainelExplorador";
 import { PainelDocumento } from "./ui/PainelDocumento";
 import { PainelWorkflow } from "./ui/PainelWorkflow";
+import { SkillEditorWorkspace, type SkillSelection } from "./ui/SkillEditorWorkspace";
 import { NovoProjetoModal } from "./ui/NovoProjetoModal";
 import { InitialSetupWizard } from "./ui/InitialSetupWizard";
 import { ChatCentral } from "./ui/ChatCentral";
@@ -125,6 +126,16 @@ export default function App() {
     fecharSettingsModal();
     setVersaoConfiguracoes((versao) => versao + 1);
   };
+  const editarAgenteWorkflow = (agentId: string) => {
+    setAgenteWorkflowParaEditar(agentId);
+    abrirSettings();
+  };
+  const editarSkill = (skill: SkillSelection) => {
+    fecharSettings();
+    setSkillEditor(skill);
+    setPainelAberto(null);
+    setMaximizado(false);
+  };
   const [projetos, setProjetos] = useState<ProjectInfo[]>([]);
   const [projetoAtual, setProjetoAtual] = useState<ProjectInfo | null>(null);
   const [chatOnly, setChatOnly] = useState(false);
@@ -172,6 +183,8 @@ export default function App() {
   const { setColorScheme } = useMantineColorScheme();
   const [painelAberto, setPainelAberto] = useState<PainelId | null>(null);
   const [maximizado, setMaximizado] = useState(false);
+  const [skillEditor, setSkillEditor] = useState<SkillSelection | null>(null);
+  const [agenteWorkflowParaEditar, setAgenteWorkflowParaEditar] = useState<string | null>(null);
   const [arquivoAberto, setArquivoAberto] = useState<string | null>(null);
   const [rtkStatus, setRtkStatus] = useState<RtkStatus | null>(null);
   const [setupInicial, setSetupInicial] = useState(false);
@@ -260,7 +273,7 @@ export default function App() {
   };
   const ladoPainel = painelAberto ? preferencias.panelSides[painelAberto] : "right";
 
-  const painel = painelAberto && (
+  const painel = !skillEditor && painelAberto && (
     <Box
       style={{
         position: "absolute",
@@ -283,7 +296,7 @@ export default function App() {
           <PainelExplorador projetoAberto={projetoAtual !== null} onAbrirArquivo={abrirArquivo} />
         )}
         {painelAberto === "documento" && <PainelDocumento caminho={arquivoAberto} />}
-        {painelAberto === "workflow" && <PainelWorkflow versao={versaoConfiguracoes} />}
+        {painelAberto === "workflow" && <PainelWorkflow versao={versaoConfiguracoes} onEditAgent={editarAgenteWorkflow} />}
       </PainelLateral>
       {!maximizado && (
         <PanelResizeHandle
@@ -305,6 +318,7 @@ export default function App() {
     document.documentElement.style.setProperty("--agork-font-size", `${preferencias.appFontSize}px`);
     document.documentElement.style.setProperty("--agork-terminal-font", `\"${preferencias.terminalFont}\", monospace`);
     document.documentElement.style.setProperty("--agork-terminal-font-size", `${preferencias.terminalFontSize}px`);
+    window.dispatchEvent(new Event("agork:preferences-updated"));
   }, [preferencias, setColorScheme]);
 
   const recarregarProjetos = async () => {
@@ -524,19 +538,34 @@ export default function App() {
         {/* Altura explícita: com o painel maximizado o chat sai e nada mais dá altura à caixa. */}
         <Box className="app-content-frame" style={{ position: "relative", width: "100%", height: "100dvh", minWidth: 0 }}>
           {!maximizado && (
-            <Box style={{ width: "100%", minWidth: 0, height: "100%", padding: "var(--mantine-spacing-md) var(--mantine-spacing-md) var(--mantine-spacing-md) 0" }}>
+            <Box style={{
+              width: "100%",
+              minWidth: 0,
+              height: "100%",
+              padding: skillEditor
+                ? "calc(var(--app-shell-header-offset, 48px) + var(--mantine-spacing-md)) var(--mantine-spacing-md) var(--mantine-spacing-md) 0"
+                : "var(--mantine-spacing-md) var(--mantine-spacing-md) var(--mantine-spacing-md) 0",
+            }}>
               {erro !== null && (
                 <Alert color="red" variant="light" withCloseButton onClose={() => setErro(null)} mb="sm">
                   <TextoDoErro erro={erro} />
                 </Alert>
               )}
-              <ChatCentral
-                key={chatOnly ? chatAtualId ?? "chat" : projetoAtual?.root ?? "project"}
-                projetoAtual={chatOnly ? null : projetoAtual}
-                chatOnly={chatOnly}
-                messages={chatOnly ? mensagensChat : mensagensProjeto}
-                setMessages={chatOnly ? setMensagensChat : atualizarMensagensProjeto}
-              />
+              {skillEditor ? (
+                <SkillEditorWorkspace
+                  key={skillEditor.path}
+                  initialSkill={skillEditor}
+                  onClose={() => setSkillEditor(null)}
+                />
+              ) : (
+                <ChatCentral
+                  key={chatOnly ? chatAtualId ?? "chat" : projetoAtual?.root ?? "project"}
+                  projetoAtual={chatOnly ? null : projetoAtual}
+                  chatOnly={chatOnly}
+                  messages={chatOnly ? mensagensChat : mensagensProjeto}
+                  setMessages={chatOnly ? setMensagensChat : atualizarMensagensProjeto}
+                />
+              )}
             </Box>
           )}
           {painel}
@@ -555,6 +584,9 @@ export default function App() {
       <SettingsModal
         opened={settingsAberto}
         onClose={fecharSettings}
+        onEditSkill={editarSkill}
+        editAgentId={agenteWorkflowParaEditar}
+        onAgentEditHandled={() => setAgenteWorkflowParaEditar(null)}
         preferences={preferencias}
         onPreferencesChange={setPreferencias}
       />

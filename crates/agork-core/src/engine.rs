@@ -177,12 +177,14 @@ pub fn sequential_workflow(agents: &[Agent], nome: &str) -> Workflow {
         to: aprovacao.clone(),
         condition: Condition::Always,
         max_loops: None,
+        when_contains: None,
     });
     workflow.edges.push(Edge {
         from: aprovacao.clone(),
         to: agente_id(0),
         condition: Condition::Rejected,
         max_loops: Some(VOLTAS_DO_PLANO),
+        when_contains: None,
     });
 
     if agents.len() > 1 {
@@ -191,6 +193,7 @@ pub fn sequential_workflow(agents: &[Agent], nome: &str) -> Workflow {
             to: agente_id(1),
             condition: Condition::Approved,
             max_loops: None,
+            when_contains: None,
         });
         for indice in 1..agents.len() - 1 {
             workflow.edges.push(Edge {
@@ -198,6 +201,7 @@ pub fn sequential_workflow(agents: &[Agent], nome: &str) -> Workflow {
                 to: agente_id(indice + 1),
                 condition: Condition::Always,
                 max_loops: None,
+                when_contains: None,
             });
         }
     }
@@ -245,6 +249,7 @@ pub fn run_workflow(
         sessions: HashMap::new(),
         edge_uses: HashMap::new(),
         last_output: None,
+        outputs: Vec::new(),
         feedback: None,
         steps: 0,
         warnings: Vec::new(),
@@ -285,6 +290,7 @@ struct Motor<'a> {
     edge_uses: HashMap<usize, u32>,
     /// Saída do último agente executado.
     last_output: Option<String>,
+    outputs: Vec<(String, String)>,
     /// Comentário de reprovação aguardando o próximo agente.
     feedback: Option<String>,
     steps: usize,
@@ -452,19 +458,13 @@ impl Motor<'_> {
             model: agente.model.clone(),
             effort: agente.effort,
             role: format!(
-                "Seu nome é {}. Seu papel é: {}\n\
-                 Regra da skill Grill Me: use-a somente para pedidos de criação de algo novo.\n\
-                 Para perguntas, explicações, análise, depuração e trabalho em projetos existentes ou importados, não execute Grill Me; responda diretamente ou faça o trabalho solicitado.",
+                "Seu nome é {}. Seu papel é: {}",
                 agente.name.trim(),
                 agente.role.trim()
             ),
             skills: agente.skills.clone(),
             permission: agente.permission,
-            prompt: montar_prompt(
-                self.request_text,
-                self.last_output.as_deref(),
-                comentario.as_deref(),
-            ),
+            prompt: montar_prompt(self.request_text, &self.outputs, comentario.as_deref()),
             working_dir: self.working_dir.to_path_buf(),
             session_id: self.sessions.get(agent_id).cloned(),
             cancel: Arc::clone(&self.cancel),
@@ -482,7 +482,8 @@ impl Motor<'_> {
                 if let Some(sessao) = session_id {
                     self.sessions.insert(agent_id.clone(), sessao);
                 }
-                self.last_output = Some(final_text);
+                self.last_output = Some(final_text.clone());
+                self.outputs.push((agente.name.clone(), final_text));
                 Ok(())
             }
             Err(RunError::Cancelled) => Err(RunState::Cancelled),
@@ -516,32 +517,22 @@ impl Motor<'_> {
         condicao: Option<Condition>,
     ) -> Result<Option<usize>, RunState> {
         let no = node_at(self.workflow, atual)?;
-        let saidas: Vec<(usize, Condition)> = self
+        let saidas: Vec<(usize, &Edge)> = self
             .workflow
             .edges
             .iter()
             .enumerate()
             .filter(|(_, aresta)| aresta.from == no.id)
-            .map(|(indice, aresta)| (indice, aresta.condition))
+            .map(|(indice, aresta)| (indice, aresta))
             .collect();
-
-        let especificas: Vec<usize> = match condicao {
-            Some(esperada) => saidas
-                .iter()
-                .filter(|(_, condition)| *condition == esperada)
-                .map(|(indice, _)| *indice)
-                .collect(),
-            None => Vec::new(),
+        let texto = self.last_output.as_deref().unwrap_or("").to_lowercase();
+        let escolher = |condition: Condition| -> Vec<usize> {
+            let grupo: Vec<_> = saidas.iter().filter(|(_, edge)| edge.condition == condition).collect();
+            let casadas: Vec<usize> = grupo.iter().filter(|(_, edge)| edge.when_contains.as_ref().is_some_and(|needle| texto.contains(&needle.to_lowercase()))).map(|(index, _)| *index).collect();
+            if casadas.is_empty() { grupo.iter().filter(|(_, edge)| edge.when_contains.is_none()).map(|(index, _)| *index).collect() } else { casadas }
         };
-        let grupo = if especificas.is_empty() {
-            saidas
-                .iter()
-                .filter(|(_, condition)| *condition == Condition::Always)
-                .map(|(indice, _)| *indice)
-                .collect()
-        } else {
-            especificas
-        };
+        let especificas = condicao.map(escolher).unwrap_or_default();
+        let grupo = if especificas.is_empty() { escolher(Condition::Always) } else { especificas };
 
         match grupo.as_slice() {
             [] => Ok(None),
@@ -562,10 +553,10 @@ fn node_at(workflow: &Workflow, indice: usize) -> Result<&crate::domain::Node, R
 
 /// Monta o prompt do agente: pedido original, saída do agente anterior e comentário de reprovação.
 /// Não inclui histórico completo; cada seção só aparece quando há conteúdo para ela.
-fn montar_prompt(pedido: &str, saida_anterior: Option<&str>, comentario: Option<&str>) -> String {
+fn montar_prompt(pedido: &str, saidas: &[(String, String)], comentario: Option<&str>) -> String {
     let mut secoes = vec![format!("## Pedido original\n{pedido}")];
-    if let Some(saida) = saida_anterior {
-        secoes.push(format!("## Saída do agente anterior\n{saida}"));
+    for (agente, saida) in saidas {
+        secoes.push(format!("## Saída de {agente}\n{saida}"));
     }
     if let Some(comentario) = comentario {
         secoes.push(format!(
@@ -700,6 +691,7 @@ mod tests {
             to: NodeId(para.into()),
             condition: condicao,
             max_loops,
+            when_contains: None,
         }
     }
 

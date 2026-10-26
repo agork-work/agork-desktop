@@ -7,19 +7,21 @@ import {
   Panel,
   Position as Lado,
   ReactFlow,
+  addEdge,
   useNodesState,
   type Edge,
+  type Connection,
   type Node,
   type NodeProps,
   type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { Alert, Badge, Group, Paper, Stack, Text, useComputedColorScheme } from "@mantine/core";
-import { IconClipboardCheck } from "@tabler/icons-react";
+import { Alert, Badge, Button, Group, Modal, NumberInput, Paper, Select, Stack, Text, TextInput, useComputedColorScheme } from "@mantine/core";
+import { IconCheck, IconClipboardCheck, IconTrash } from "@tabler/icons-react";
 import { ouvirRunEvent } from "../api/run";
-import { lerLayoutCanvas, previewWorkflow, salvarLayoutCanvas } from "../api/workflow";
+import { lerLayoutCanvas, previewWorkflow, salvarArestasWorkflow, salvarLayoutCanvas } from "../api/workflow";
 import { salvarOrdemWorkflow } from "../api/roles";
-import type { Position, RunEvent, WorkflowPreview } from "../api/types";
+import type { Position, RunEvent, WorkflowCondition, WorkflowEdge, WorkflowPreview } from "../api/types";
 import { useT, useTextoDoErro } from "./i18n";
 
 interface DadosNo extends Record<string, unknown> {
@@ -33,25 +35,32 @@ interface DadosNo extends Record<string, unknown> {
   semAgente: boolean;
   etapa: number | null;
   ativa: boolean;
+  editandoConexoes: boolean;
 }
 
 type NoWorkflow = Node<DadosNo, "etapa">;
+type ArestaWorkflow = Edge<{ condition: WorkflowCondition; maxLoops: number | null; whenContains: string | null }>;
 
 /** Distância horizontal entre nós no layout padrão. */
 const PASSO_X = 280;
 
-// Alças invisíveis: as ligações vêm do backend, o usuário não liga nós à mão.
+type RegraTransicao = Pick<WorkflowEdge, "from" | "to" | "condition" | "maxLoops" | "whenContains">;
+
+// Alças aparecem no modo de edição; no modo de leitura não interferem nos cartões.
 const alca = { opacity: 0, pointerEvents: "none" as const };
 
 function CartaoEtapa({ data }: NodeProps<NoWorkflow>) {
   const t = useT();
   const cor = data.ativa ? "var(--mantine-color-green-6)" : data.pendencia ? "var(--mantine-color-orange-6)" : data.aprovacao ? "var(--mantine-color-blue-6)" : undefined;
+  const estiloAlca = data.editandoConexoes
+    ? { width: 12, height: 12, background: "var(--mantine-color-blue-6)", border: "2px solid var(--mantine-color-body)", opacity: 1 }
+    : alca;
   return (
     <Paper withBorder radius="md" p="xs" w={190} shadow={data.ativa ? "md" : "xs"} style={cor ? { borderColor: cor, borderWidth: data.ativa ? 2 : 1, boxShadow: data.ativa ? "0 0 0 3px var(--mantine-color-green-light)" : undefined } : undefined}>
-      <Handle id="entrada" type="target" position={Lado.Left} style={alca} isConnectable={false} />
-      <Handle id="saida" type="source" position={Lado.Right} style={alca} isConnectable={false} />
-      <Handle id="volta-entrada" type="target" position={Lado.Bottom} style={alca} isConnectable={false} />
-      <Handle id="volta-saida" type="source" position={Lado.Bottom} style={alca} isConnectable={false} />
+      <Handle id="entrada" type="target" position={Lado.Left} style={estiloAlca} isConnectable={data.editandoConexoes} />
+      <Handle id="saida" type="source" position={Lado.Right} style={estiloAlca} isConnectable={data.editandoConexoes} />
+      <Handle id="volta-entrada" type="target" position={Lado.Bottom} style={estiloAlca} isConnectable={data.editandoConexoes} />
+      <Handle id="volta-saida" type="source" position={Lado.Bottom} style={estiloAlca} isConnectable={data.editandoConexoes} />
       <Group gap={6} wrap="nowrap" mb={2}>
         {data.aprovacao ? <IconClipboardCheck size={16} /> : <Badge size="xs" variant="light" circle>{data.etapa}</Badge>}
         <Text size="sm" fw={600} truncate>{data.aprovacao ? t(data.titulo) : data.titulo}</Text>
@@ -73,7 +82,7 @@ function posicaoPadrao(previa: WorkflowPreview): Record<string, Position> {
   return Object.fromEntries(fluxo.map((no, indice) => [no.id, { x: indice * PASSO_X, y: 0 }]));
 }
 
-function montarNos(previa: WorkflowPreview, layout: Record<string, Position>): NoWorkflow[] {
+function montarNos(previa: WorkflowPreview, layout: Record<string, Position>, editandoConexoes: boolean): NoWorkflow[] {
   const padrao = posicaoPadrao(previa);
   let etapa = 0;
   return previa.nodes.map((no) => {
@@ -94,12 +103,13 @@ function montarNos(previa: WorkflowPreview, layout: Record<string, Position>): N
         semAgente: !aprovacao && no.agentId === null,
         etapa: aprovacao ? null : etapa,
         ativa: false,
+        editandoConexoes,
       },
     };
   });
 }
 
-function montarArestas(previa: WorkflowPreview): Edge[] {
+function montarArestas(previa: WorkflowPreview): ArestaWorkflow[] {
   return previa.edges.map((aresta, indice) => {
     const volta = aresta.label === "Reprovado";
     const cor = volta ? "var(--mantine-color-red-6)" : aresta.label === "Aprovado" ? "var(--mantine-color-green-6)" : undefined;
@@ -111,6 +121,7 @@ function montarArestas(previa: WorkflowPreview): Edge[] {
       targetHandle: volta ? "volta-entrada" : "entrada",
       type: volta ? "smoothstep" : "default",
       label: aresta.label,
+      data: { condition: aresta.condition, maxLoops: aresta.maxLoops, whenContains: aresta.whenContains },
       deletable: false,
       markerEnd: { type: MarkerType.ArrowClosed, color: cor },
       style: { stroke: cor, strokeDasharray: volta ? "6 4" : undefined },
@@ -122,22 +133,29 @@ function montarArestas(previa: WorkflowPreview): Edge[] {
 interface Props {
   /** Muda quando agentes ou papéis podem ter mudado (ex.: ao fechar as configurações). */
   versao: number;
+  onEditAgent?: (agentId: string) => void;
 }
 
 // Canvas do workflow que o start_run vai rodar. Com papéis, arrastar um papel na horizontal
 // muda a ordem; as posições ficam salvas no banco.
-export function PainelWorkflow({ versao }: Props) {
+export function PainelWorkflow({ versao, onEditAgent }: Props) {
   const t = useT();
   const textoDoErro = useTextoDoErro();
   const esquema = useComputedColorScheme("dark");
   const [previa, setPrevia] = useState<WorkflowPreview | null>(null);
   const [nos, setNos, aoMudarNos] = useNodesState<NoWorkflow>([]);
-  const [arestas, setArestas] = useState<Edge[]>([]);
+  const [arestas, setArestas] = useState<ArestaWorkflow[]>([]);
   const [erro, setErro] = useState<string | null>(null);
   const [noAtivo, setNoAtivo] = useState<string | null>(null);
   const layout = useRef<Record<string, Position>>({});
   const area = useRef<HTMLDivElement>(null);
   const [instancia, setInstancia] = useState<ReactFlowInstance<NoWorkflow> | null>(null);
+  const [editando, setEditando] = useState(false);
+  const [arestaSelecionada, setArestaSelecionada] = useState<string | null>(null);
+  const [rascunhoAresta, setRascunhoAresta] = useState<RegraTransicao | null>(null);
+  const [noSelecionado, setNoSelecionado] = useState<WorkflowPreview["nodes"][number] | null>(null);
+  const [salvandoArestas, setSalvandoArestas] = useState(false);
+  const editandoRef = useRef(false);
 
   // Reenquadra quando o painel muda de tamanho (ex.: maximizar), senão os nós ficam cortados.
   useEffect(() => {
@@ -154,7 +172,7 @@ export function PainelWorkflow({ versao }: Props) {
       layout.current = reorganizar ? { ...layoutSalvo, ...posicaoPadrao(novaPrevia) } : layoutSalvo;
       if (reorganizar) await salvarLayoutCanvas(layout.current);
       setPrevia(novaPrevia);
-      setNos(montarNos(novaPrevia, layout.current));
+      setNos(montarNos(novaPrevia, layout.current, editandoRef.current));
       setArestas(montarArestas(novaPrevia));
       setErro(null);
     } catch (e) {
@@ -217,11 +235,167 @@ export function PainelWorkflow({ versao }: Props) {
   };
 
   const comPapeis = previa?.nodes.some((no) => no.role !== null) ?? false;
-  // Os rótulos das arestas ("Sempre", "Aprovado", "Reprovado") vêm do backend; a cor usa o original.
-  const arestasTraduzidas = useMemo(() => arestas.map((aresta) => ({ ...aresta, label: t(String(aresta.label)) })), [arestas, t]);
+  const arestasTraduzidas = useMemo(() => arestas.map((aresta) => {
+    const limite = aresta.data?.maxLoops == null ? "" : ` · ${t("max {max} loops", { max: aresta.data.maxLoops })}`;
+    const filtro = aresta.data?.whenContains ? ` · ${aresta.data.whenContains}` : "";
+    return { ...aresta, label: `${t(String(aresta.label))}${filtro}${limite}` };
+  }), [arestas, t]);
+
+  const arestaAtiva = arestas.find((aresta) => aresta.id === arestaSelecionada) ?? null;
+  const origemArestaAtiva = previa?.nodes.find((no) => no.id === arestaAtiva?.source);
+  const condicoesPossiveis = origemArestaAtiva?.kind === "approval"
+    ? ["always", "approved", "rejected"] as WorkflowCondition[]
+    : ["always"] as WorkflowCondition[];
+  const condicoesDisponiveis = condicoesPossiveis.filter((condition) => !arestas.some((edge) =>
+    edge.source === arestaAtiva?.source && edge.id !== arestaAtiva?.id && edge.data?.condition === condition,
+  ));
+
+  const rotuloCondicao = (condition: WorkflowCondition) => condition === "approved" ? "Aprovado" : condition === "rejected" ? "Reprovado" : "Sempre";
+
+  const persistirArestas = async (proximas: ArestaWorkflow[]) => {
+    if (!previa) return;
+    setSalvandoArestas(true);
+    setErro(null);
+    setArestas(proximas);
+    try {
+      const regras = proximas.map((aresta) => ({
+        from: aresta.source,
+        to: aresta.target,
+        condition: aresta.data?.condition ?? "always",
+        maxLoops: aresta.data?.maxLoops ?? null,
+        whenContains: aresta.data?.whenContains ?? null,
+      }));
+      await salvarArestasWorkflow(regras);
+      setPrevia({
+        ...previa,
+        edges: regras.map((regra) => ({ ...regra, label: rotuloCondicao(regra.condition) })),
+      });
+    } catch (failure) {
+      setErro(textoDoErro(failure));
+      await carregar();
+    } finally {
+      setSalvandoArestas(false);
+    }
+  };
+
+  const aoConectar = async (connection: Connection) => {
+    if (!editando || !connection.source || !connection.target || !previa) return;
+    const origem = previa.nodes.find((node) => node.id === connection.source);
+    const possiveis = origem?.kind === "approval"
+      ? ["always", "approved", "rejected"] as WorkflowCondition[]
+      : ["always"] as WorkflowCondition[];
+    const usadas = arestas.filter((edge) => edge.source === connection.source).map((edge) => edge.data?.condition ?? "always");
+    const condition = possiveis.find((item) => !usadas.includes(item));
+    if (!condition) {
+      setErro(t("This step already uses all available transition conditions."));
+      return;
+    }
+    const color = condition === "rejected" ? "var(--mantine-color-red-6)" : condition === "approved" ? "var(--mantine-color-green-6)" : undefined;
+    const nova: ArestaWorkflow = {
+      id: `${connection.source}->${connection.target}#${Date.now()}`,
+      source: connection.source,
+      target: connection.target,
+      sourceHandle: connection.sourceHandle ?? "saida",
+      targetHandle: connection.targetHandle ?? "entrada",
+      type: condition === "always" ? "default" : "smoothstep",
+      label: rotuloCondicao(condition),
+        data: { condition, maxLoops: null, whenContains: null },
+      markerEnd: { type: MarkerType.ArrowClosed, color },
+      style: { stroke: color, strokeDasharray: condition === "rejected" ? "6 4" : undefined },
+      labelStyle: { fill: color, fontSize: 11 },
+    };
+    await persistirArestas(addEdge(nova, arestas) as ArestaWorkflow[]);
+  };
+
+  const aoReconectar = async (aresta: ArestaWorkflow, connection: Connection) => {
+    if (!connection.source || !connection.target || !previa) return;
+    const origem = previa.nodes.find((node) => node.id === connection.source);
+    const condition = origem?.kind === "approval" ? aresta.data?.condition ?? "always" : "always";
+    const cor = condition === "rejected" ? "var(--mantine-color-red-6)" : condition === "approved" ? "var(--mantine-color-green-6)" : undefined;
+    const proximas = arestas.map((item) => item.id === aresta.id ? {
+      ...item,
+      source: connection.source!,
+      target: connection.target!,
+      sourceHandle: connection.sourceHandle ?? "saida",
+      targetHandle: connection.targetHandle ?? "entrada",
+      data: { condition, maxLoops: item.data?.maxLoops ?? null, whenContains: item.data?.whenContains ?? null },
+      label: rotuloCondicao(condition),
+      markerEnd: { type: MarkerType.ArrowClosed, color: cor },
+      style: { stroke: cor, strokeDasharray: condition === "rejected" ? "6 4" : undefined },
+      labelStyle: { fill: cor, fontSize: 11 },
+    } : item);
+    setArestaSelecionada(null);
+    setRascunhoAresta(null);
+    await persistirArestas(proximas);
+  };
+
+  const selecionarAresta = (_event: unknown, edge: Edge) => {
+    if (!editando) return;
+    const aresta = edge as ArestaWorkflow;
+    setArestaSelecionada(aresta.id);
+    setRascunhoAresta({
+      from: aresta.source,
+      to: aresta.target,
+      condition: aresta.data?.condition ?? "always",
+      maxLoops: aresta.data?.maxLoops ?? null,
+      whenContains: aresta.data?.whenContains ?? null,
+    });
+  };
+
+  const salvarArestaSelecionada = async () => {
+    if (!arestaAtiva || !rascunhoAresta) return;
+    const condition = rascunhoAresta.condition;
+    const cor = condition === "rejected" ? "var(--mantine-color-red-6)" : condition === "approved" ? "var(--mantine-color-green-6)" : undefined;
+    const proximas = arestas.map((item) => item.id === arestaAtiva.id ? {
+      ...item,
+      data: { condition, maxLoops: rascunhoAresta.maxLoops, whenContains: rascunhoAresta.whenContains?.trim() || null },
+      label: rotuloCondicao(condition),
+      type: condition === "always" ? "default" : "smoothstep",
+      sourceHandle: condition === "rejected" ? "volta-saida" : "saida",
+      targetHandle: condition === "rejected" ? "volta-entrada" : "entrada",
+      markerEnd: { type: MarkerType.ArrowClosed, color: cor },
+      style: { stroke: cor, strokeDasharray: condition === "rejected" ? "6 4" : undefined },
+      labelStyle: { fill: cor, fontSize: 11 },
+    } : item);
+    await persistirArestas(proximas);
+  };
+
+  const excluirArestaSelecionada = async () => {
+    if (!arestaAtiva) return;
+    const proximas = arestas.filter((item) => item.id !== arestaAtiva.id);
+    setArestaSelecionada(null);
+    setRascunhoAresta(null);
+    await persistirArestas(proximas);
+  };
+
+  const alternarEdicao = () => {
+    const proximo = !editando;
+    editandoRef.current = proximo;
+    setEditando(proximo);
+    setArestaSelecionada(null);
+    setRascunhoAresta(null);
+    setNos((atuais) => atuais.map((no) => ({ ...no, data: { ...no.data, editandoConexoes: proximo } })));
+  };
 
   return (
     <Stack gap={0} style={{ position: "absolute", inset: 0 }}>
+      <Modal opened={noSelecionado !== null} onClose={() => setNoSelecionado(null)} title={noSelecionado ? t(noSelecionado.label) : undefined} centered>
+        {noSelecionado && (
+          <Stack>
+            {noSelecionado.kind === "approval" ? (
+              <Text size="sm" c="dimmed">{t("This step pauses the workflow so you can approve or reject the plan.")}</Text>
+            ) : (
+              <>
+                {noSelecionado.role && <Text size="sm"><strong>{t("Role")}:</strong> {noSelecionado.role}</Text>}
+                {noSelecionado.agentRole && <Text size="sm"><strong>{t("Agent role")}:</strong> {noSelecionado.agentRole}</Text>}
+                {noSelecionado.model && <Text size="sm"><strong>{t("Model")}:</strong> {noSelecionado.model}</Text>}
+                {noSelecionado.issue && <Alert color="orange" variant="light">{noSelecionado.issue.split(", ").map((item) => t(item)).join(", ")}</Alert>}
+                {noSelecionado.agentId && <Button leftSection={<IconCheck size={16} />} onClick={() => { onEditAgent?.(noSelecionado.agentId!); setNoSelecionado(null); }} disabled={!onEditAgent}>{t("Edit agent properties")}</Button>}
+              </>
+            )}
+          </Stack>
+        )}
+      </Modal>
       {erro && <Alert color="red" variant="light" m="sm" withCloseButton onClose={() => setErro(null)}>{erro}</Alert>}
       {previa && previa.nodes.length === 0 ? (
         <Text p="md" size="sm" c="dimmed">{t("Cadastre agentes em Configurações para ver o workflow.")}</Text>
@@ -234,8 +408,14 @@ export function PainelWorkflow({ versao }: Props) {
             nodeTypes={tiposDeNo}
             onNodesChange={aoMudarNos}
             onNodeDragStop={(evento, no, arrastados) => void aoSoltar(evento, no, arrastados)}
-            nodesConnectable={false}
-            edgesFocusable={false}
+            onNodeClick={(_event, node) => setNoSelecionado(previa?.nodes.find((item) => item.id === node.id) ?? null)}
+            onEdgeClick={selecionarAresta}
+            onConnect={(connection) => void aoConectar(connection)}
+            onReconnect={(edge, connection) => void aoReconectar(edge as ArestaWorkflow, connection)}
+            nodesConnectable={editando}
+            edgesReconnectable={editando}
+            edgesFocusable={editando}
+            elementsSelectable={editando}
             deleteKeyCode={null}
             colorMode={esquema}
             fitView
@@ -247,11 +427,59 @@ export function PainelWorkflow({ versao }: Props) {
             <Controls showInteractive={false} />
             <Panel position="top-left">
               <Text size="xs" c="dimmed" maw={320}>
-                {comPapeis
-                  ? t("Arraste os papéis na horizontal para mudar a ordem. O primeiro escreve o plano que você aprova.")
-                  : t("Sem papéis, os agentes rodam na ordem de cadastro. Crie papéis em Configurações para reordenar.")}
+                {editando
+                  ? t("Drag from a dot to connect steps. Select a connection to configure its condition and loop limit. Click a step to edit its agent.")
+                  : comPapeis
+                    ? t("Click a step to view its properties. Drag roles horizontally to change their order.")
+                    : t("Click a step to view its properties. Agents run in their configured order.")}
               </Text>
             </Panel>
+            <Panel position="top-right">
+              <Button size="xs" variant={editando ? "filled" : "default"} onClick={alternarEdicao} loading={salvandoArestas}>
+                {editando ? t("Done editing") : t("Edit workflow visually")}
+              </Button>
+            </Panel>
+            {editando && arestaAtiva && rascunhoAresta && (
+              <Panel position="bottom-right">
+                <Paper withBorder shadow="md" p="sm" radius="md" w={300}>
+                  <Stack gap="xs">
+                    <Text size="sm" fw={600}>{t("Transition settings")}</Text>
+                    <Text size="xs" c="dimmed">{`${previa?.nodes.find((node) => node.id === arestaAtiva.source)?.label ?? ""} → ${previa?.nodes.find((node) => node.id === arestaAtiva.target)?.label ?? ""}`}</Text>
+                    <Select
+                      label={t("Condition")}
+                      data={condicoesDisponiveis.map((condition) => ({ value: condition, label: t(rotuloCondicao(condition)) }))}
+                      value={rascunhoAresta.condition}
+                      onChange={(value) => value && setRascunhoAresta((draft) => draft ? { ...draft, condition: value as WorkflowCondition } : draft)}
+                      allowDeselect={false}
+                    />
+                    <TextInput
+                      label={t("Previous output must contain")}
+                      description={t("Use this to route an approved app plan by area, such as backend or frontend.")}
+                      value={rascunhoAresta.whenContains ?? ""}
+                      onChange={(event) => {
+                        // Capture the value before scheduling the state updater; React may clear
+                        // currentTarget before the updater is evaluated.
+                        const whenContains = event.currentTarget.value || null;
+                        setRascunhoAresta((draft) => draft ? { ...draft, whenContains } : draft);
+                      }}
+                    />
+                    <NumberInput
+                      label={t("Loop limit")}
+                      description={t("Leave empty for unlimited loops.")}
+                      value={rascunhoAresta.maxLoops ?? ""}
+                      min={1}
+                      max={1_000}
+                      allowDecimal={false}
+                      onChange={(value) => setRascunhoAresta((draft) => draft ? { ...draft, maxLoops: value === "" ? null : Number(value) || null } : draft)}
+                    />
+                    <Group justify="space-between">
+                      <Button size="xs" color="red" variant="subtle" leftSection={<IconTrash size={14} />} onClick={() => void excluirArestaSelecionada()}>{t("Remove transition")}</Button>
+                      <Button size="xs" leftSection={<IconCheck size={14} />} onClick={() => void salvarArestaSelecionada()} loading={salvandoArestas}>{t("Save")}</Button>
+                    </Group>
+                  </Stack>
+                </Paper>
+              </Panel>
+            )}
           </ReactFlow>
         </div>
       )}

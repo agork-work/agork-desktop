@@ -53,6 +53,8 @@ gerar o build e o `.dmg` sem abrir o aplicativo, use `./scripts/build-e-rodar.sh
 
 Os três usam o build do Tauri (`tauri build`), que compila o frontend e o backend em release. No Linux o Tauri monta o pacote; no macOS ele gera o `Agork.app` e o script cria o `.dmg` com `hdiutil create`, porque o `.dmg` do Tauri falha de forma intermitente ao desmontar o volume. Ícones em `apps/desktop/src-tauri/icons`; versão, categoria e metadados em `apps/desktop/src-tauri/tauri.conf.json`. No Linux não precisa de `cargo-deb` nem `appimagetool`: o Tauri baixa o linuxdeploy na primeira vez.
 
+Após um push de merge para `main`, a release é criada automaticamente quando o workflow `CI` termina com sucesso. Cada release publica o `.dmg` para macOS arm64 e os pacotes `.deb` e AppImage para Linux x86_64. A página da release inclui links diretos para cada instalador. A versão usa a linha major/minor de `tauri.conf.json` e o número sequencial da execução de release.
+
 Os pacotes não são assinados nem notarizados. No macOS, na primeira abertura, use clique direito > Abrir, ou remova o atributo de quarentena:
 
 ```bash
@@ -69,7 +71,7 @@ O `.dmg` foi gerado e conferido no macOS arm64. O AppImage e o `.deb` ainda prec
 - `apps/desktop`: app Tauri. `src/` é o frontend (React); `src-tauri/` é o backend que expõe os comandos.
 - `packaging/`: scripts de geração dos instaladores.
 - `archive/agork-app-gpui`: a interface GPUI anterior e seus arquivos de empacotamento, guardados para consulta.
-- `.github/workflows/`: CI (testes e lint em macOS arm64 e Linux x86_64) e release (tags `v*`).
+- `.github/workflows/`: CI (testes e lint em macOS arm64 e Linux x86_64) e release (após CI bem-sucedido na `main`).
 
 ## Licença
 

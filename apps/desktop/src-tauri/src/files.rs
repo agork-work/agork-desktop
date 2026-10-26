@@ -145,7 +145,7 @@ pub fn ler_imagem(projeto: &Project, caminho: &str) -> Result<Vec<u8>, ErroApp> 
 /// Lê uma imagem local referenciada na resposta de um agente, dentro do projeto ou da pasta
 /// em que o Antigravity grava imagens geradas.
 pub fn ler_imagem_de_resposta(caminho: &str, raiz_projeto: Option<&Path>) -> Result<Vec<u8>, ErroApp> {
-    let arquivo = PathBuf::from(caminho).canonicalize().map_err(erro_de_arquivo)?;
+    let solicitada = PathBuf::from(caminho);
     let mut permitidas = Vec::new();
     if let Some(raiz) = raiz_projeto.and_then(|root| root.canonicalize().ok()) {
         permitidas.push(raiz);
@@ -154,14 +154,38 @@ pub fn ler_imagem_de_resposta(caminho: &str, raiz_projeto: Option<&Path>) -> Res
         let raiz_antigravity = PathBuf::from(home).join(".gemini/antigravity-cli/brain");
         if let Ok(raiz) = raiz_antigravity.canonicalize() { permitidas.push(raiz); }
     }
-    if !permitidas.iter().any(|raiz| arquivo.starts_with(raiz)) {
-        return Err(ErroApp::new("files.invalid_image", "imagem fora das pastas permitidas"));
-    }
+    let arquivo = solicitada.canonicalize().ok().filter(|arquivo| permitidas.iter().any(|raiz| arquivo.starts_with(raiz)))
+        .or_else(|| localizar_imagem_com_nome_equivalente(&solicitada, &permitidas))
+        .ok_or_else(|| ErroApp::new("files.invalid_image", "imagem não encontrada nas pastas permitidas"))?;
     let metadata = fs::metadata(&arquivo).map_err(erro_de_arquivo)?;
     if !metadata.is_file() || metadata.len() > 20 * 1024 * 1024 || !arquivo.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif")) {
         return Err(ErroApp::new("files.invalid_image", "arquivo de imagem inválido"));
     }
     fs::read(arquivo).map_err(erro_de_arquivo)
+}
+
+/// Alguns agentes alteram underscores e espaços no nome do arquivo ao escrever o Markdown.
+/// Se o caminho literal não existir, procura uma imagem na mesma pasta com o mesmo nome
+/// alfanumérico, sem permitir que a busca saia das raízes já autorizadas.
+fn localizar_imagem_com_nome_equivalente(solicitada: &Path, permitidas: &[PathBuf]) -> Option<PathBuf> {
+    let pasta = solicitada.parent()?.canonicalize().ok()?;
+    if !permitidas.iter().any(|raiz| pasta.starts_with(raiz)) { return None; }
+    let nome = solicitada.file_stem()?.to_string_lossy();
+    let normalizar = |valor: &str| valor.chars().filter(|caractere| caractere.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let esperado = normalizar(&nome);
+    let mut correspondencias = fs::read_dir(&pasta).ok()?.filter_map(Result::ok).filter_map(|entrada| {
+        let tipo = entrada.file_type().ok()?;
+        if !tipo.is_file() { return None; }
+        let caminho = entrada.path();
+        let extensao = caminho.extension()?.to_str()?.to_ascii_lowercase();
+        if !matches!(extensao.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif") { return None; }
+        let stem = caminho.file_stem()?.to_string_lossy();
+        (normalizar(&stem) == esperado).then_some(caminho)
+    });
+    let encontrada = correspondencias.next()?;
+    if correspondencias.next().is_some() { return None; }
+    let canonica = encontrada.canonicalize().ok()?;
+    permitidas.iter().any(|raiz| canonica.starts_with(raiz)).then_some(canonica)
 }
 
 /// Lê um arquivo de texto do projeto.

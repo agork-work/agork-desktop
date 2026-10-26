@@ -3,6 +3,8 @@ import type { AgentDefaults, Profile } from "./types";
 
 export const lerPerfil = () => invoke<Profile>("get_profile");
 
+export const listarFontesDoSistema = () => invoke<string[]>("list_system_fonts");
+
 export const setupInicialPendente = () => invoke<boolean>("initial_setup_pending");
 
 export const salvarPerfil = (profile: Profile) => invoke<void>("set_profile", { profile });

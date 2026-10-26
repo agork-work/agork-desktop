@@ -16,7 +16,9 @@ pub enum Tool {
     ClaudeCode,
     Codex,
     Antigravity,
+    #[serde(rename = "opencode")]
     OpenCode,
+    #[serde(rename = "deepseek")]
     DeepSeek,
 }
 
@@ -240,6 +242,9 @@ pub struct Edge {
     pub condition: Condition,
     /// Limite de voltas para laços (ex.: revisor devolve ao desenvolvedor). `None` = sem laço.
     pub max_loops: Option<u32>,
+    /// Palavra ou trecho que deve aparecer na saída mais recente para esta rota ser escolhida.
+    #[serde(default)]
+    pub when_contains: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -426,6 +431,7 @@ mod tests {
             to: NodeId("aprovacao".into()),
             condition: Condition::Always,
             max_loops: None,
+            when_contains: None,
         });
         assert!(workflow.is_valid(std::slice::from_ref(&manager)));
     }
@@ -446,6 +452,7 @@ mod tests {
             to: NodeId("fantasma".into()),
             condition: Condition::Always,
             max_loops: None,
+            when_contains: None,
         });
         assert_eq!(
             workflow.issues(std::slice::from_ref(&manager)),
@@ -457,6 +464,10 @@ mod tests {
     fn ferramenta_e_modo_fazem_ida_e_volta() {
         for tool in Tool::ALL {
             assert_eq!(Tool::parse(tool.as_str()), Some(tool));
+            assert_eq!(
+                serde_json::to_string(&tool).expect("serializa ferramenta"),
+                format!("\"{}\"", tool.as_str())
+            );
         }
         for mode in [
             PermissionMode::Plan,

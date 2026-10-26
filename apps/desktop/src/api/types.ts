@@ -69,7 +69,12 @@ export interface WorkflowEdge {
   from: string;
   to: string;
   label: string;
+  condition: WorkflowCondition;
+  maxLoops: number | null;
+  whenContains: string | null;
 }
+
+export type WorkflowCondition = "always" | "approved" | "rejected";
 
 export interface WorkflowPreview {
   nodes: WorkflowNode[];

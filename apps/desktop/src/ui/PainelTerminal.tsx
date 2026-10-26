@@ -15,7 +15,13 @@ export function PainelTerminal() {
   tradutores.current = { t, textoDoErro };
 
   useEffect(() => {
-    const termo = new Terminal({ fontFamily: "Menlo, monospace", fontSize: 13, cursorBlink: true, theme: { background: "#17191d" } });
+    const estilosRaiz = getComputedStyle(document.documentElement);
+    const termo = new Terminal({
+      fontFamily: estilosRaiz.getPropertyValue("--agork-terminal-font").trim() || "monospace",
+      fontSize: Number.parseFloat(estilosRaiz.getPropertyValue("--agork-terminal-font-size")) || 13,
+      cursorBlink: true,
+      theme: { background: "#17191d" },
+    });
     const ajuste = new FitAddon();
     termo.loadAddon(ajuste);
     termo.open(ref.current!);
@@ -39,9 +45,18 @@ export function PainelTerminal() {
       void terminalRedimensionar(termo.cols, termo.rows).catch(() => {});
     });
     observador.observe(ref.current!);
+    const atualizarFonte = () => {
+      const estilos = getComputedStyle(document.documentElement);
+      termo.options.fontFamily = estilos.getPropertyValue("--agork-terminal-font").trim() || "monospace";
+      termo.options.fontSize = Number.parseFloat(estilos.getPropertyValue("--agork-terminal-font-size")) || 13;
+      ajuste.fit();
+      void terminalRedimensionar(termo.cols, termo.rows).catch(() => {});
+    };
+    window.addEventListener("agork:preferences-updated", atualizarFonte);
 
     return () => {
       cancelado = true;
+      window.removeEventListener("agork:preferences-updated", atualizarFonte);
       observador.disconnect();
       sub.dispose();
       parar?.();

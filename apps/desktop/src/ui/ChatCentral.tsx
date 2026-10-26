@@ -51,6 +51,8 @@ import { avatarGuardavel, type ChatMessage } from "./chat-types";
 interface Props {
   projetoAtual: ProjectInfo | null;
   chatOnly: boolean;
+  compact?: boolean;
+  extraContext?: string;
   messages: ChatMessage[];
   setMessages: Dispatch<SetStateAction<ChatMessage[]>>;
 }
@@ -58,23 +60,30 @@ interface Props {
 interface PedidoEnfileirado { request: string; selectedAgentId?: string; chatOnly: boolean }
 
 function formatarInline(text: string, temProjeto: boolean): ReactNode[] {
-  const partes = text.split(/(!\[[^\]]*\]\((?:(?:https?:\/\/|file:\/\/|\/|\.\.?\/|~\/|data:image\/)[^)\n]+|[^)\n]+\.(?:png|jpe?g|gif|webp|bmp|avif)(?:[?#][^)]*)?)\)|`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|\*[^*]+\*|_[^_]+_|\[[^\]]+\]\([^)]+\))/gi);
+  // Capture links even when the model inserts spaces inside `file://` or the path.
+  const partes = text.split(/(!?\[[^\]]*\]\([^\n]*?\)|`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|\*[^*]+\*|_[^_]+_|\[[^\]]+\]\([^)]+\))/gi);
   return partes.map((part, index) => {
-    const image = part.match(/^!\[([^\]]*)\]\((.*?)(?:\s+"[^"]*")?\)$/s);
+    const image = part.match(/^!?\[([^\]]*)\]\((.*?)(?:\s+"[^"]*")?\)$/s);
     if (image) {
       const source = image[2].trim();
-      if (/^https?:\/\//i.test(source) || /^data:image\//i.test(source)) {
+      const isImageSyntax = part.startsWith("!");
+      const hasImageExtension = /\.(?:png|jpe?g|gif|webp|bmp|avif)(?:[?#].*)?$/i.test(source.replace(/\s+/g, ""));
+      if ((/^https?:\/\//i.test(source) && (isImageSyntax || hasImageExtension)) || /^data:image\//i.test(source)) {
         return <img key={index} className="chat-image" src={source} alt={image[1]} loading="lazy" />;
       }
-      if (/^file:\/\//i.test(source)) {
-        try { return <ImagemExterna key={index} source={decodeURIComponent(new URL(source).pathname)} alt={image[1]} />; } catch { return null; }
+      const compactSource = source.replace(/\s+/g, "");
+      const fileUrl = /^file/i.test(compactSource)
+        ? compactSource
+        : source.replace(/\s*\/\s*/g, "/");
+      if (/^file:\/\//i.test(fileUrl) && /\.(?:png|jpe?g|gif|webp|bmp|avif)(?:[?#].*)?$/i.test(fileUrl)) {
+        try { return <ImagemExterna key={index} source={decodeURIComponent(new URL(fileUrl).pathname)} alt={image[1]} />; } catch { return <span key={index}>{part}</span>; }
       }
-      if (/^(?:\/|~\/)/.test(source)) {
-        const path = source.startsWith("~/") ? source.slice(2) : source;
+      if (/^(?:\/|~\/)/.test(fileUrl) && /\.(?:png|jpe?g|gif|webp|bmp|avif)(?:[?#].*)?$/i.test(fileUrl)) {
+        const path = fileUrl.startsWith("~/") ? fileUrl.slice(2) : fileUrl;
         return <ImagemExterna key={index} source={path} alt={image[1]} />;
       }
-      if (temProjeto && /^(?:\.{1,2}\/)?[^:]+\.(?:png|jpe?g|gif|webp|bmp|avif)(?:[?#].*)?$/i.test(source)) {
-        return <ImagemDoProjeto key={index} path={source.replace(/^\.\//, "").replace(/[?#].*$/, "")} />;
+      if (temProjeto && /^(?:\.{1,2}\/)?[^:]+\.(?:png|jpe?g|gif|webp|bmp|avif)(?:[?#].*)?$/i.test(fileUrl)) {
+        return <ImagemDoProjeto key={index} path={fileUrl.replace(/^\.\//, "").replace(/[?#].*$/, "")} />;
       }
     }
     if (part.startsWith("`") && part.endsWith("`")) return <code key={index}>{part.slice(1, -1)}</code>;
@@ -94,20 +103,60 @@ function formatarInline(text: string, temProjeto: boolean): ReactNode[] {
 }
 
 function ImagemExterna({ source, alt }: { source: string; alt: string }) {
-  const [src, setSrc] = useState<string | null>(null);
+  return <ImagemCarregavel source={source} alt={alt} escopo="externa" />;
+}
+
+function ImagemCarregavel({ source, alt, escopo }: { source: string; alt: string; escopo: "externa" | "projeto" }) {
+  const [imagem, setImagem] = useState<string | null>(null);
+  const [erroImagem, setErroImagem] = useState(false);
+  const [tentativaImagem, setTentativaImagem] = useState(0);
   useEffect(() => {
     let active = true;
     let objectUrl: string | null = null;
     const extension = source.split(".").pop()?.toLowerCase();
     const mime = ({ png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", avif: "image/avif" } as Record<string, string>)[extension ?? ""];
-    invoke<number[]>("read_chat_image", { path: source }).then((bytes) => {
-      if (!active || !mime) return;
-      objectUrl = URL.createObjectURL(new Blob([Uint8Array.from(bytes)], { type: mime }));
-      setSrc(objectUrl);
-    }).catch(() => {});
-    return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [source]);
-  return src ? <img className="chat-image" src={src} alt={alt} loading="lazy" /> : null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let tentativas = 0;
+    setImagem(null);
+    setErroImagem(false);
+    const carregar = async () => {
+      while (active && tentativas < 40) {
+        tentativas += 1;
+        try {
+          const bytes = escopo === "projeto"
+            ? await lerImagemDoProjeto(source)
+            : await invoke<number[]>("read_chat_image", { path: source });
+          if (!active || !mime) return;
+          objectUrl = URL.createObjectURL(new Blob([Uint8Array.from(bytes)], { type: mime }));
+          setImagem(objectUrl);
+          return;
+        } catch {
+          if (tentativas >= 40) break;
+          await new Promise<void>((resolve) => { timer = setTimeout(resolve, 750); });
+        }
+      }
+      if (active) setErroImagem(true);
+    };
+    void carregar();
+    return () => { active = false; if (timer) clearTimeout(timer); if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [source, escopo, tentativaImagem]);
+  return imagem
+    ? <ImagemVisualizavel src={imagem} alt={alt} />
+    : <span className="chat-image-status" role="status">
+        {erroImagem ? <><Text size="xs">Não foi possível carregar a imagem.</Text><Button size="compact-xs" variant="subtle" onClick={() => setTentativaImagem((valor) => valor + 1)}>Tentar novamente</Button></> : <><Loader size={16} /><Text size="xs">Carregando imagem…</Text></>}
+      </span>;
+}
+
+function ImagemVisualizavel({ src, alt }: { src: string; alt: string }) {
+  const [aberta, setAberta] = useState(false);
+  return <>
+    <UnstyledButton className="chat-image-button" aria-label={`Abrir imagem em tela cheia: ${alt}`} onClick={() => setAberta(true)}>
+      <img className="chat-image" src={src} alt={alt} />
+    </UnstyledButton>
+    <Modal fullScreen opened={aberta} onClose={() => setAberta(false)} title={alt}>
+      <img className="chat-image-fullscreen" src={src} alt={alt} />
+    </Modal>
+  </>;
 }
 
 function TextoFormatado({ text, temProjeto }: { text: string; temProjeto: boolean }) {
@@ -180,29 +229,22 @@ function TextoFormatado({ text, temProjeto }: { text: string; temProjeto: boolea
     // Tabelas válidas já foram tratadas acima. Uma barra vertical em texto comum não
     // pode interromper o parágrafo, senão o loop não avança e trava a janela.
     while (index < linhas.length && linhas[index].trim() && !/^\s*(#{1,6}\s|```|>|[-*+]\s+|\d+[.)]\s+)/.test(linhas[index])) paragraph.push(linhas[index++]);
-    blocos.push(<p key={`p-${index}`}>{paragraph.map((value, i) => <Fragment key={i}>{formatarInline(value, temProjeto)}{i < paragraph.length - 1 && <br />}</Fragment>)}</p>);
+    // Parseie o parágrafo como um fluxo único: respostas podem quebrar um Markdown
+    // de imagem entre linhas, inclusive dentro do caminho file://.
+    const marcadorDeQuebra = "\u0000AGORK_BREAK\u0000";
+    const textoDoParagrafo = paragraph.map((value, i) => {
+      const quebraExplicita = /(?: {2,}|\\)$/.test(value);
+      const texto = value.replace(/(?: {2,}|\\)$/, "");
+      return `${texto}${i < paragraph.length - 1 ? quebraExplicita ? marcadorDeQuebra : " " : ""}`;
+    }).join("");
+    const partesDoParagrafo = textoDoParagrafo.split(marcadorDeQuebra);
+    blocos.push(<p key={`p-${index}`}>{partesDoParagrafo.map((parte, i) => <Fragment key={i}>{formatarInline(parte, temProjeto)}{i < partesDoParagrafo.length - 1 && <br />}</Fragment>)}</p>);
   }
   return <div className="chat-formatted">{blocos}</div>;
 }
 
 function ImagemDoProjeto({ path }: { path: string }) {
-  const [src, setSrc] = useState<string | null>(null);
-  useEffect(() => {
-    let active = true;
-    let objectUrl: string | null = null;
-    const extension = path.split(".").pop()?.toLowerCase();
-    const mime = ({ png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", avif: "image/avif" } as Record<string, string>)[extension ?? ""];
-    lerImagemDoProjeto(path).then((bytes) => {
-      if (!active || !mime) return;
-      objectUrl = URL.createObjectURL(new Blob([Uint8Array.from(bytes)], { type: mime }));
-      setSrc(objectUrl);
-    }).catch(() => {});
-    return () => {
-      active = false;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [path]);
-  return src ? <img className="chat-image" src={src} alt={path} loading="lazy" /> : null;
+  return <ImagemCarregavel source={path} alt={path} escopo="projeto" />;
 }
 
 function linhasDoDiff(original: string | null, atualizado: string | null): { tipo: "igual" | "removida" | "adicionada"; texto: string }[] {
@@ -262,7 +304,7 @@ function ChangesCard({ changes, onUndo }: { changes: FileChange[]; onUndo: () =>
   );
 }
 
-export function ChatCentral({ projetoAtual, chatOnly, messages, setMessages }: Props) {
+export function ChatCentral({ projetoAtual, chatOnly, compact = false, extraContext = "", messages, setMessages }: Props) {
   const t = useT();
   const textoDoErro = useTextoDoErro();
   // O ouvinte de eventos da execução é registrado uma vez; lê o tradutor atual por aqui.
@@ -279,6 +321,7 @@ export function ChatCentral({ projetoAtual, chatOnly, messages, setMessages }: P
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
+  const [activeChatAgentId, setActiveChatAgentId] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [eventsReady, setEventsReady] = useState(false);
   const [profile, setProfile] = useState<{ name: string; avatar: string }>({ name: "", avatar: "" });
@@ -295,7 +338,13 @@ export function ChatCentral({ projetoAtual, chatOnly, messages, setMessages }: P
   mensagensAtuais.current = messages;
   const chatOnlyAtual = useRef(chatOnly);
   chatOnlyAtual.current = chatOnly;
+  const extraContextAtual = useRef(extraContext);
+  extraContextAtual.current = extraContext;
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const fimDoHistorico = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    fimDoHistorico.current?.scrollIntoView({ block: "end", behavior: "smooth" });
+  }, [messages, running]);
   const selectedAgent = agents.find((agent) => agent.id === selectedAgentId) ?? null;
   // Imagens de avatar não ficam na mensagem (ver avatarGuardavel): vêm do perfil ou do agente.
   const agenteDaMensagem = (message: ChatMessage) =>
@@ -310,7 +359,10 @@ export function ChatCentral({ projetoAtual, chatOnly, messages, setMessages }: P
   }, []);
 
   useEffect(() => {
-    if (!chatOnly) setSelectedAgentId(null);
+    if (!chatOnly) {
+      setSelectedAgentId(null);
+      setActiveChatAgentId(null);
+    }
   }, [chatOnly]);
 
   useEffect(() => {
@@ -474,7 +526,10 @@ export function ChatCentral({ projetoAtual, chatOnly, messages, setMessages }: P
     imagensAntesDaExecucao.current = !isChatOnly && projetoAtual
       ? { root: projetoAtual.root, paths: new Set((await listarImagensDoProjeto()).map((image) => image.path)) }
       : null;
-    await iniciarExecucao(prompt, agentId, isChatOnly);
+    const contextualPrompt = extraContextAtual.current
+      ? `${extraContextAtual.current}\n\n${prompt}`
+      : prompt;
+    await iniciarExecucao(contextualPrompt, agentId, isChatOnly);
   };
 
   proximoDaFilaRef.current = () => {
@@ -525,9 +580,17 @@ export function ChatCentral({ projetoAtual, chatOnly, messages, setMessages }: P
       setError(t("Abra um projeto antes de enviar uma mensagem."));
       return;
     }
-    if (chatOnly && !selectedAgentId) {
+    const mentionedAgent = chatOnly
+      ? agents.find((agent) => new RegExp(`(?:^|\\s)@${agent.name.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&")}(?=$|\\s|[,!?;:.])`, "i").test(text))
+      : undefined;
+    const targetAgentId = (chatOnly ? mentionedAgent?.id ?? selectedAgentId ?? activeChatAgentId : undefined) ?? undefined;
+    if (chatOnly && !targetAgentId) {
       setError(t("Use @ para marcar o agente com quem deseja conversar."));
       return;
+    }
+    if (chatOnly && targetAgentId) {
+      setSelectedAgentId(targetAgentId);
+      setActiveChatAgentId(targetAgentId);
     }
     const request = [text, files.length ? `\n\n${t("Arquivos anexados:")}\n${files.map((file) => `- ${file}`).join("\n")}` : ""].join("").trim();
     const historico = chatOnly
@@ -544,12 +607,12 @@ export function ChatCentral({ projetoAtual, chatOnly, messages, setMessages }: P
     setFiles([]);
     setError(null);
     if (running) {
-      filaExecucao.current.push({ request, selectedAgentId: selectedAgentId ?? undefined, chatOnly });
+      filaExecucao.current.push({ request, selectedAgentId: targetAgentId, chatOnly });
       return;
     }
     setRunning(true);
     try {
-      await iniciarPedidoRef.current(prompt, selectedAgentId ?? undefined, chatOnly);
+      await iniciarPedidoRef.current(prompt, targetAgentId, chatOnly);
     } catch (e) {
       setRunning(false);
       setError(textoDoErro(e));
@@ -557,7 +620,7 @@ export function ChatCentral({ projetoAtual, chatOnly, messages, setMessages }: P
   };
 
   return (
-    <Box className="chat-central">
+    <Box className={compact ? "chat-central chat-central--embedded" : "chat-central"}>
       <ScrollArea className="chat-central__history" type="auto" offsetScrollbars>
         {messages.length === 0 ? (
           <Stack className="chat-central__welcome" align="center" gap="sm">
@@ -658,6 +721,7 @@ export function ChatCentral({ projetoAtual, chatOnly, messages, setMessages }: P
             <Text size="sm" c="dimmed">{t("Processando…")}</Text>
           </Group>
         )}
+        <div ref={fimDoHistorico} aria-hidden="true" />
       </ScrollArea>
 
       <Box className="chat-central__composer-wrap">
@@ -696,7 +760,7 @@ export function ChatCentral({ projetoAtual, chatOnly, messages, setMessages }: P
                   : selectedAgent.name.slice(0, 1)}
               </Avatar>
               <Text size="xs" c="dimmed">{selectedAgent.name} · {selectedAgent.model}</Text>
-              <ActionIcon size="xs" variant="subtle" color="gray" aria-label={t("Remover agente") } onClick={() => setSelectedAgentId(null)}><IconX size={12} /></ActionIcon>
+              <ActionIcon size="xs" variant="subtle" color="gray" aria-label={t("Remover agente") } onClick={() => { setSelectedAgentId(null); setActiveChatAgentId(null); }}><IconX size={12} /></ActionIcon>
             </Group>
           )}
           {files.length > 0 && (

@@ -265,15 +265,8 @@ pub fn default_agents_md() -> String {
 \n\
 Instruções para agentes de IA neste projeto.\n\
 \n\
-## Skills\n\
-\n\
-- grill me (https://www.aihero.dev/skills-grill-me)\n\
-- system-design (https://mcpservers.org/agent-skills/anthropic/system-design)\n\
-\n\
 ## Planejamento\n\
 \n\
-- Use a skill Grill Me somente quando o usuário pedir a criação de algo novo.\n\
-- Para perguntas, explicações, análise, depuração e trabalho em projetos existentes ou importados, não execute Grill Me; responda diretamente ou faça o trabalho solicitado.\n\
 - Planeje e peça aprovação antes de implementar pedidos de criação.\n"
         .to_string()
 }
@@ -697,12 +690,12 @@ mod tests {
     }
 
     #[test]
-    fn default_agents_md_tem_urls_e_aprovacao_do_plano() {
+    fn default_agents_md_tem_aprovacao_do_plano_sem_skills_embutidas() {
         let texto = default_agents_md();
-        assert!(texto.contains("https://www.aihero.dev/skills-grill-me"));
-        assert!(texto.contains("https://mcpservers.org/agent-skills/anthropic/system-design"));
         assert!(texto.contains("## Planejamento"));
         assert!(texto.contains("aprovar"));
+        assert!(!texto.contains("grill me"));
+        assert!(!texto.contains("system-design"));
     }
 
     #[test]

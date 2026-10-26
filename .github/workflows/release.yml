@@ -1,19 +1,44 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
 
 permissions:
   contents: write
 
 jobs:
+  version:
+    name: Definir versão da release
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - id: version
+        name: Versão única para esta release
+        shell: bash
+        run: |
+          base="$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
+          major_minor="${base%.*}"
+          version="${major_minor}.${GITHUB_RUN_NUMBER}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
   macos-arm64:
     name: macOS arm64 (.dmg)
+    needs: version
     runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -23,18 +48,27 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Dependências do frontend
         run: npm --prefix apps/desktop ci
+      - name: Aplicar versão da release
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: node -e "const fs=require('node:fs'); const p='apps/desktop/src-tauri/tauri.conf.json'; const c=JSON.parse(fs.readFileSync(p)); c.version=process.env.VERSION; fs.writeFileSync(p, JSON.stringify(c, null, 2)+'\\n')"
       - name: Gerar .dmg
         run: ./packaging/macos/build-dmg.sh
       - uses: actions/upload-artifact@v4
         with:
           name: macos-arm64
           path: dist/*.dmg
+          if-no-files-found: error
+          retention-days: 5
 
   linux-x86_64:
     name: Linux x86_64 (AppImage e .deb)
+    needs: version
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
       - name: Dependências de sistema (WebKitGTK e empacotamento)
         run: |
           sudo apt-get update
@@ -49,6 +83,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Dependências do frontend
         run: npm --prefix apps/desktop ci
+      - name: Aplicar versão da release
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: node -e "const fs=require('node:fs'); const p='apps/desktop/src-tauri/tauri.conf.json'; const c=JSON.parse(fs.readFileSync(p)); c.version=process.env.VERSION; fs.writeFileSync(p, JSON.stringify(c, null, 2)+'\\n')"
       - name: Gerar .deb
         run: ./packaging/linux/build-deb.sh
       - name: Gerar AppImage
@@ -59,16 +97,45 @@ jobs:
           path: |
             dist/*.deb
             dist/*.AppImage
+          if-no-files-found: error
+          retention-days: 5
 
   publicar:
     name: Publicar release
-    needs: [macos-arm64, linux-x86_64]
+    needs: [version, macos-arm64, linux-x86_64]
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: artefatos
           merge-multiple: true
+      - name: Criar notas com links dos instaladores
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          TAG: ${{ needs.version.outputs.tag }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          {
+            echo "Instaladores do Agork $VERSION:"
+            echo
+            for file in artefatos/*; do
+              name="$(basename "$file")"
+              case "$name" in
+                *.dmg) label="macOS arm64 (.dmg)" ;;
+                *.deb) label="Linux x86_64 (.deb)" ;;
+                *.AppImage) label="Linux x86_64 (AppImage)" ;;
+                *) label="$name" ;;
+              esac
+              echo "- [$label](https://github.com/$REPOSITORY/releases/download/$TAG/$name)"
+            done
+          } > release-notes.md
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.version.outputs.tag }}
+          target_commitish: ${{ github.event.workflow_run.head_sha }}
+          name: Agork ${{ needs.version.outputs.tag }}
+          body_path: release-notes.md
           files: artefatos/*
+          draft: false
+          prerelease: false
+          make_latest: true

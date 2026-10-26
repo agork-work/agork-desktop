@@ -32,6 +32,8 @@ interface Props {
   roles: Role[];
   roleNames: string[];
   toolStatuses: ToolStatus[];
+  initialEditAgentId?: string | null;
+  onInitialEditHandled?: () => void;
   // Avisa quando há um formulário aberto, para o modal não descartá-lo com Esc ou clique fora.
   onEditingChange?: (editing: boolean) => void;
 }
@@ -61,6 +63,21 @@ const avatarOptions = [
 
 const emptyAgent: Agent = { id: "", name: "", avatar: "robot", role: "", tool: null, model: "", effort: "medium", skills: [], permission: "plan", issues: [] };
 
+const skillSuggestions = [
+  { name: "grill-me", keywords: ["plan", "product", "requirement", "discovery", "planej", "produto", "requisito", "descoberta", "planif", "producto", "requisito"] },
+  { name: "system-design", keywords: ["architect", "system", "architecture", "arquitet", "sistema", "arquitect", "arquitectura", "sistema"] },
+  { name: "rust-api-design", keywords: ["rust", "api", "crate"] },
+  { name: "nodejs-expert", keywords: ["node", "javascript", "backend", "back-end", "nestjs", "express"] },
+  { name: "frontend-design", keywords: ["frontend", "front-end", "design", "ui", "interface", "visual", "acessibilidade", "accessibility"] },
+];
+
+function sugerirSkills(role: string) {
+  const normalizedRole = role.trim().toLowerCase();
+  const relevant = skillSuggestions.filter(({ keywords }) => keywords.some((keyword) => normalizedRole.includes(keyword)));
+  const suggestions = relevant.length > 0 ? relevant : skillSuggestions;
+  return suggestions.slice(0, 2).map(({ name }) => name);
+}
+
 function AvatarAgente({ value, size = "md" }: { value: string; size?: "md" | "lg" }) {
   const t = useT();
   const avatarValue = value || "robot";
@@ -76,7 +93,7 @@ function AvatarAgente({ value, size = "md" }: { value: string; size?: "md" | "lg
 }
 
 // Lista, cria, edita e exclui agentes. O backend valida e devolve as pendências em `issues`.
-export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleNames, toolStatuses, onEditingChange }: Props) {
+export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleNames, toolStatuses, onEditingChange, initialEditAgentId, onInitialEditHandled }: Props) {
   const t = useT();
   const textoDoErro = useTextoDoErro();
   const [draft, setDraft] = useState<Agent | null>(null);
@@ -108,6 +125,21 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const avatarInput = useRef<HTMLInputElement>(null);
+  const handledEditRequest = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!initialEditAgentId) {
+      handledEditRequest.current = null;
+      return;
+    }
+    if (handledEditRequest.current === initialEditAgentId) return;
+    const agent = agents.find((item) => item.id === initialEditAgentId);
+    if (!agent) return;
+    handledEditRequest.current = initialEditAgentId;
+    setError(null);
+    setDraft({ ...agent });
+    onInitialEditHandled?.();
+  }, [agents, initialEditAgentId, onInitialEditHandled]);
 
   const toolLabel = (tool: Tool | null) => FERRAMENTAS.find((item) => item.valor === tool)?.rotulo ?? t("Tool not set");
   const permissionLabel = (permission: Agent["permission"]) => t(permissionOptions.find((option) => option.value === permission)?.label ?? permission);
@@ -292,6 +324,13 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
             </Group>
             <Stack gap={4}>
               <MultiSelect label={t("Agent-specific skills")} description={t("Optional additions for this agent; role skills are inherited automatically.")} placeholder={t("No agent-specific skills")} searchable data={skills.map((skill) => ({ value: skill.name, label: `/${skill.name}` }))} value={draft.skills} onChange={(value) => set("skills", value)} />
+              <Box>
+                <Text size="xs" fw={500}>{t("Suggestions for this role")}</Text>
+                <Group gap={4} mt={4}>
+                  {sugerirSkills(draft.role).map((skill) => <Badge key={skill} size="sm" variant="light" color="gray">/{skill}</Badge>)}
+                </Group>
+                <Text size="xs" c="dimmed" mt={4}>{t("Suggested skills are examples. Import them in Settings > Skills before assigning.")}</Text>
+              </Box>
               {draft.role.trim() && (
                 <Group gap={4}>
                   <Text size="xs" c="dimmed">{t("Inherited from {role}:", { role: draft.role.trim() })}</Text>

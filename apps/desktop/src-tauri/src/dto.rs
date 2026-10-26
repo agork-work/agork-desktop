@@ -3,7 +3,7 @@
 //! Os tipos de `agork-core` que não são serializáveis (`Profile`, `AgentDefaults`) ganham
 //! um espelho aqui; a conversão é feita nas duas direções.
 
-use agork_core::{Agent, AgentDefaults, PermissionMode, Profile, ReasoningEffort, Tool};
+use agork_core::{Agent, AgentDefaults, Condition, PermissionMode, Profile, ReasoningEffort, Tool};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,6 +148,19 @@ pub struct WorkflowEdgeDto {
     pub from: String,
     pub to: String,
     pub label: String,
+    pub condition: Condition,
+    pub max_loops: Option<u32>,
+    pub when_contains: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowEdgeRuleDto {
+    pub from: String,
+    pub to: String,
+    pub condition: Condition,
+    pub max_loops: Option<u32>,
+    pub when_contains: Option<String>,
 }
 
 /// Payload de `terminal-data`.

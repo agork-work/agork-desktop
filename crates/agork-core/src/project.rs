@@ -149,7 +149,8 @@ mod tests {
         assert_eq!(project.name, "meu-app");
         assert!(project.root.join(PROJECT_DIR).join("skills").is_dir());
         let agents = fs::read_to_string(project.root.join("AGENTS.md")).expect("AGENTS.md criado");
-        assert!(agents.contains("grill me"));
+        assert!(!agents.contains("grill me"));
+        assert!(!agents.contains("system-design"));
 
         fs::remove_dir_all(&parent).ok();
     }

@@ -57,7 +57,22 @@ interface WorkflowPreview {
     model: string | null; // modelo selecionado para o agente
     issue: string | null;  // o que impede o nó de rodar (papel sem agente, agente incompleto)
   }[];
-  edges: { from: string; to: string; label: string }[]; // label: "Sempre" | "Aprovado" | "Reprovado"
+  edges: {
+    from: string;
+    to: string;
+    label: string; // "Sempre" | "Aprovado" | "Reprovado"
+    condition: "always" | "approved" | "rejected";
+    maxLoops: number | null; // null = sem limite; entre 1 e 1000 quando definido
+    whenContains: string | null; // exige que a saída anterior contenha esse trecho
+  }[];
+}
+
+interface WorkflowEdgeRule {
+  from: string;
+  to: string;
+  condition: "always" | "approved" | "rejected";
+  maxLoops: number | null;
+  whenContains: string | null;
 }
 
 interface Position { x: number; y: number }
@@ -111,6 +126,7 @@ type RunEvent =
 | `read_chat_image` | `path: string` | `number[]` | imagem referenciada na resposta do agente, dentro do projeto ou de `~/.gemini/antigravity-cli/brain`; limite de 20 MB |
 | `write_file` | `path: string; content: string` | `void` | dentro do projeto ou skill global por caminho `@skills/...` |
 | `workflow_preview` | — | `WorkflowPreview` | a mesma sequência que o `start_run` rodaria; pendências vêm em `issue` em vez de erro |
+| `set_workflow_edges` | `edges: WorkflowEdgeRule[]` | `void` | substitui as transições do workflow; condições aprovado/reprovado só podem sair da etapa de aprovação; `maxLoops` limita quantas vezes uma transição pode ser usada |
 | `get_canvas_layout` | — | `Record<string, Position>` | posições dos nós do canvas, por id de nó; vazio se nunca gravado |
 | `set_canvas_layout` | `layout: Record<string, Position>` | `void` | grava o mapa inteiro; coordenada não finita é erro |
 | `start_run` | `request: string; selectedAgent?: string; chatOnly?: boolean` | `void` | sem agente selecionado roda o workflow do projeto; com agente selecionado executa somente esse agente e herda as skills do papel. Chat sem projeto exige um agente marcado com `@` e usa uma pasta temporária; progresso sai pelo evento `run-event` |
@@ -175,6 +191,7 @@ novo no backend exige a chave nos três idiomas.
 | `workflow.empty` | — | workflow sem nós |
 | `workflow.duplicate_node` · `workflow.unknown_node` · `workflow.unknown_agent` | `id` | workflow inválido |
 | `workflow.incomplete_agent` | `name`, `missing` | agente incompleto; `missing` traz as pendências como o backend as escreve ("falta o papel, falta a ferramenta"), e o frontend traduz cada uma |
+| `workflow.edge_invalid` | `detail` | transição aponta para nó inválido, condição incompatível, duplicada ou limite de voltas fora de 1 a 1000 |
 | `terminal.not_open` | — | `terminal_write` sem terminal |
 
 Com mais de uma pendência no workflow, o código é o da primeira e a `message` lista todas.

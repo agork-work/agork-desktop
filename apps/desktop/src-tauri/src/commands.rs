@@ -3,7 +3,7 @@
 //! fica nas funções `pub(crate)` ou em `agork-core`; os comandos só travam o estado e
 //! convertem tipos.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use agork_adapters::process::find_executable;
-use agork_core::domain::{Node, NodeId, NodeKind, Workflow};
+use agork_core::domain::{Condition, Edge, Node, NodeId, NodeKind, Workflow};
 use agork_core::engine::{sequential_workflow, ApprovalDecision};
 use agork_core::roles::{agents_in_order, effective_execution_order, normalize_roles};
 use agork_core::{Agent, AgentDefaults, AgentId, AgentLimit, Profile, Project, Role, Tool};
@@ -22,7 +22,7 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::dto::{
     AgentDefaultsDto, AgentDto, FileEntryDto, PositionDto, ProfileDto, ProjectInfoDto,
-    ToolStatusDto, WorkflowPreviewDto,
+    ToolStatusDto, WorkflowEdgeRuleDto, WorkflowPreviewDto,
 };
 use crate::erro::{erro_das_pendencias, ErroApp};
 use crate::files;
@@ -63,6 +63,102 @@ pub fn initial_setup_pending(state: State<'_, AppState>) -> Result<bool, ErroApp
     }
     let skills_globais = pasta_skills_global()?;
     Ok(agork_core::skills::discover_skills(&skills_globais, None).is_empty())
+}
+
+/// Lista as famílias tipográficas instaladas pelo sistema operacional.
+#[tauri::command]
+pub async fn list_system_fonts() -> Result<Vec<String>, ErroApp> {
+    tauri::async_runtime::spawn_blocking(list_system_fonts_blocking)
+        .await
+        .map_err(erro_interno)?
+}
+
+fn list_system_fonts_blocking() -> Result<Vec<String>, ErroApp> {
+    #[cfg(target_os = "linux")]
+    let output = Command::new("fc-list")
+        .args(["--format", "%{family[0]}\\n"])
+        .output()
+        .map_err(erro_interno)?;
+
+    #[cfg(target_os = "macos")]
+    let output = Command::new("system_profiler")
+        .args(["SPFontsDataType", "-json"])
+        .output()
+        .map_err(erro_interno)?;
+
+    #[cfg(target_os = "windows")]
+    let output = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "Add-Type -AssemblyName System.Drawing; (New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name }",
+        ])
+        .output()
+        .map_err(erro_interno)?;
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    let output = return Err(ErroApp::new(
+        "font.list_failed",
+        "a listagem de fontes não é compatível com este sistema",
+    ));
+
+    if !output.status.success() {
+        return Err(ErroApp::new(
+            "font.list_failed",
+            String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(erro_interno)?;
+        let mut fonts = BTreeSet::new();
+        collect_font_families(&json, &mut fonts);
+        return Ok(fonts.into_iter().collect());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        let text = String::from_utf8_lossy(&output.stdout);
+        let fonts = text
+            .lines()
+            .map(str::trim)
+            .filter(|font| !font.is_empty())
+            .collect::<BTreeSet<_>>();
+        Ok(fonts.into_iter().map(str::to_owned).collect())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn collect_font_families(value: &serde_json::Value, fonts: &mut BTreeSet<String>) {
+    match value {
+        serde_json::Value::Object(object) => {
+            if let Some(family) = object.get("family") {
+                match family {
+                    serde_json::Value::String(name) if !name.trim().is_empty() => {
+                        fonts.insert(name.trim().to_owned());
+                    }
+                    serde_json::Value::Array(names) => {
+                        for name in names.iter().filter_map(serde_json::Value::as_str) {
+                            if !name.trim().is_empty() {
+                                fonts.insert(name.trim().to_owned());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for child in object.values() {
+                collect_font_families(child, fonts);
+            }
+        }
+        serde_json::Value::Array(values) => {
+            for child in values {
+                collect_font_families(child, fonts);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[tauri::command]
@@ -305,15 +401,19 @@ fn cli_da_ferramenta(tool: Tool) -> Option<&'static str> {
 }
 
 #[tauri::command]
-pub fn tool_statuses() -> Vec<ToolStatusDto> {
-    Tool::ALL
-        .into_iter()
-        .map(|tool| ToolStatusDto {
-            tool,
-            installed: cli_da_ferramenta(tool)
-                .is_some_and(|nome| find_executable(nome, tool).is_ok()),
+pub async fn tool_statuses() -> Vec<ToolStatusDto> {
+    tauri::async_runtime::spawn_blocking(|| {
+        Tool::ALL
+            .into_iter()
+            .map(|tool| ToolStatusDto {
+                tool,
+                installed: cli_da_ferramenta(tool)
+                    .is_some_and(|nome| find_executable(nome, tool).is_ok()),
+            })
+            .collect()
         })
-        .collect()
+        .await
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -981,10 +1081,149 @@ pub fn workflow_preview(state: State<'_, AppState>) -> Result<WorkflowPreviewDto
     let agentes = store.list_agents().map_err(erro_interno)?;
     let papeis = store.roles().map_err(erro_interno)?;
     let ordem = store.workflow_order().map_err(erro_interno)?;
-    Ok(workflow::previa(&agentes, &papeis, &ordem))
+    let customizadas = carregar_arestas_workflow(&store, &agentes, &papeis, &ordem)?;
+    Ok(workflow::previa(
+        &agentes,
+        &papeis,
+        &ordem,
+        customizadas.as_deref(),
+    ))
 }
 
-/// Chave das posições dos nós do canvas no banco (JSON: id do nó → posição).
+/// Salva as transições editáveis do canvas.
+#[tauri::command]
+pub fn set_workflow_edges(
+    state: State<'_, AppState>,
+    edges: Vec<WorkflowEdgeRuleDto>,
+) -> Result<(), ErroApp> {
+    let store = bloquear(&state.store)?;
+    let agentes = store.list_agents().map_err(erro_interno)?;
+    let papeis = store.roles().map_err(erro_interno)?;
+    let ordem = store.workflow_order().map_err(erro_interno)?;
+    let previa = workflow::previa(&agentes, &papeis, &ordem, None);
+    let arestas = edges
+        .into_iter()
+        .map(|edge| Edge {
+            from: NodeId(edge.from),
+            to: NodeId(edge.to),
+            condition: edge.condition,
+            max_loops: edge.max_loops,
+            when_contains: edge.when_contains,
+        })
+        .collect::<Vec<_>>();
+    validar_arestas_workflow(&arestas, &previa)?;
+    let json = serde_json::to_string(&arestas).map_err(erro_interno)?;
+    store
+        .set_setting(CHAVE_ARESTAS_WORKFLOW, &json)
+        .map_err(erro_interno)
+}
+
+const CHAVE_ARESTAS_WORKFLOW: &str = "workflow.edges";
+
+fn carregar_arestas_workflow(
+    store: &Store,
+    agentes: &[Agent],
+    papeis: &[Role],
+    ordem: &[String],
+) -> Result<Option<Vec<Edge>>, ErroApp> {
+    let Some(json) = store
+        .setting(CHAVE_ARESTAS_WORKFLOW)
+        .map_err(erro_interno)?
+    else {
+        return Ok(None);
+    };
+    let arestas: Vec<Edge> = serde_json::from_str(&json).map_err(erro_interno)?;
+    let previa = workflow::previa(agentes, papeis, ordem, None);
+    if validar_arestas_workflow(&arestas, &previa).is_err() {
+        return Ok(None);
+    }
+    Ok(Some(arestas))
+}
+
+fn validar_arestas_workflow(
+    arestas: &[Edge],
+    previa: &WorkflowPreviewDto,
+) -> Result<(), ErroApp> {
+    let nos = previa
+        .nodes
+        .iter()
+        .map(|no| (no.id.as_str(), no.kind.as_str()))
+        .collect::<HashMap<_, _>>();
+    let mut condicoes: Vec<(&str, Condition, Option<String>)> = Vec::new();
+    for edge in arestas {
+        let origem = nos.get(edge.from.0.as_str()).ok_or_else(|| {
+            erro_aresta_workflow("a transição aponta para um nó inexistente")
+        })?;
+        if !nos.contains_key(edge.to.0.as_str()) {
+            return Err(erro_aresta_workflow(
+                "a transição aponta para um nó inexistente",
+            ));
+        }
+        if edge.condition != Condition::Always && *origem != "approval" {
+            return Err(erro_aresta_workflow(
+                "somente a aprovação pode usar as condições aprovado ou reprovado",
+            ));
+        }
+        if edge.max_loops == Some(0) || edge.max_loops.is_some_and(|limit| limit > 1_000) {
+            return Err(erro_aresta_workflow(
+                "o limite de voltas precisa estar entre 1 e 1000",
+            ));
+        }
+        if edge.when_contains.as_ref().is_some_and(|value| value.trim().is_empty()) {
+            return Err(erro_aresta_workflow("a condição de texto não pode estar vazia"));
+        }
+        let condicao = (edge.from.0.as_str(), edge.condition, edge.when_contains.as_ref().map(|value| value.trim().to_lowercase()));
+        if condicoes.contains(&condicao) {
+            return Err(erro_aresta_workflow(
+                "já existe uma transição para essa condição e esse texto",
+            ));
+        }
+        condicoes.push(condicao);
+    }
+    Ok(())
+}
+
+fn erro_aresta_workflow(detalhe: &str) -> ErroApp {
+    ErroApp::new(
+        "workflow.edge_invalid",
+        format!("regra de transição inválida: {detalhe}"),
+    )
+    .param("detail", detalhe)
+}
+
+fn arestas_para_runtime(arestas: &[Edge], agentes: &[Agent]) -> Result<Vec<Edge>, ErroApp> {
+    let id_runtime = |id: &NodeId| -> Result<NodeId, ErroApp> {
+        if id.0 == workflow::ID_APROVACAO {
+            return Ok(id.clone());
+        }
+        let agent_id = id.0.strip_prefix("agente:").ok_or_else(|| {
+            erro_aresta_workflow("a transição contém um nó que não pode ser executado")
+        })?;
+        let index = agentes
+            .iter()
+            .position(|agent| agent.id.0 == agent_id)
+            .ok_or_else(|| {
+                erro_aresta_workflow(
+                    "a transição contém um agente que não está na ordem de execução",
+                )
+            })?;
+        Ok(NodeId(format!("agente-{index}")))
+    };
+
+    arestas
+        .iter()
+        .map(|edge| {
+            Ok(Edge {
+                from: id_runtime(&edge.from)?,
+                to: id_runtime(&edge.to)?,
+                condition: edge.condition,
+                max_loops: edge.max_loops,
+                when_contains: edge.when_contains.clone(),
+            })
+        })
+        .collect()
+}
+
 const CHAVE_LAYOUT: &str = "workflow.canvas_layout";
 
 #[tauri::command]
@@ -1102,7 +1341,14 @@ pub fn start_run(
             (vec![agente], workflow)
         } else {
             let agentes = agentes_do_pedido(&store)?;
-            let workflow = sequential_workflow(&agentes, NOME_DO_PEDIDO);
+            let mut workflow = sequential_workflow(&agentes, NOME_DO_PEDIDO);
+            let papeis = store.roles().map_err(erro_interno)?;
+            let ordem = store.workflow_order().map_err(erro_interno)?;
+            if let Some(arestas) =
+                carregar_arestas_workflow(&store, &agentes, &papeis, &ordem)?
+            {
+                workflow.edges = arestas_para_runtime(&arestas, &agentes)?;
+            }
             (agentes, workflow)
         }
     };

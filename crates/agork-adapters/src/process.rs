@@ -14,7 +14,7 @@ use agork_core::{RunError, Tool};
 /// Intervalo em que o cancelamento é verificado enquanto o processo roda.
 const CANCEL_POLL: Duration = Duration::from_millis(100);
 
-/// Procura o executável no PATH e em locais comuns de instalação do macOS e do Linux.
+/// Procura o executável no PATH e nos locais comuns de instalação e gerenciadores de versões.
 pub fn find_executable(name: &str, tool: Tool) -> Result<PathBuf, RunError> {
     let mut candidatos: Vec<PathBuf> = Vec::new();
     if let Some(path) = std::env::var_os("PATH") {
@@ -28,10 +28,28 @@ pub fn find_executable(name: &str, tool: Tool) -> Result<PathBuf, RunError> {
             ".npm-global/bin",
             ".npm/bin",
             ".bun/bin",
+            ".opencode/bin",
+            ".volta/bin",
+            ".asdf/shims",
+            ".nodenv/shims",
+            ".local/share/fnm/aliases/default/bin",
             ".local/share/pnpm",
+            "Library/pnpm",
             "bin",
         ] {
             candidatos.push(home.join(dir).join(name));
+        }
+        for (manager_dir, executable_suffix) in [
+            (".nvm/versions/node", "bin"),
+            (".asdf/installs/nodejs", "bin"),
+            (".local/share/mise/installs/node", "bin"),
+            (".local/share/fnm/node-versions", "installation/bin"),
+        ] {
+            if let Ok(versions) = std::fs::read_dir(home.join(manager_dir)) {
+                candidatos.extend(versions.filter_map(Result::ok).map(|version| {
+                    version.path().join(executable_suffix).join(name)
+                }));
+            }
         }
     }
     candidatos.push(PathBuf::from("/opt/homebrew/bin").join(name));
