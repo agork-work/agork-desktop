@@ -212,32 +212,37 @@ pub fn iniciar(
                         },
                     );
                     if let Some(agent) = agent {
-                    let avatar = app
-                        .state::<AppState>()
-                        .store
-                        .lock()
-                        .ok()
-                        .and_then(|store| {
-                            store
-                                .setting(&format!("agent.avatar.{}", agent.id.0))
-                                .ok()
-                                .flatten()
-                        })
-                        .unwrap_or_default();
-                    emitir(
-                        &app,
-                        RunEvent::Agent {
-                            id: agent.id.0.clone(),
-                            name: agent.name.clone(),
-                            avatar,
-                            model: agent.model.clone(),
-                            tool: agent.tool,
-                            role: agent.role.clone(),
-                        },
-                    );
+                        let avatar = app
+                            .state::<AppState>()
+                            .store
+                            .lock()
+                            .ok()
+                            .and_then(|store| {
+                                store
+                                    .setting(&format!("agent.avatar.{}", agent.id.0))
+                                    .ok()
+                                    .flatten()
+                            })
+                            .unwrap_or_default();
+                        emitir(
+                            &app,
+                            RunEvent::Agent {
+                                id: agent.id.0.clone(),
+                                name: agent.name.clone(),
+                                avatar,
+                                model: agent.model.clone(),
+                                tool: agent.tool,
+                                role: agent.role.clone(),
+                            },
+                        );
                     }
                 }
-                EngineEvent::NodeFinished(id) => emitir(&app, RunEvent::NodeFinished { node_id: id.0.clone() }),
+                EngineEvent::NodeFinished(id) => emitir(
+                    &app,
+                    RunEvent::NodeFinished {
+                        node_id: id.0.clone(),
+                    },
+                ),
                 _ => {}
             }
             match &evento {
@@ -282,16 +287,28 @@ pub fn iniciar(
 
 fn snapshot_files(root: &PathBuf) -> BTreeMap<String, String> {
     fn visit(root: &PathBuf, folder: &PathBuf, result: &mut BTreeMap<String, String>) {
-        let Ok(entries) = fs::read_dir(folder) else { return };
+        let Ok(entries) = fs::read_dir(folder) else {
+            return;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
-            if matches!(name.as_str(), ".git" | ".agork" | "node_modules" | "target" | "dist") { continue; }
-            let Ok(file_type) = entry.file_type() else { continue };
-            if file_type.is_symlink() { continue; }
+            if matches!(
+                name.as_str(),
+                ".git" | ".agork" | "node_modules" | "target" | "dist"
+            ) {
+                continue;
+            }
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
             let Ok(meta) = entry.metadata() else { continue };
-            if meta.is_dir() { visit(root, &path, result); }
-            else if meta.is_file() && meta.len() <= 1_000_000 {
+            if meta.is_dir() {
+                visit(root, &path, result);
+            } else if meta.is_file() && meta.len() <= 1_000_000 {
                 if let Ok(contents) = fs::read_to_string(&path) {
                     if let Ok(relative) = path.strip_prefix(root) {
                         result.insert(relative.to_string_lossy().replace('\\', "/"), contents);
@@ -305,25 +322,51 @@ fn snapshot_files(root: &PathBuf) -> BTreeMap<String, String> {
     result
 }
 
-fn comparar_arquivos(before: BTreeMap<String, String>, after: BTreeMap<String, String>) -> Vec<FileChange> {
+fn comparar_arquivos(
+    before: BTreeMap<String, String>,
+    after: BTreeMap<String, String>,
+) -> Vec<FileChange> {
     let paths: std::collections::BTreeSet<_> = before.keys().chain(after.keys()).cloned().collect();
-    paths.into_iter().filter_map(|path| {
-        let original = before.get(&path).cloned();
-        let updated = after.get(&path).cloned();
-        if original == updated { return None; }
-        let old_lines: Vec<_> = original.as_deref().unwrap_or_default().lines().collect();
-        let new_lines: Vec<_> = updated.as_deref().unwrap_or_default().lines().collect();
-        let mut prefix = 0;
-        while prefix < old_lines.len().min(new_lines.len()) && old_lines[prefix] == new_lines[prefix] { prefix += 1; }
-        let mut suffix = 0;
-        while suffix < old_lines.len().saturating_sub(prefix).min(new_lines.len().saturating_sub(prefix))
-            && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix] { suffix += 1; }
-        let additions = new_lines.len() - prefix - suffix;
-        let deletions = old_lines.len() - prefix - suffix;
-        drop(old_lines);
-        drop(new_lines);
-        Some(FileChange { path, original, updated, additions, deletions })
-    }).collect()
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let original = before.get(&path).cloned();
+            let updated = after.get(&path).cloned();
+            if original == updated {
+                return None;
+            }
+            let old_lines: Vec<_> = original.as_deref().unwrap_or_default().lines().collect();
+            let new_lines: Vec<_> = updated.as_deref().unwrap_or_default().lines().collect();
+            let mut prefix = 0;
+            while prefix < old_lines.len().min(new_lines.len())
+                && old_lines[prefix] == new_lines[prefix]
+            {
+                prefix += 1;
+            }
+            let mut suffix = 0;
+            while suffix
+                < old_lines
+                    .len()
+                    .saturating_sub(prefix)
+                    .min(new_lines.len().saturating_sub(prefix))
+                && old_lines[old_lines.len() - 1 - suffix]
+                    == new_lines[new_lines.len() - 1 - suffix]
+            {
+                suffix += 1;
+            }
+            let additions = new_lines.len() - prefix - suffix;
+            let deletions = old_lines.len() - prefix - suffix;
+            drop(old_lines);
+            drop(new_lines);
+            Some(FileChange {
+                path,
+                original,
+                updated,
+                additions,
+                deletions,
+            })
+        })
+        .collect()
 }
 
 fn emitir(app: &AppHandle, evento: RunEvent) {
