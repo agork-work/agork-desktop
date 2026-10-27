@@ -46,9 +46,11 @@ pub fn find_executable(name: &str, tool: Tool) -> Result<PathBuf, RunError> {
             (".local/share/fnm/node-versions", "installation/bin"),
         ] {
             if let Ok(versions) = std::fs::read_dir(home.join(manager_dir)) {
-                candidatos.extend(versions.filter_map(Result::ok).map(|version| {
-                    version.path().join(executable_suffix).join(name)
-                }));
+                candidatos.extend(
+                    versions
+                        .filter_map(Result::ok)
+                        .map(|version| version.path().join(executable_suffix).join(name)),
+                );
             }
         }
     }

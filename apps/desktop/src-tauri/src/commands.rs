@@ -111,7 +111,8 @@ fn list_system_fonts_blocking() -> Result<Vec<String>, ErroApp> {
 
     #[cfg(target_os = "macos")]
     {
-        let json: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(erro_interno)?;
+        let json: serde_json::Value =
+            serde_json::from_slice(&output.stdout).map_err(erro_interno)?;
         let mut fonts = BTreeSet::new();
         collect_font_families(&json, &mut fonts);
         return Ok(fonts.into_iter().collect());
@@ -411,9 +412,9 @@ pub async fn tool_statuses() -> Vec<ToolStatusDto> {
                     .is_some_and(|nome| find_executable(nome, tool).is_ok()),
             })
             .collect()
-        })
-        .await
-        .unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -829,7 +830,10 @@ pub fn read_project_image(state: State<'_, AppState>, path: String) -> Result<Ve
 #[tauri::command]
 pub fn read_chat_image(state: State<'_, AppState>, path: String) -> Result<Vec<u8>, ErroApp> {
     let projeto = bloquear(&state.project)?;
-    files::ler_imagem_de_resposta(&path, projeto.as_ref().map(|project| project.root.as_path()))
+    files::ler_imagem_de_resposta(
+        &path,
+        projeto.as_ref().map(|project| project.root.as_path()),
+    )
 }
 
 #[derive(serde::Serialize)]
@@ -952,7 +956,7 @@ fn resolver_skill_global(path: &str) -> Result<PathBuf, ErroApp> {
                 return Err(ErroApp::new(
                     "skill.invalid_path",
                     "caminho de skill inválido",
-                ))
+                ));
             }
         }
     }
@@ -1037,29 +1041,46 @@ pub fn write_file(
 }
 
 #[tauri::command]
-pub fn restore_files(state: State<'_, AppState>, changes: Vec<crate::run::FileChange>) -> Result<(), ErroApp> {
+pub fn restore_files(
+    state: State<'_, AppState>,
+    changes: Vec<crate::run::FileChange>,
+) -> Result<(), ErroApp> {
     com_projeto(&state, |projeto| {
         for change in &changes {
             let path = projeto.resolve(&change.path).map_err(ErroApp::from)?;
-            let parent = path.parent().ok_or_else(|| ErroApp::new("files.io", "caminho de arquivo inválido"))?;
+            let parent = path
+                .parent()
+                .ok_or_else(|| ErroApp::new("files.io", "caminho de arquivo inválido"))?;
             let mut ancestor = parent;
             while !ancestor.exists() {
-                ancestor = ancestor.parent().ok_or_else(|| ErroApp::new("files.io", "caminho de arquivo inválido"))?;
+                ancestor = ancestor
+                    .parent()
+                    .ok_or_else(|| ErroApp::new("files.io", "caminho de arquivo inválido"))?;
             }
-            if !ancestor.canonicalize().map_err(erro_interno)?.starts_with(&projeto.root) {
-                return Err(ErroApp::new("files.io", "o caminho sai da pasta do projeto"));
+            if !ancestor
+                .canonicalize()
+                .map_err(erro_interno)?
+                .starts_with(&projeto.root)
+            {
+                return Err(ErroApp::new(
+                    "files.io",
+                    "o caminho sai da pasta do projeto",
+                ));
             }
             if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-                return Err(ErroApp::new("files.io", "não é possível restaurar por um link simbólico"));
+                return Err(ErroApp::new(
+                    "files.io",
+                    "não é possível restaurar por um link simbólico",
+                ));
             }
             fs::create_dir_all(parent).map_err(erro_interno)?;
             match &change.original {
                 Some(content) => fs::write(path, content).map_err(erro_interno)?,
                 None => match fs::remove_file(path) {
-                    Ok(()) => {},
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     Err(error) => return Err(erro_interno(error)),
-                }
+                },
             }
         }
         Ok(())
@@ -1140,10 +1161,7 @@ fn carregar_arestas_workflow(
     Ok(Some(arestas))
 }
 
-fn validar_arestas_workflow(
-    arestas: &[Edge],
-    previa: &WorkflowPreviewDto,
-) -> Result<(), ErroApp> {
+fn validar_arestas_workflow(arestas: &[Edge], previa: &WorkflowPreviewDto) -> Result<(), ErroApp> {
     let nos = previa
         .nodes
         .iter()
@@ -1151,9 +1169,9 @@ fn validar_arestas_workflow(
         .collect::<HashMap<_, _>>();
     let mut condicoes: Vec<(&str, Condition, Option<String>)> = Vec::new();
     for edge in arestas {
-        let origem = nos.get(edge.from.0.as_str()).ok_or_else(|| {
-            erro_aresta_workflow("a transição aponta para um nó inexistente")
-        })?;
+        let origem = nos
+            .get(edge.from.0.as_str())
+            .ok_or_else(|| erro_aresta_workflow("a transição aponta para um nó inexistente"))?;
         if !nos.contains_key(edge.to.0.as_str()) {
             return Err(erro_aresta_workflow(
                 "a transição aponta para um nó inexistente",
@@ -1169,10 +1187,22 @@ fn validar_arestas_workflow(
                 "o limite de voltas precisa estar entre 1 e 1000",
             ));
         }
-        if edge.when_contains.as_ref().is_some_and(|value| value.trim().is_empty()) {
-            return Err(erro_aresta_workflow("a condição de texto não pode estar vazia"));
+        if edge
+            .when_contains
+            .as_ref()
+            .is_some_and(|value| value.trim().is_empty())
+        {
+            return Err(erro_aresta_workflow(
+                "a condição de texto não pode estar vazia",
+            ));
         }
-        let condicao = (edge.from.0.as_str(), edge.condition, edge.when_contains.as_ref().map(|value| value.trim().to_lowercase()));
+        let condicao = (
+            edge.from.0.as_str(),
+            edge.condition,
+            edge.when_contains
+                .as_ref()
+                .map(|value| value.trim().to_lowercase()),
+        );
         if condicoes.contains(&condicao) {
             return Err(erro_aresta_workflow(
                 "já existe uma transição para essa condição e esse texto",
@@ -1344,9 +1374,7 @@ pub fn start_run(
             let mut workflow = sequential_workflow(&agentes, NOME_DO_PEDIDO);
             let papeis = store.roles().map_err(erro_interno)?;
             let ordem = store.workflow_order().map_err(erro_interno)?;
-            if let Some(arestas) =
-                carregar_arestas_workflow(&store, &agentes, &papeis, &ordem)?
-            {
+            if let Some(arestas) = carregar_arestas_workflow(&store, &agentes, &papeis, &ordem)? {
                 workflow.edges = arestas_para_runtime(&arestas, &agentes)?;
             }
             (agentes, workflow)

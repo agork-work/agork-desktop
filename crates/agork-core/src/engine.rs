@@ -527,12 +527,35 @@ impl Motor<'_> {
             .collect();
         let texto = self.last_output.as_deref().unwrap_or("").to_lowercase();
         let escolher = |condition: Condition| -> Vec<usize> {
-            let grupo: Vec<_> = saidas.iter().filter(|(_, edge)| edge.condition == condition).collect();
-            let casadas: Vec<usize> = grupo.iter().filter(|(_, edge)| edge.when_contains.as_ref().is_some_and(|needle| texto.contains(&needle.to_lowercase()))).map(|(index, _)| *index).collect();
-            if casadas.is_empty() { grupo.iter().filter(|(_, edge)| edge.when_contains.is_none()).map(|(index, _)| *index).collect() } else { casadas }
+            let grupo: Vec<_> = saidas
+                .iter()
+                .filter(|(_, edge)| edge.condition == condition)
+                .collect();
+            let casadas: Vec<usize> = grupo
+                .iter()
+                .filter(|(_, edge)| {
+                    edge.when_contains
+                        .as_ref()
+                        .is_some_and(|needle| texto.contains(&needle.to_lowercase()))
+                })
+                .map(|(index, _)| *index)
+                .collect();
+            if casadas.is_empty() {
+                grupo
+                    .iter()
+                    .filter(|(_, edge)| edge.when_contains.is_none())
+                    .map(|(index, _)| *index)
+                    .collect()
+            } else {
+                casadas
+            }
         };
         let especificas = condicao.map(escolher).unwrap_or_default();
-        let grupo = if especificas.is_empty() { escolher(Condition::Always) } else { especificas };
+        let grupo = if especificas.is_empty() {
+            escolher(Condition::Always)
+        } else {
+            especificas
+        };
 
         match grupo.as_slice() {
             [] => Ok(None),
