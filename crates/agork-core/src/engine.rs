@@ -523,7 +523,6 @@ impl Motor<'_> {
             .iter()
             .enumerate()
             .filter(|(_, aresta)| aresta.from == no.id)
-            .map(|(indice, aresta)| (indice, aresta))
             .collect();
         let texto = self.last_output.as_deref().unwrap_or("").to_lowercase();
         let escolher = |condition: Condition| -> Vec<usize> {
