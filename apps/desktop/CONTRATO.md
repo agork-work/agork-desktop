@@ -40,9 +40,22 @@ interface Agent {
 
 interface Role { name: string; skills: string[] } // nome único, sem diferenciar maiúsculas
 
-interface ProjectInfo { name: string; root: string }
+interface ProjectGitConfig { protocol: "ssh" | "https" | null; sshKeyPaths: string[]; sshHost: string | null }
+interface ProjectAppearance { icon: "folder" | "code" | "device" | "globe" | "database" | "palette" | "rocket" | "briefcase"; color: "blue" | "cyan" | "grape" | "green" | "orange" | "pink" | "red" | "teal" | "violet" | "yellow"; chatTheme: boolean }
+interface ProjectInfo { name: string; root: string; gitConfig: ProjectGitConfig | null; appearance: ProjectAppearance | null }
+interface McpServerConfig { id: string; name: string; transport: "stdio" | "http"; command: string | null; args: string[]; env: Record<string, string>; headers: Record<string, string>; url: string | null; enabledGlobally: boolean; projectRoots: string[] }
 interface FileEntry { name: string; path: string; isDir: boolean } // path relativo à raiz do projeto
 interface ToolStatus { tool: Tool; installed: boolean }
+interface RtkToolStatus { tool: Tool; supported: boolean; configured: boolean; working: boolean }
+interface SshProfile { host: string; hostname: string | null; user: string | null; identityFile: string | null; identitiesOnly: boolean | null }
+interface GitAuthConfig { gitProtocol: "ssh" | "https"; sshKeyPath: string | null; githubProtocol: "ssh" | "https"; sshProfiles: SshProfile[] }
+interface GitHubRepository { nameWithOwner: string; url: string }
+interface GitHubIssue { number: number; title: string; state: string; url: string; updatedAt: string | null; author: { login: string } | null; labels: { name: string }[] }
+interface GitHubRun { databaseId: number; displayTitle: string; event: string; status: string; conclusion: string | null; createdAt: string | null; updatedAt: string | null; url: string; headBranch: string | null; workflowName: string | null }
+interface GitHubDashboard { repository: GitHubRepository; issues: GitHubIssue[]; runs: GitHubRun[] }
+interface GitChange { path: string; status: string; additions: number; deletions: number; diff: string }
+interface GitRepositoryStatus { branch: string; hasUpstream: boolean; changes: GitChange[] }
+interface GitActionResult { message: string; status: GitRepositoryStatus }
 interface SkillInfo { name: string; description: string; source: "global" | "project"; path: string | null }
 interface SkillFile { name: string; description: string; path: string } // path relativo à raiz do projeto
 
@@ -107,8 +120,26 @@ type RunEvent =
 | `set_agent_limit` | `limit: number` | `void` | faixa 1 a 500; reduzir não apaga agentes |
 | `clear_agork_data` | — | `void` | remove `~/.agork`; a interface fecha o app após confirmação |
 | `tool_statuses` | — | `ToolStatus[]` | detecta se a CLI está instalada |
+| `git_dependency_statuses` | — | `GitDependencyStatus[]` | verifica `git`, `gh`, autenticação GitHub e comando de instalação disponível |
+| `git_auth_config` | — | `GitAuthConfig` | lê protocolo e caminho SSH salvos pelo Agork, além de aliases e opções do `~/.ssh/config` (sem abrir chaves) |
+| `save_git_auth_config` | `config: GitAuthConfig` | `GitAuthConfig` | valida e salva protocolos e caminho da chave; nunca lê nem copia o conteúdo da chave |
+| `pick_ssh_private_key` | — | `string[] | null` | abre seletor múltiplo e devolve caminhos sem copiar as chaves |
+| `save_project_git_config` | `config: ProjectGitConfig | null` | `ProjectInfo` | grava/remove `.agork/git.json` do projeto atual; null remove a configuração; agentes e terminal herdam protocolo e identidades selecionadas |
+| `save_project_appearance` | `appearance: ProjectAppearance \| null` | `ProjectInfo` | grava/remove `.agork/appearance.json` com ícone, cor e preferência de tema do chat |
+| `list_mcp_servers` | — | `McpServerConfig[]` | lista servidores MCP e recupera credenciais do cofre do sistema |
+| `save_mcp_servers` | `servers: McpServerConfig[]` | `McpServerConfig[]` | valida e grava configurações e escopos; variáveis e cabeçalhos secretos ficam no cofre do sistema |
+| `github_dashboard` | — | `GitHubDashboard` | lista issues e execuções recentes do repositório do projeto aberto; exige `gh` autenticado |
+| `git_repository_status` | — | `GitRepositoryStatus` | lista alterações locais e diff por arquivo, mesmo sem autenticação no GitHub |
+| `git_create_branch` | `name: string` | `GitActionResult` | valida o nome e cria/troca para a branch no repositório aberto |
+| `git_commit_changes` | `message: string` | `GitActionResult` | adiciona e commita todas as alterações, arquivos excluídos e não rastreados |
+| `git_push` | — | `GitActionResult` | envia a branch atual; configura `origin` como upstream quando ainda não houver um |
 | `rtk_status` | — | `{ installed: boolean; version: string | null }` | verifica a instalação do RTK ao iniciar o app |
+| `rtk_tool_statuses` | — | `RtkToolStatus[]` | verifica quais CLIs têm integração RTK suportada, configurada e funcionando |
+| `configure_rtk_tool` | `tool: Tool` | `RtkToolStatus` | configura a integração global e revalida a reescrita de comandos; DeepSeek ainda não é suportado |
 | `list_tool_models` | `tool: Tool` | `string[]` | lista modelos locais quando a CLI oferece catálogo; vazio quando não há detecção confiável |
+| `openrouter_api_key_configured` | — | `boolean` | informa se a chave do OpenRouter está no cofre do sistema |
+| `save_openrouter_api_key` | `apiKey: string` | `void` | grava a chave do OpenRouter no cofre do sistema |
+| `list_openrouter_models` | — | `string[]` | lista modelos de texto com suporte a ferramentas no catálogo OpenRouter; retorna IDs com prefixo `openrouter/` |
 | `list_roles` | — | `Role[]` | ordem de cadastro |
 | `save_roles` | `roles: Role[]` | `Role[]` | grava a lista inteira, limpa; nome vazio ou repetido é erro |
 | `get_workflow_order` | — | `string[]` | ordem efetiva: sem papéis removidos, com os novos no fim |
@@ -129,7 +160,7 @@ type RunEvent =
 | `set_workflow_edges` | `edges: WorkflowEdgeRule[]` | `void` | substitui as transições do workflow; condições aprovado/reprovado só podem sair da etapa de aprovação; `maxLoops` limita quantas vezes uma transição pode ser usada |
 | `get_canvas_layout` | — | `Record<string, Position>` | posições dos nós do canvas, por id de nó; vazio se nunca gravado |
 | `set_canvas_layout` | `layout: Record<string, Position>` | `void` | grava o mapa inteiro; coordenada não finita é erro |
-| `start_run` | `request: string; selectedAgent?: string; chatOnly?: boolean` | `void` | sem agente selecionado roda o workflow do projeto; com agente selecionado executa somente esse agente e herda as skills do papel. Chat sem projeto exige um agente marcado com `@` e usa uma pasta temporária; progresso sai pelo evento `run-event` |
+| `start_run` | `request: string; selectedAgent?: string; chatOnly?: boolean; planMode?: boolean; attachments?: string[]` | `void` | conversa de desenvolvimento executa um agente por padrão; `planMode` roda o workflow configurado com aprovação e skills dos papéis/agentes. Chat sem projeto exige um agente marcado com `@`, copia anexos para uma pasta temporária e a remove ao fim da execução; progresso sai pelo evento `run-event` |
 | `decide_plan` | `approved: boolean; feedback: string` | `void` | responde à aprovação pendente |
 | `cancel_run` | — | `void` | |
 | `terminal_start` | `cols: number; rows: number` | `void` | abre o shell no projeto (ou na pasta pessoal) |
@@ -161,6 +192,10 @@ novo no backend exige a chave nos três idiomas.
 | Código | Parâmetros | Quando |
 |---|---|---|
 | `internal` | `detail` | falha técnica (banco, disco, terminal, JSON); o detalhe vai como está |
+| `rtk.not_installed` | — | configurar RTK sem a CLI instalada |
+| `rtk.tool_unsupported` | — | ferramenta sem integração RTK no Agork |
+| `rtk.configure_failed` | `detail` | a CLI RTK não conseguiu criar a integração |
+| `rtk.verify_failed` | `tool` | integração criada, mas a verificação de reescrita não passou |
 | `state.unavailable` | — | `Mutex` envenenado; pedir para reiniciar |
 | `home.missing` | — | variável `HOME` ausente |
 | `profile.name_empty` | — | `set_profile` com nome vazio |
@@ -168,6 +203,7 @@ novo no backend exige a chave nos três idiomas.
 | `agent.limit_reached` | `limit` | criar agente acima do limite |
 | `agent.limit_out_of_range` | `value`, `min`, `max` | `set_agent_limit` fora da faixa |
 | `avatar.too_large` · `avatar.invalid` · `avatar.unsupported_type` | — | avatar recusado |
+| `mcp.*` | — | configuração MCP inválida, limite excedido ou cofre do sistema indisponível |
 | `role.name_empty` · `role.duplicate` · `role.no_agent` | `name` (exceto o primeiro) | papéis inválidos; papel sem agente completo no `start_run` |
 | `project.none_open` | — | comando que exige projeto aberto |
 | `project.not_a_directory` · `project.already_exists` · `project.outside` | `path` | abrir, criar ou resolver caminho |

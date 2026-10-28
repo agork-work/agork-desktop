@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { FileChange, FileEntry, ProjectInfo } from "./types";
+import type { FileChange, FileEntry, ProjectAppearance, ProjectGitConfig, ProjectInfo } from "./types";
 
 // Projetos recentes que ainda existem no disco, do mais recente para o mais antigo.
 export const listarProjetos = () => invoke<ProjectInfo[]>("list_projects");
@@ -13,6 +13,12 @@ export const abrirProjetoPorCaminho = (path: string) =>
 
 export const criarProjetoEm = (parent: string, name: string) =>
   invoke<ProjectInfo>("create_project", { parent, name });
+
+export const salvarConfiguracaoGitProjeto = (config: ProjectGitConfig | null) =>
+  invoke<ProjectInfo>("save_project_git_config", { config });
+
+export const salvarAparenciaProjeto = (appearance: ProjectAppearance | null) =>
+  invoke<ProjectInfo>("save_project_appearance", { appearance });
 
 // Abre o seletor nativo de pasta; null se o usuário cancelar.
 export const escolherPasta = () => invoke<string | null>("pick_folder");

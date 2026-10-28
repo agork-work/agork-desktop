@@ -3,7 +3,10 @@
 //! Os tipos de `agork-core` que não são serializáveis (`Profile`, `AgentDefaults`) ganham
 //! um espelho aqui; a conversão é feita nas duas direções.
 
-use agork_core::{Agent, AgentDefaults, Condition, PermissionMode, Profile, ReasoningEffort, Tool};
+use agork_core::{
+    Agent, AgentDefaults, Condition, PermissionMode, Profile, ProjectAppearance, ProjectGitConfig,
+    ReasoningEffort, Tool,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +94,10 @@ impl From<&Agent> for AgentDto {
 pub struct ProjectInfoDto {
     pub name: String,
     pub root: String,
+    #[serde(default)]
+    pub git_config: Option<ProjectGitConfig>,
+    #[serde(default)]
+    pub appearance: Option<ProjectAppearance>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

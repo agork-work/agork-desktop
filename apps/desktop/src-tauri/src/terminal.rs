@@ -36,8 +36,11 @@ impl TerminalSession {
         let par = sistema.openpty(tamanho(cols, rows)).map_err(erro_interno)?;
 
         let mut comando = CommandBuilder::new(shell());
-        comando.cwd(cwd);
+        comando.cwd(&cwd);
         comando.env("TERM", "xterm-256color");
+        for (key, value) in agork_adapters::process::project_git_environment(&cwd) {
+            comando.env(key, value);
+        }
         let filho = par.slave.spawn_command(comando).map_err(erro_interno)?;
         // O lado escravo fica só com o processo filho; se ficasse aberto aqui, a leitura nunca
         // receberia EOF quando o shell terminasse.

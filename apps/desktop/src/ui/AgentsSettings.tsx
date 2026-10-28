@@ -9,6 +9,7 @@ import {
   Button,
   Group,
   MultiSelect,
+  PasswordInput,
   Paper,
   SegmentedControl,
   Select,
@@ -20,7 +21,7 @@ import {
 import { IconPencil, IconPlus, IconTrash, IconUpload } from "@tabler/icons-react";
 import type { Agent, Role, Tool, ToolStatus } from "../api/types";
 import { FERRAMENTAS } from "../api/types";
-import { excluirAgente, listarModelosDaFerramenta, salvarAgente } from "../api/agents";
+import { excluirAgente, listarModelosDaFerramenta, listarModelosOpenRouter, openRouterConfigurado, salvarAgente, salvarChaveOpenRouter } from "../api/agents";
 import { lerPadroesAgente } from "../api/settings";
 import type { SkillInfo } from "../api/skills";
 import { useT, useTextoDoErro } from "./i18n";
@@ -99,6 +100,10 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
   const [draft, setDraft] = useState<Agent | null>(null);
   const [modelOptions, setModelOptions] = useState<string[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
+  const [connector, setConnector] = useState<"opencode" | "openrouter">("opencode");
+  const [openRouterReady, setOpenRouterReady] = useState(false);
+  const [openRouterKey, setOpenRouterKey] = useState("");
+  const [savingOpenRouterKey, setSavingOpenRouterKey] = useState(false);
   const selectedTool = draft?.tool;
 
   useEffect(() => {
@@ -109,12 +114,19 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
       return () => { canceled = true; };
     }
     setModelsLoading(true);
-    void listarModelosDaFerramenta(selectedTool)
+    const catalog = selectedTool === "opencode" && connector === "openrouter"
+      ? listarModelosOpenRouter()
+      : listarModelosDaFerramenta(selectedTool);
+    void catalog
       .then((models) => { if (!canceled) setModelOptions(models); })
       .catch(() => { if (!canceled) setModelOptions([]); })
       .finally(() => { if (!canceled) setModelsLoading(false); });
     return () => { canceled = true; };
-  }, [selectedTool]);
+  }, [selectedTool, connector, openRouterReady]);
+
+  useEffect(() => {
+    openRouterConfigurado().then(setOpenRouterReady).catch(() => setOpenRouterReady(false));
+  }, []);
 
   const editing = draft !== null;
   useEffect(() => {
@@ -137,11 +149,15 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
     if (!agent) return;
     handledEditRequest.current = initialEditAgentId;
     setError(null);
+    setConnector(agent.tool === "opencode" && agent.model.startsWith("openrouter/") ? "openrouter" : "opencode");
     setDraft({ ...agent });
     onInitialEditHandled?.();
   }, [agents, initialEditAgentId, onInitialEditHandled]);
 
-  const toolLabel = (tool: Tool | null) => FERRAMENTAS.find((item) => item.valor === tool)?.rotulo ?? t("Tool not set");
+  const toolLabel = (tool: Tool | null, model = "") =>
+    tool === "opencode" && model.startsWith("openrouter/")
+      ? t("OpenRouter via OpenCode")
+      : FERRAMENTAS.find((item) => item.valor === tool)?.rotulo ?? t("Tool not set");
   const permissionLabel = (permission: Agent["permission"]) => t(permissionOptions.find((option) => option.value === permission)?.label ?? permission);
   const effortLabel = (effort: Agent["effort"]) => t(effortOptions.find((option) => option.value === effort)?.label ?? effort);
   const inheritedSkills = roles.find((role) => role.name.trim().toLowerCase() === draft?.role.trim().toLowerCase())?.skills ?? [];
@@ -150,8 +166,10 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
     setError(null);
     try {
       const defaults = await lerPadroesAgente();
+      setConnector("opencode");
       setDraft({ ...emptyAgent, tool: defaults.tool, permission: defaults.permission });
     } catch {
+      setConnector("opencode");
       setDraft({ ...emptyAgent });
     }
   };
@@ -163,7 +181,19 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
     setBusy(true);
     setError(null);
     try {
-      const saved = await salvarAgente(draft);
+      if (connector === "openrouter" && !openRouterReady) {
+        setError(t("Save an OpenRouter API key before adding this connector to an agent."));
+        return;
+      }
+      const model = draft.model.trim();
+      if (connector === "openrouter" && (!model || model === "openrouter/")) {
+        setError(t("Choose an OpenRouter model before saving this agent."));
+        return;
+      }
+      const saved = await salvarAgente({
+        ...draft,
+        model: connector === "openrouter" && !model.startsWith("openrouter/") ? `openrouter/${model}` : model,
+      });
       onAgentsChange(draft.id ? agents.map((agent) => agent.id === saved.id ? saved : agent) : [...agents, saved]);
       setDraft(null);
     } catch (e) {
@@ -193,6 +223,21 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
     return { value: valor, label: installed === false ? t("{tool} (not installed)", { tool: rotulo }) : rotulo };
   });
 
+  const saveOpenRouterKey = async () => {
+    if (!openRouterKey.trim()) return;
+    setSavingOpenRouterKey(true);
+    setError(null);
+    try {
+      await salvarChaveOpenRouter(openRouterKey);
+      setOpenRouterReady(true);
+      setOpenRouterKey("");
+    } catch (failure) {
+      setError(textoDoErro(failure));
+    } finally {
+      setSavingOpenRouterKey(false);
+    }
+  };
+
   return (
     <Stack gap="xs">
       {error && <Alert color="red" variant="light" withCloseButton onClose={() => setError(null)}>{error}</Alert>}
@@ -206,17 +251,20 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
               <AvatarAgente value={agent.avatar} />
               <Box miw={0}>
                 <Text size="sm" fw={550} truncate>{agent.name}</Text>
-                <Text size="xs" c="dimmed" lineClamp={1}>{`${toolLabel(agent.tool)} · ${agent.model || t("Model not set")} · ${t("Effort: {effort}", { effort: effortLabel(agent.effort) })} · ${permissionLabel(agent.permission)}`}</Text>
+                <Text size="xs" c="dimmed" lineClamp={1}>{`${toolLabel(agent.tool, agent.model)} · ${agent.model || t("Model not set")} · ${t("Effort: {effort}", { effort: effortLabel(agent.effort) })} · ${permissionLabel(agent.permission)}`}</Text>
                 {agent.issues.length > 0 && <Text size="xs" c="orange" lineClamp={2}>{t("Incomplete: {issues}", { issues: agent.issues.map((issue) => t(issue)).join(", ") })}</Text>}
               </Box>
             </Group>
             <Group gap={4} wrap="nowrap" flex="0 0 auto">
               <Badge variant="light" color={agent.issues.length ? "orange" : "gray"} flex="0 0 auto">{agent.role || t("No role")}</Badge>
               <Tooltip label={t("Edit agent")}>
-                <ActionIcon variant="subtle" color="gray" aria-label={t("Edit {name}", { name: agent.name })} onClick={() => { setError(null); setDraft({ ...agent }); }} disabled={busy}><IconPencil size={16} /></ActionIcon>
+                <ActionIcon variant="subtle" color="gray" aria-label={t("Edit {name}", { name: agent.name })} onClick={() => { setError(null); setConnector(agent.tool === "opencode" && agent.model.startsWith("openrouter/") ? "openrouter" : "opencode"); setDraft({ ...agent }); }} disabled={busy}><IconPencil size={16} /></ActionIcon>
               </Tooltip>
               {confirmDelete === agent.id ? (
-                <Button size="compact-xs" color="red" onClick={() => void remove(agent.id)} loading={busy} onBlur={() => setConfirmDelete(null)} autoFocus>{t("Delete?")}</Button>
+                <Group gap={4} wrap="nowrap">
+                  <Button size="compact-xs" color="red" onClick={() => void remove(agent.id)} loading={busy}>{t("Delete?")}</Button>
+                  <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setConfirmDelete(null)} disabled={busy}>{t("Cancel")}</Button>
+                </Group>
               ) : (
                 <Tooltip label={t("Delete agent")}>
                   <ActionIcon variant="subtle" color="red" aria-label={t("Delete {name}", { name: agent.name })} onClick={() => setConfirmDelete(agent.id)} disabled={busy}><IconTrash size={16} /></ActionIcon>
@@ -294,24 +342,59 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
                 value={draft.tool}
                 onChange={(value) => {
                   const tool = value as Tool | null;
+                  setConnector("opencode");
                   setDraft((current) => current && { ...current, tool, model: tool === current.tool ? current.model : "" });
                 }}
               />
+              {draft.tool === "opencode" && (
+                <Select
+                  label={t("Connector")}
+                  data={[{ value: "opencode", label: t("OpenCode") }, { value: "openrouter", label: t("OpenRouter") }]}
+                  value={connector}
+                  allowDeselect={false}
+                  onChange={(value) => {
+                    if (value !== "opencode" && value !== "openrouter") return;
+                    setConnector(value);
+                    setDraft((current) => {
+                      if (!current) return current;
+                      if (value === "openrouter") return { ...current, model: current.model.startsWith("openrouter/") ? current.model : "" };
+                      return { ...current, model: current.model.startsWith("openrouter/") ? "" : current.model };
+                    });
+                  }}
+                />
+              )}
               <Autocomplete
                 label={t("Model")}
-                placeholder={t("e.g. claude-sonnet-5-5")}
+                placeholder={connector === "openrouter" ? t("Choose or search an OpenRouter model") : t("e.g. claude-sonnet-5-5")}
                 data={modelOptions}
+                limit={100}
                 value={draft.model}
                 onChange={(value) => set("model", value)}
                 description={modelsLoading
                   ? t("Loading available models…")
                   : modelOptions.length > 0
-                    ? t("Detected models for {tool}; you can also enter another model.", { tool: toolLabel(draft.tool) })
+                    ? t("Detected models for {tool}; you can also enter another model.", { tool: connector === "openrouter" ? "OpenRouter" : toolLabel(draft.tool) })
                     : draft.tool
                       ? t("No model catalog is available for this tool; enter a model ID.")
                       : t("Choose a tool to look for available models.")}
               />
             </Group>
+            {draft.tool === "opencode" && connector === "openrouter" && (
+              <Paper p="sm" radius="md" withBorder>
+                <Stack gap="xs">
+                  <Group justify="space-between">
+                    <Text size="sm" fw={550}>{t("OpenRouter connector")}</Text>
+                    <Badge variant="light" color={openRouterReady ? "green" : "orange"}>{openRouterReady ? t("API key saved") : t("API key required")}</Badge>
+                  </Group>
+                  <Text size="xs" c="dimmed">{t("The API key is stored in your system keychain and used only when this agent runs an OpenRouter model.")}</Text>
+                  <Group align="flex-end" wrap="nowrap">
+                    <PasswordInput flex={1} label={openRouterReady ? t("Replace API key") : t("OpenRouter API key")} value={openRouterKey} onChange={(event) => setOpenRouterKey(event.currentTarget.value)} placeholder={openRouterReady ? t("Saved in system keychain") : "sk-or-v1-…"} />
+                    <Button onClick={() => void saveOpenRouterKey()} loading={savingOpenRouterKey} disabled={!openRouterKey.trim()}>{t("Save key")}</Button>
+                  </Group>
+                  <Text size="xs" c="dimmed">{t("Create a key at")}{" "}<a href="https://openrouter.ai/settings/keys" target="_blank" rel="noreferrer">openrouter.ai</a>.</Text>
+                </Stack>
+              </Paper>
+            )}
             <Group grow align="flex-start">
               <Box>
                 <Text size="sm" fw={500} mb={4}>{t("Reasoning effort")}</Text>

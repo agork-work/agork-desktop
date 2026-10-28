@@ -5,7 +5,7 @@
 
 use std::fmt::Display;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use agork_core::Project;
@@ -33,6 +33,9 @@ impl AppState {
     /// para a interface mostrar: nesse caso nada do que for salvo sobrevive ao fechamento.
     pub fn new() -> Result<AppState, String> {
         let (store, aviso_banco) = abrir_banco()?;
+        if let Err(erro) = migrar_arquivos_de_chat() {
+            eprintln!("agork: não foi possível migrar anexos temporários: {erro}");
+        }
         if let Some(aviso) = &aviso_banco {
             eprintln!("agork: {aviso}");
         }
@@ -72,6 +75,46 @@ fn banco_em_memoria(motivo: String) -> Result<(Store, Option<String>), String> {
 /// `~/.agork`, a partir da variável `HOME`.
 pub fn pasta_do_agork() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|home| PathBuf::from(home).join(PASTA_DO_AGORK))
+}
+
+/// Diretório permanente dos anexos e resultados de imagem das conversas.
+pub fn pasta_de_arquivos_de_chat() -> Option<PathBuf> {
+    pasta_do_agork().map(|pasta| pasta.join("chat-assets"))
+}
+
+/// Arquivo durável com o histórico das conversas independentes de projeto.
+pub fn arquivo_de_historico_de_chat() -> Option<PathBuf> {
+    pasta_do_agork().map(|pasta| pasta.join("chat-history.json"))
+}
+
+/// Copia os dados da antiga pasta temporária sem sobrescrever os que já foram migrados.
+fn migrar_arquivos_de_chat() -> Result<(), String> {
+    let origem = std::env::temp_dir().join("agork-chat");
+    let Ok(tipo_origem) = fs::symlink_metadata(&origem).map(|metadata| metadata.file_type()) else {
+        return Ok(());
+    };
+    if !tipo_origem.is_dir() || tipo_origem.is_symlink() {
+        return Ok(());
+    }
+    let Some(destino) = pasta_de_arquivos_de_chat() else {
+        return Ok(());
+    };
+    copiar_arquivos_sem_sobrescrever(&origem, &destino)
+}
+
+fn copiar_arquivos_sem_sobrescrever(origem: &Path, destino: &Path) -> Result<(), String> {
+    fs::create_dir_all(destino).map_err(|erro| erro.to_string())?;
+    for entrada in fs::read_dir(origem).map_err(|erro| erro.to_string())? {
+        let entrada = entrada.map_err(|erro| erro.to_string())?;
+        let tipo = entrada.file_type().map_err(|erro| erro.to_string())?;
+        let destino_item = destino.join(entrada.file_name());
+        if tipo.is_dir() {
+            copiar_arquivos_sem_sobrescrever(&entrada.path(), &destino_item)?;
+        } else if tipo.is_file() && !destino_item.exists() {
+            fs::copy(entrada.path(), destino_item).map_err(|erro| erro.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 /// Trava um `Mutex` do estado. Um `Mutex` envenenado (pânico em outra thread) vira erro.

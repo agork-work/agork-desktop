@@ -30,7 +30,7 @@ use std::sync::Arc;
 use crate::domain::{
     Agent, AgentId, Condition, Edge, Node, NodeId, NodeKind, Tool, Workflow, WorkflowIssue,
 };
-use crate::runner::{AgentEvent, AgentRunner, RunError, RunOutcome, RunRequest};
+use crate::runner::{AgentEvent, AgentRunner, McpServerConfig, RunError, RunOutcome, RunRequest};
 
 /// Teto de nós executados numa mesma execução. Protege contra laços sem `max_loops`.
 pub const MAX_PASSOS: usize = 200;
@@ -232,6 +232,7 @@ pub fn run_workflow(
     agents: &[Agent],
     request_text: &str,
     working_dir: &Path,
+    mcp_servers: &[McpServerConfig],
     runners: &HashMap<Tool, Arc<dyn AgentRunner>>,
     gate: &mut dyn ApprovalGate,
     cancel: Arc<AtomicBool>,
@@ -242,6 +243,7 @@ pub fn run_workflow(
         agents,
         runners,
         working_dir,
+        mcp_servers,
         request_text,
         cancel,
         gate,
@@ -281,6 +283,7 @@ struct Motor<'a> {
     agents: &'a [Agent],
     runners: &'a HashMap<Tool, Arc<dyn AgentRunner>>,
     working_dir: &'a Path,
+    mcp_servers: &'a [McpServerConfig],
     request_text: &'a str,
     cancel: Arc<AtomicBool>,
     gate: &'a mut dyn ApprovalGate,
@@ -467,6 +470,7 @@ impl Motor<'_> {
             prompt: montar_prompt(self.request_text, &self.outputs, comentario.as_deref()),
             working_dir: self.working_dir.to_path_buf(),
             session_id: self.sessions.get(agent_id).cloned(),
+            mcp_servers: self.mcp_servers.to_vec(),
             cancel: Arc::clone(&self.cancel),
         };
 
@@ -748,6 +752,7 @@ mod tests {
             agentes,
             "criar login",
             Path::new("/projeto"),
+            &[],
             runners,
             gate,
             cancel,

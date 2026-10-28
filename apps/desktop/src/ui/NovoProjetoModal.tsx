@@ -1,18 +1,20 @@
-import { useState } from "react";
-import { ActionIcon, Alert, Button, Group, Modal, SegmentedControl, Stack, Text, TextInput, Tooltip } from "@mantine/core";
-import { IconFolderOpen } from "@tabler/icons-react";
-import { abrirProjetoPorCaminho, criarProjetoEm, escolherPasta } from "../api/project";
-import type { ProjectInfo } from "../api/types";
+import { useEffect, useState } from "react";
+import { ActionIcon, Alert, Button, Checkbox, ColorSwatch, Group, Modal, Paper, Radio, SegmentedControl, Select, SimpleGrid, Stack, Switch, Text, TextInput, Tooltip } from "@mantine/core";
+import { IconBriefcase, IconCode, IconDatabase, IconDeviceDesktop, IconFolder, IconFolderOpen, IconPalette, IconRocket, IconWorld } from "@tabler/icons-react";
+import { abrirProjetoPorCaminho, criarProjetoEm, escolherPasta, salvarAparenciaProjeto, salvarConfiguracaoGitProjeto } from "../api/project";
+import { escolherChaveSsh, lerConfiguracaoGit, type SshProfile } from "../api/git";
+import type { ProjectAppearance, ProjectGitConfig, ProjectInfo } from "../api/types";
 import { useT, useTextoDoErro } from "./i18n";
 
 interface Props {
   aberto: boolean;
   onFechar: () => void;
   onCriado: (projeto: ProjectInfo) => void;
+  projetoParaEditar?: ProjectInfo | null;
 }
 
 // Modal para criar um projeto novo ou abrir uma pasta existente como projeto.
-export function NovoProjetoModal({ aberto, onFechar, onCriado }: Props) {
+export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar = null }: Props) {
   const t = useT();
   const textoDoErro = useTextoDoErro();
   const [modo, setModo] = useState<"criar" | "importar">("criar");
@@ -20,6 +22,28 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado }: Props) {
   const [pastaPai, setPastaPai] = useState<string | null>(null);
   const [erro, setErro] = useState<string | null>(null);
   const [ocupado, setOcupado] = useState(false);
+  const [gitConfig, setGitConfig] = useState<ProjectGitConfig>({ protocol: null, sshKeyPaths: [], sshHost: null });
+  const [gitConfigAlterada, setGitConfigAlterada] = useState(false);
+  const [appearance, setAppearance] = useState<ProjectAppearance>({ icon: "folder", color: "blue", chatTheme: false });
+  const [appearanceAlterada, setAppearanceAlterada] = useState(false);
+  const [chavesDisponiveis, setChavesDisponiveis] = useState<string[]>([]);
+  const [perfisSsh, setPerfisSsh] = useState<SshProfile[]>([]);
+  const editando = projetoParaEditar !== null;
+
+  useEffect(() => {
+    if (!aberto) return;
+    setGitConfig(projetoParaEditar?.gitConfig ?? { protocol: null, sshKeyPaths: [], sshHost: null });
+    setGitConfigAlterada(false);
+    setAppearance(projetoParaEditar?.appearance ?? { icon: "folder", color: "blue", chatTheme: false });
+    setAppearanceAlterada(false);
+    void lerConfiguracaoGit().then((config) => {
+      setPerfisSsh(config.sshProfiles);
+      setChavesDisponiveis([...new Set([
+        ...config.sshProfiles.map((profile) => profile.identityFile).filter((path): path is string => Boolean(path)),
+        ...(config.sshKeyPath ? [config.sshKeyPath] : []),
+      ])]);
+    }).catch(() => { setChavesDisponiveis([]); setPerfisSsh([]); });
+  }, [aberto, projetoParaEditar]);
 
   const escolher = async () => {
     try {
@@ -30,16 +54,42 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado }: Props) {
     }
   };
 
+  const selecionarChavesSsh = async () => {
+    try {
+      const paths = await escolherChaveSsh();
+      if (paths?.length) {
+        setGitConfigAlterada(true);
+        setChavesDisponiveis((current) => [...new Set([...current, ...paths])]);
+        setGitConfig((current) => ({ ...current, sshKeyPaths: [...new Set([...current.sshKeyPaths, ...paths])] }));
+      }
+    } catch (e) {
+      setErro(textoDoErro(e));
+    }
+  };
+
   const concluir = async () => {
-    if (modo === "criar" && !nome.trim()) return setErro(t("Digite o nome do projeto"));
-    if (!pastaPai) return setErro(t(modo === "criar" ? "Escolha a pasta onde o projeto será criado" : "Escolha a pasta do projeto para importar"));
+    if (!editando && modo === "criar" && !nome.trim()) return setErro(t("Digite o nome do projeto"));
+    if (!editando && !pastaPai) return setErro(t(modo === "criar" ? "Escolha a pasta onde o projeto será criado" : "Escolha a pasta do projeto para importar"));
     setOcupado(true);
     setErro(null);
     try {
-      const projeto = modo === "criar"
-        ? await criarProjetoEm(pastaPai, nome.trim())
-        : await abrirProjetoPorCaminho(pastaPai);
-      onCriado(projeto);
+      const projeto = editando
+        ? await abrirProjetoPorCaminho(projetoParaEditar.root)
+        : modo === "criar"
+          ? await criarProjetoEm(pastaPai!, nome.trim())
+          : await abrirProjetoPorCaminho(pastaPai!);
+      const config = gitConfig.protocol === "ssh" || gitConfig.protocol === "https" || gitConfig.sshKeyPaths.length || gitConfig.sshHost
+        ? { ...gitConfig, protocol: gitConfig.protocol ?? "ssh" as const }
+        : null;
+      const podePularConfig = modo === "importar" && !editando && !gitConfigAlterada;
+      const comGit = podePularConfig ? projeto : await salvarConfiguracaoGitProjeto(config);
+      const podePularAparencia = modo === "importar" && !editando && !appearanceAlterada;
+      const atualizado = podePularAparencia ? comGit : await salvarAparenciaProjeto(
+        appearance.icon === "folder" && appearance.color === "blue" && !appearance.chatTheme
+          ? null
+          : appearance,
+      );
+      onCriado(atualizado);
       setNome("");
       setPastaPai(null);
       setModo("criar");
@@ -52,8 +102,9 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado }: Props) {
   };
 
   return (
-    <Modal opened={aberto} onClose={onFechar} title={t("Novo projeto")} centered>
-      <Stack>
+    <Modal opened={aberto} onClose={onFechar} title={t(editando ? "Edit project settings" : "Novo projeto")} centered>
+      <Stack gap="md">
+        {!editando && <>
         <SegmentedControl
           value={modo}
           onChange={(value) => { setModo(value as "criar" | "importar"); setPastaPai(null); setErro(null); }}
@@ -83,6 +134,60 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado }: Props) {
             </ActionIcon>
           </Tooltip>
         </Group>
+        </>}
+        <Paper withBorder p="sm" radius="md">
+          <Stack gap="sm">
+            <Text size="sm" fw={600}>{t("Project appearance")}</Text>
+            <Text size="xs" c="dimmed">{t("Choose a preset icon and color for this project.")}</Text>
+            <SimpleGrid cols={4} spacing="xs">
+              {([
+                ["folder", IconFolder], ["code", IconCode], ["device", IconDeviceDesktop], ["globe", IconWorld],
+                ["database", IconDatabase], ["palette", IconPalette], ["rocket", IconRocket], ["briefcase", IconBriefcase],
+              ] as const).map(([icon, Icon]) => (
+                <Button key={icon} variant={appearance.icon === icon ? "light" : "default"} color={appearance.color} leftSection={<Icon size={16} />} onClick={() => { setAppearanceAlterada(true); setAppearance((current) => ({ ...current, icon })); }}>{t(icon)}</Button>
+              ))}
+            </SimpleGrid>
+            <Group gap="xs">
+              {([
+                ["blue", "#228be6"], ["cyan", "#15aabf"], ["grape", "#be4bdb"], ["green", "#40c057"], ["orange", "#fd7e14"],
+                ["pink", "#e64980"], ["red", "#fa5252"], ["teal", "#12b886"], ["violet", "#7950f2"], ["yellow", "#fab005"],
+              ] as const).map(([color, hex]) => (
+                <Tooltip key={color} label={t(color)}><ActionIcon variant={appearance.color === color ? "light" : "subtle"} color={color} aria-label={t(color)} onClick={() => { setAppearanceAlterada(true); setAppearance((current) => ({ ...current, color })); }}><ColorSwatch color={hex} size={18} /></ActionIcon></Tooltip>
+              ))}
+            </Group>
+            <Switch checked={appearance.chatTheme} label={t("Assumir tema do chat")} description={t("Use this project color for chat buttons and message markers.")} onChange={(event) => { setAppearanceAlterada(true); setAppearance((current) => ({ ...current, chatTheme: event.currentTarget.checked })); }} />
+          </Stack>
+        </Paper>
+        <Paper withBorder p="sm" radius="md">
+          <Stack gap="sm">
+            <Text size="sm" fw={600}>{t("Repository authentication")}</Text>
+            <Text size="xs" c="dimmed">{t("These settings belong only to this project and do not change the repository files or global Git configuration.")}</Text>
+            <Radio.Group value={gitConfig.protocol ?? "inherit"} onChange={(value) => { setGitConfigAlterada(true); setGitConfig((current) => {
+              const protocol = value === "inherit" ? null : value as "ssh" | "https";
+              return { ...current, protocol, sshKeyPaths: protocol === "ssh" ? current.sshKeyPaths : [], sshHost: protocol === "ssh" ? current.sshHost : null };
+            }); }} label={t("Git transport protocol")}>
+              <Group mt="xs"><Radio value="inherit" label={t("Use global Git settings")} /><Radio value="ssh" label="SSH" /><Radio value="https" label="HTTPS" /></Group>
+            </Radio.Group>
+            {gitConfig.protocol === "ssh" && <>
+              {perfisSsh.length > 0 && <Select
+                label={t("SSH host profile")}
+                placeholder={t("Select a profile from ~/.ssh/config")}
+                clearable
+                data={perfisSsh.map((profile) => ({ value: profile.host, label: `${profile.host}${profile.hostname ? ` → ${profile.hostname}` : ""}` }))}
+                value={gitConfig.sshHost}
+                onChange={(sshHost) => { setGitConfigAlterada(true); setGitConfig((current) => ({ ...current, sshHost })); }}
+              />}
+              <Text size="sm" fw={500}>{t("SSH keys for this project")}</Text>
+              {chavesDisponiveis.length > 0 && <Checkbox.Group value={gitConfig.sshKeyPaths} onChange={(paths) => { setGitConfigAlterada(true); setGitConfig((current) => ({ ...current, sshKeyPaths: paths })); }}>
+                <Stack gap="xs">{chavesDisponiveis.map((path) => <Checkbox key={path} value={path} label={path} />)}</Stack>
+              </Checkbox.Group>}
+              <Button size="xs" variant="default" onClick={() => void selecionarChavesSsh()}>{t("Choose SSH keys")}</Button>
+              {gitConfig.sshKeyPaths.map((path) => !chavesDisponiveis.includes(path) && <Group key={path} justify="space-between"><Text size="xs" truncate>{path}</Text><ActionIcon size="sm" variant="subtle" color="red" aria-label={t("Remove SSH key")} onClick={() => { setGitConfigAlterada(true); setGitConfig((current) => ({ ...current, sshKeyPaths: current.sshKeyPaths.filter((item) => item !== path) })); }}>×</ActionIcon></Group>)}
+              {chavesDisponiveis.length === 0 && gitConfig.sshKeyPaths.length === 0 && <Text size="xs" c="dimmed">{t("No SSH keys selected.")}</Text>}
+            </>}
+            {(gitConfig.protocol !== null || gitConfig.sshKeyPaths.length > 0 || gitConfig.sshHost !== null) && <Button size="compact-xs" variant="subtle" color="red" onClick={() => { setGitConfigAlterada(true); setGitConfig({ protocol: null, sshKeyPaths: [], sshHost: null }); }}>{t("Remove project Git settings")}</Button>}
+          </Stack>
+        </Paper>
         {erro && (
           <Alert color="red" variant="light">
             {erro}
@@ -93,7 +198,7 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado }: Props) {
             {t("Cancelar")}
           </Button>
           <Button onClick={concluir} loading={ocupado}>
-            {t(modo === "criar" ? "Criar projeto" : "Importar projeto")}
+            {t(editando ? "Save project" : modo === "criar" ? "Criar projeto" : "Importar projeto")}
           </Button>
         </Group>
       </Stack>

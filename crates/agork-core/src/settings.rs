@@ -34,7 +34,10 @@ impl fmt::Display for SettingsError {
                 "o limite de agentes deve estar entre {MIN_MAX_AGENTS} e {MAX_MAX_AGENTS} (recebido: {value})"
             ),
             SettingsError::AgentLimitReached { limit } => {
-                write!(f, "limite de {limit} agentes atingido; aumente o limite nas configurações")
+                write!(
+                    f,
+                    "limite de {limit} agentes atingido; aumente o limite nas configurações"
+                )
             }
         }
     }

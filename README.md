@@ -35,6 +35,8 @@ cargo test -p agork-store -- --ignored
 ## Dados do usuário
 
 - `~/.agork/agork.db`: agentes, workflows e configurações (SQLite).
+
+Projetos novos recebem um `AGENTS.md` com o modo de desenvolvimento básico: o agente conversa e só altera arquivos quando solicitado. Skills associadas ao agente continuam ativas. Edite o `AGENTS.md` do projeto para personalizar as instruções.
 - `~/.agork/skills/`: skills globais.
 - `<projeto>/.agork/skills/`: skills de cada projeto.
 - Chaves de API: no cofre do sistema (Keychain no macOS, Secret Service no Linux), nunca em arquivos.

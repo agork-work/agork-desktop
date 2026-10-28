@@ -10,9 +10,22 @@ use agork_core::Project;
 
 use crate::dto::FileEntryDto;
 use crate::erro::ErroApp;
+use crate::state::pasta_de_arquivos_de_chat;
 
 /// Nome de pasta que nunca aparece na listagem.
 const PASTA_IGNORADA: &str = ".git";
+
+fn caminho_e_imagem(caminho: &str) -> bool {
+    PathBuf::from(caminho)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif"
+            )
+        })
+}
 
 /// Lista uma pasta do projeto. `""` é a raiz. Pastas vêm primeiro, depois ordem alfabética.
 pub fn listar_pasta(projeto: &Project, caminho: &str) -> Result<Vec<FileEntryDto>, ErroApp> {
@@ -93,21 +106,120 @@ pub fn listar_imagens(projeto: &Project) -> Result<Vec<FileEntryDto>, ErroApp> {
         Ok(())
     }
 
-    fn caminho_e_imagem(caminho: &str) -> bool {
-        PathBuf::from(caminho)
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| {
-                matches!(
-                    ext.to_ascii_lowercase().as_str(),
-                    "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif"
-                )
-            })
-    }
-
     let mut imagens = Vec::new();
     visitar(projeto, "", &mut imagens)?;
     Ok(imagens)
+}
+
+/// Lista imagens persistidas de chat e caminhos legados ainda existentes no diretório temporário.
+pub fn listar_imagens_de_chat() -> Result<Vec<FileEntryDto>, ErroApp> {
+    let base_persistente = pasta_de_arquivos_de_chat();
+    let base_legada = std::env::temp_dir().join("agork-chat");
+    let bases = [base_persistente, Some(base_legada)];
+    let mut imagens = Vec::new();
+    fn visitar(pasta: &Path, limite: &Path, saida: &mut Vec<FileEntryDto>) {
+        let Ok(raiz_canonica) = limite.canonicalize() else {
+            return;
+        };
+        let Ok(pasta_canonica) = pasta.canonicalize() else {
+            return;
+        };
+        if !pasta_canonica.starts_with(&raiz_canonica) {
+            return;
+        }
+        let Ok(entradas) = fs::read_dir(&pasta_canonica) else {
+            return;
+        };
+        for entrada in entradas.flatten() {
+            let arquivo = entrada.path();
+            let Ok(tipo) = entrada.file_type() else {
+                continue;
+            };
+            if tipo.is_dir() {
+                visitar(&arquivo, limite, saida);
+            } else if tipo.is_file() && caminho_e_imagem(&arquivo.to_string_lossy()) {
+                // Depois da migração, só lista a cópia permanente do mesmo arquivo legado.
+                if caminho_persistente_de_chat(&arquivo).is_none() {
+                    saida.push(FileEntryDto {
+                        name: entrada.file_name().to_string_lossy().into_owned(),
+                        path: arquivo.to_string_lossy().into_owned(),
+                        is_dir: false,
+                    });
+                }
+            }
+        }
+    }
+    for base in bases.into_iter().flatten() {
+        let Ok(conversas) = fs::read_dir(&base) else {
+            continue;
+        };
+        for conversa in conversas.flatten() {
+            visitar(&conversa.path(), &base, &mut imagens);
+        }
+    }
+    Ok(imagens)
+}
+
+/// Resolve um caminho salvo na antiga pasta temporária para sua cópia permanente equivalente.
+pub fn caminho_persistente_de_chat(caminho: &Path) -> Option<PathBuf> {
+    let base_persistente = pasta_de_arquivos_de_chat()?;
+    let pasta_temporaria = std::env::temp_dir();
+    let mut temporarias = vec![pasta_temporaria.join("agork-chat")];
+    if let Ok(pasta_temporaria_canonica) = pasta_temporaria.canonicalize() {
+        temporarias.push(pasta_temporaria_canonica.join("agork-chat"));
+    }
+    for raiz_legada in temporarias {
+        let Ok(relativo) = caminho.strip_prefix(&raiz_legada) else {
+            continue;
+        };
+        if relativo.components().any(|componente| {
+            matches!(
+                componente,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        }) {
+            return None;
+        }
+        let candidato = base_persistente.join(relativo);
+        return candidato.is_file().then_some(candidato);
+    }
+    None
+}
+
+/// Lê uma imagem de chat validando que ela fica sob `~/.agork/chat-assets` ou na antiga pasta temporária.
+pub fn ler_imagem_de_chat(caminho: &str) -> Result<Vec<u8>, ErroApp> {
+    let solicitada = PathBuf::from(caminho);
+    let arquivo = solicitada
+        .canonicalize()
+        .ok()
+        .or_else(|| {
+            caminho_persistente_de_chat(&solicitada)?
+                .canonicalize()
+                .ok()
+        })
+        .ok_or_else(|| erro_de_arquivo(std::io::Error::from(std::io::ErrorKind::NotFound)))?;
+    let bases_permitidas = [
+        pasta_de_arquivos_de_chat().and_then(|base| base.canonicalize().ok()),
+        std::env::temp_dir().join("agork-chat").canonicalize().ok(),
+    ];
+    let esta_no_chat = bases_permitidas
+        .iter()
+        .flatten()
+        .any(|base| arquivo.starts_with(base));
+    let metadata = fs::metadata(&arquivo).map_err(erro_de_arquivo)?;
+    if !esta_no_chat
+        || !metadata.is_file()
+        || metadata.len() > 20 * 1024 * 1024
+        || !caminho_e_imagem(&arquivo.to_string_lossy())
+    {
+        return Err(ErroApp::new(
+            "files.invalid_image",
+            "arquivo de imagem inválido",
+        ));
+    }
+    fs::read(arquivo).map_err(erro_de_arquivo)
 }
 
 /// Lê uma imagem do projeto após validar que o caminho fica dentro da raiz.

@@ -12,7 +12,13 @@ export interface ChatMessage {
   agentRole?: string;
   tools?: { name: string; summary: string }[];
   images?: { root: string; path: string }[];
+  /** Arquivos anexados pelo usuário, preservados para respostas futuras na mesma thread. */
+  attachments?: string[];
   changes?: FileChange[];
+  /** ID da mensagem inicial do usuário à qual esta resposta pertence. */
+  threadId?: string;
+  /** ID estável para agrupar mensagens relacionadas, sem depender da posição na lista. */
+  id?: string;
 }
 
 /**

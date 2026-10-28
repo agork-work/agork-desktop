@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AgentDefaults, Profile } from "./types";
+import type { AgentDefaults, McpServerConfig, Profile } from "./types";
 
 export const lerPerfil = () => invoke<Profile>("get_profile");
 
@@ -19,5 +19,10 @@ export const lerLimiteAgentes = () => invoke<number>("get_agent_limit");
 // Faixa 1 a 500 (validada também no backend).
 export const salvarLimiteAgentes = (limit: number) =>
   invoke<void>("set_agent_limit", { limit });
+
+export const listarMcpServers = () => invoke<McpServerConfig[]>("list_mcp_servers");
+
+export const salvarMcpServers = (servers: McpServerConfig[]) =>
+  invoke<McpServerConfig[]>("save_mcp_servers", { servers });
 
 export const limparDadosAgork = () => invoke<void>("clear_agork_data");

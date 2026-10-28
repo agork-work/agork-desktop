@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent, type ReactN
 import { exit } from "@tauri-apps/api/app";
 import {
   ActionIcon,
+  Anchor,
   Alert,
   Avatar,
   Badge,
@@ -14,10 +15,12 @@ import {
   NavLink,
   NumberInput,
   Paper,
+  Radio,
   ScrollArea,
   SegmentedControl,
   Select,
   Stack,
+  Tabs,
   Text,
   TextInput,
   Tooltip,
@@ -36,24 +39,28 @@ import {
   IconRoute,
   IconSparkles,
   IconTrash,
+  IconTool,
+  IconTerminal2,
   IconUsersGroup,
   IconUpload,
   IconX,
 } from "@tabler/icons-react";
-import type { Agent, AgentDefaults, Permission, Profile, Role, Tool, ToolStatus } from "../api/types";
+import type { Agent, AgentDefaults, Permission, Profile, ProjectInfo, Role, RtkToolStatus, Tool, ToolStatus } from "../api/types";
 import { FERRAMENTAS } from "../api/types";
 import { limparDadosAgork, lerLimiteAgentes, lerPadroesAgente, lerPerfil, listarFontesDoSistema, salvarLimiteAgentes, salvarPadroesAgente, salvarPerfil } from "../api/settings";
-import { listarAgentes, statusFerramentas } from "../api/agents";
+import { configurarIntegracaoRtk, instalarBillionContext, listarAgentes, statusFerramentas, verificarBillionContext, verificarIntegracoesRtk, verificarRtk, type BillionContextStatus, type RtkStatus } from "../api/agents";
+import { escolherChaveSsh, lerConfiguracaoGit, salvarConfiguracaoGit, statusDependenciasGit, type GitAuthConfig, type GitDependencyStatus, type GitProtocol } from "../api/git";
 import { lerOrdemWorkflow, listarPapeis, salvarOrdemWorkflow, salvarPapeis } from "../api/roles";
 import { criarSkillDraft as criarSkillDraftApi, importarSkillConteudo, instalarSkillsDoRepositorio, listarSkills, type SkillInfo } from "../api/skills";
 import { AgentsSettings } from "./AgentsSettings";
+import { McpServersSettings } from "./McpServersSettings";
 import { useDebouncedCallback } from "@mantine/hooks";
 import { useT, useTextoDoErro, type Language } from "./i18n";
 import "./settings-modal.css";
 
 export type AppTheme = "default" | "dark" | "light" | "claude-light" | "claude-dark" | "codex-light" | "codex-dark" | "sublime-mariana";
 export type PanelSide = "left" | "right";
-export type PanelSideKey = "terminal" | "documento" | "explorador" | "workflow";
+export type PanelSideKey = "terminal" | "documento" | "explorador" | "workflow" | "git";
 
 export interface AppPreferences {
   language: Language;
@@ -73,7 +80,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   sidebarSide: "left",
   sidebarWidth: 260,
   panelWidth: 420,
-  panelSides: { terminal: "right", documento: "right", explorador: "right", workflow: "right" },
+  panelSides: { terminal: "right", documento: "right", explorador: "right", workflow: "right", git: "right" },
   theme: "default",
   appFont: "Fira Sans",
   appFontSize: 14,
@@ -81,7 +88,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   terminalFontSize: 13,
 };
 
-type SectionId = "general" | "appearance" | "skills" | "agents" | "roles" | "workflow" | "clearData";
+type SectionId = "general" | "appearance" | "skills" | "agents" | "tools" | "roles" | "workflow" | "clearData";
 
 interface Props {
   opened: boolean;
@@ -91,6 +98,7 @@ interface Props {
   onAgentEditHandled?: () => void;
   preferences: AppPreferences;
   onPreferencesChange: (preferences: AppPreferences) => void;
+  projects: ProjectInfo[];
 }
 
 const sections: { id: SectionId; label: string; icon: typeof IconAdjustments; description: string }[] = [
@@ -98,6 +106,7 @@ const sections: { id: SectionId; label: string; icon: typeof IconAdjustments; de
   { id: "appearance", label: "Appearance", icon: IconBrush, description: "Choose the colors and type used throughout Agork." },
   { id: "skills", label: "Skills", icon: IconSparkles, description: "Reusable knowledge that agents can call into a task." },
   { id: "agents", label: "Agents", icon: IconRobot, description: "Configure the tools and models available to your agents." },
+  { id: "tools", label: "Tools", icon: IconTool, description: "Configure integrations used by the tools in this project." },
   { id: "roles", label: "Roles", icon: IconUsersGroup, description: "Define responsibilities and the skills attached to each role." },
   { id: "workflow", label: "Workflow", icon: IconRoute, description: "Set the order in which roles handle a request." },
   { id: "clearData", label: "Clear data", icon: IconDatabaseX, description: "Delete all Agork data stored in your home folder." },
@@ -121,10 +130,11 @@ const agentHarnesses = [
   { tool: "opencode", label: "OpenCode", executable: "opencode" },
 ] as const;
 
-export function SettingsModal({ opened, onClose, onEditSkill, editAgentId, onAgentEditHandled, preferences, onPreferencesChange }: Props) {
+export function SettingsModal({ opened, onClose, onEditSkill, editAgentId, onAgentEditHandled, preferences, onPreferencesChange, projects }: Props) {
   const t = useT();
   const textoDoErro = useTextoDoErro();
   const [activeSection, setActiveSection] = useState<SectionId>("general");
+  const [activeToolTab, setActiveToolTab] = useState<string | null>("rtk");
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [fontFamilies, setFontFamilies] = useState<string[]>([]);
   const [fontFamiliesLoaded, setFontFamiliesLoaded] = useState(false);
@@ -133,6 +143,18 @@ export function SettingsModal({ opened, onClose, onEditSkill, editAgentId, onAge
   const [toolStatusesLoaded, setToolStatusesLoaded] = useState(false);
   const [checkingTools, setCheckingTools] = useState(false);
   const [toolStatusError, setToolStatusError] = useState(false);
+  const [gitDependencyStatuses, setGitDependencyStatuses] = useState<GitDependencyStatus[] | null>(null);
+  const [checkingGitDependencies, setCheckingGitDependencies] = useState(false);
+  const [gitAuthConfig, setGitAuthConfig] = useState<GitAuthConfig>({ gitProtocol: "https", sshKeyPath: null, githubProtocol: "https", sshProfiles: [] });
+  const [gitConfigOpened, setGitConfigOpened] = useState(false);
+  const [githubConfigOpened, setGithubConfigOpened] = useState(false);
+  const [savingGitConfig, setSavingGitConfig] = useState(false);
+  const [rtkStatus, setRtkStatus] = useState<RtkStatus | null>(null);
+  const [rtkToolStatuses, setRtkToolStatuses] = useState<RtkToolStatus[]>([]);
+  const [checkingRtk, setCheckingRtk] = useState(false);
+  const [configuringRtk, setConfiguringRtk] = useState<Tool | "all" | null>(null);
+  const [billionContext, setBillionContext] = useState<BillionContextStatus | null>(null);
+  const [installingBillionContext, setInstallingBillionContext] = useState(false);
   const [roles, setRoles] = useState<Role[]>([]);
   const [roleName, setRoleName] = useState("");
   const [roleError, setRoleError] = useState<string | null>(null);
@@ -205,6 +227,155 @@ export function SettingsModal({ opened, onClose, onEditSkill, editAgentId, onAge
       });
   }, []);
 
+  const refreshRtkStatuses = useCallback(async () => {
+    setCheckingRtk(true);
+    try {
+      const status = await verificarRtk();
+      setRtkStatus(status);
+      setRtkToolStatuses(status.installed ? await verificarIntegracoesRtk() : []);
+      return status;
+    } catch (error) {
+      setBackendError(textoDoErro(error));
+      throw error;
+    } finally {
+      setCheckingRtk(false);
+    }
+  }, [textoDoErro]);
+
+  const refreshGitDependencies = useCallback(async () => {
+    setCheckingGitDependencies(true);
+    try {
+      const [statuses, config] = await Promise.all([statusDependenciasGit(), lerConfiguracaoGit()]);
+      setGitDependencyStatuses(statuses);
+      setGitAuthConfig(config);
+    } catch (error) {
+      setBackendError(textoDoErro(error));
+      setGitDependencyStatuses([]);
+    } finally {
+      setCheckingGitDependencies(false);
+    }
+  }, [textoDoErro]);
+
+  useEffect(() => {
+    if (!opened || activeSection !== "tools" || activeToolTab !== "git") return;
+    void refreshGitDependencies();
+  }, [opened, activeSection, activeToolTab, refreshGitDependencies]);
+
+  const instalarDependenciaGitNoTerminal = (command: string) => {
+    window.dispatchEvent(new CustomEvent("agork:terminal-command", { detail: command }));
+  };
+
+  const comandoGitParaUsarChave = (path: string) => {
+    const quote = (value: string) => `'${value.replaceAll("'", "'\"'\"'")}'`;
+    const sshCommand = `ssh -i ${quote(path)} -o IdentitiesOnly=yes`;
+    return `git config --global core.sshCommand ${quote(sshCommand)}`;
+  };
+
+  const salvarGitConfig = async () => {
+    setSavingGitConfig(true);
+    setBackendError(null);
+    try {
+      setGitAuthConfig(await salvarConfiguracaoGit(gitAuthConfig));
+      setGitConfigOpened(false);
+      if (gitAuthConfig.gitProtocol === "ssh" && gitAuthConfig.sshKeyPath) {
+        instalarDependenciaGitNoTerminal(comandoGitParaUsarChave(gitAuthConfig.sshKeyPath));
+      }
+    } catch (error) {
+      setBackendError(textoDoErro(error));
+    } finally {
+      setSavingGitConfig(false);
+    }
+  };
+
+  const autenticarGitHubNoTerminal = async () => {
+    setSavingGitConfig(true);
+    setBackendError(null);
+    try {
+      const config = await salvarConfiguracaoGit(gitAuthConfig);
+      setGitAuthConfig(config);
+      setGithubConfigOpened(false);
+      const comandos = [
+        ...(config.githubProtocol === "ssh" && config.sshKeyPath ? [comandoGitParaUsarChave(config.sshKeyPath)] : []),
+        `gh auth login --hostname github.com --git-protocol ${config.githubProtocol} --web && gh auth setup-git --hostname github.com`,
+      ];
+      instalarDependenciaGitNoTerminal(comandos.join(" && "));
+    } catch (error) {
+      setBackendError(textoDoErro(error));
+    } finally {
+      setSavingGitConfig(false);
+    }
+  };
+
+  const selecionarChaveSsh = async () => {
+    try {
+      const path = await escolherChaveSsh();
+      if (path?.[0]) setGitAuthConfig((current) => ({ ...current, sshKeyPath: path[0] }));
+    } catch (error) {
+      setBackendError(textoDoErro(error));
+    }
+  };
+
+  const configureRtk = async (tool: Tool) => {
+    setConfiguringRtk(tool);
+    setBackendError(null);
+    let failure: string | null = null;
+    try {
+      await configurarIntegracaoRtk(tool);
+    } catch (error) {
+      failure = textoDoErro(error);
+    }
+    try {
+      await refreshRtkStatuses();
+    } catch {
+      // Keep the configuration error visible; the status panel reports if refreshing failed.
+    } finally {
+      setConfiguringRtk(null);
+    }
+    if (failure) setBackendError(failure);
+  };
+
+  const configureAllRtk = async () => {
+    const installedTools = agentHarnesses
+      .filter(({ tool }) => toolStatuses.find((status) => status.tool === tool)?.installed)
+      .map(({ tool }) => tool);
+    setConfiguringRtk("all");
+    setBackendError(null);
+    const failures: string[] = [];
+    for (const tool of installedTools) {
+      try {
+        await configurarIntegracaoRtk(tool);
+      } catch (error) {
+        failures.push(`${tool}: ${textoDoErro(error)}`);
+      }
+    }
+    try {
+      await refreshRtkStatuses();
+      if (failures.length) setBackendError(failures.join("\n"));
+    } catch {
+      // A verificação já apresenta o erro no estado geral do painel.
+    } finally {
+      setConfiguringRtk(null);
+    }
+  };
+
+  const refreshBillionContext = useCallback(() => {
+    void verificarBillionContext()
+      .then(setBillionContext)
+      .catch(() => setBillionContext({ installed: false, enabled: false, version: null }));
+  }, []);
+
+  const enableBillionContext = async () => {
+    setInstallingBillionContext(true);
+    setBackendError(null);
+    try {
+      setBillionContext(await instalarBillionContext());
+    } catch (error) {
+      setBackendError(textoDoErro(error));
+    } finally {
+      setInstallingBillionContext(false);
+    }
+  };
+
   useEffect(() => {
     if (!opened) return;
     setBackendError(null);
@@ -253,7 +424,15 @@ export function SettingsModal({ opened, onClose, onEditSkill, editAgentId, onAge
     if (!toolStatusesLoaded) refreshToolStatuses();
     lerPadroesAgente().then(setAgentDefaults).catch((error) => setBackendError(textoDoErro(error)));
     lerLimiteAgentes().then(setAgentLimit).catch((error) => setBackendError(textoDoErro(error)));
-  }, [opened, activeSection, toolStatusesLoaded, refreshToolStatuses, textoDoErro]);
+    if (billionContext === null) refreshBillionContext();
+  }, [opened, activeSection, toolStatusesLoaded, refreshToolStatuses, textoDoErro, billionContext, refreshBillionContext]);
+
+  useEffect(() => {
+    if (!opened || activeSection !== "tools") return;
+    if (!toolStatusesLoaded) refreshToolStatuses();
+    listarAgentes().then(setAgents).catch(() => setAgents([]));
+    if (rtkStatus === null) void refreshRtkStatuses().catch(() => {});
+  }, [opened, activeSection, toolStatusesLoaded, refreshToolStatuses, rtkStatus, refreshRtkStatuses]);
 
   useEffect(() => {
     if (!opened || (activeSection !== "agents" && activeSection !== "roles" && activeSection !== "workflow")) return;
@@ -494,7 +673,7 @@ export function SettingsModal({ opened, onClose, onEditSkill, editAgentId, onAge
                   </SettingRow>
                 </PreferenceGroup>
                 <PreferenceGroup title={t("Tool panels")} description={t("Choose the opening side for each workspace panel.")}>
-                  {([ ["terminal", "Terminal"], ["documento", "Documents"], ["explorador", "File explorer"], ["workflow", "Workflow canvas"] ] as const).map(([key, label]) => (
+                  {([ ["terminal", "Terminal"], ["documento", "Documents"], ["explorador", "File explorer"], ["workflow", "Workflow canvas"], ["git", "Git"] ] as const).map(([key, label]) => (
                     <SettingRow key={key} label={t(label)}>
                       <SegmentedControl value={preferences.panelSides[key]} onChange={(value) => setPanelSide(key, value as PanelSide)} data={[{ label: t("Left"), value: "left" }, { label: t("Right"), value: "right" }]} />
                     </SettingRow>
@@ -563,6 +742,22 @@ export function SettingsModal({ opened, onClose, onEditSkill, editAgentId, onAge
 
             {activeSection === "agents" && (
               <Stack gap="lg" className="settings-section">
+                <PreferenceGroup title={t(billionContext?.enabled ? "Billion Context is enabled" : "Optional context compression")} description={t("Billion Context compresses long conversations. If installed, Agork launches every supported agent through it.")}>
+                  <Group justify="space-between" align="center">
+                    <Text size="sm" c="dimmed">
+                      {billionContext?.enabled
+                        ? `${billionContext.version ? `${billionContext.version}. ` : ""}${t("Billion Context is enabled for all supported agents.")}`
+                        : t("Optional context compression")}
+                    </Text>
+                    {!billionContext?.enabled && (
+                      <Group gap="xs">
+                        <Anchor href="https://github.com/ranxianglei/billion-context" target="_blank" rel="noreferrer" size="sm">{t("Billion Context project")}</Anchor>
+                        <Button size="xs" variant="light" onClick={() => void enableBillionContext()} loading={installingBillionContext} disabled={billionContext === null}>{t(billionContext?.installed ? "Enable Billion Context" : "Install and enable Billion Context")}</Button>
+                      </Group>
+                    )}
+                  </Group>
+                </PreferenceGroup>
+
                 <PreferenceGroup title="Agent configurations" description="Installed harnesses are enabled and available for agent execution in Agork.">
                   <Stack gap="xs">
                     {agentHarnesses.map(({ tool, label, executable }) => {
@@ -614,6 +809,157 @@ export function SettingsModal({ opened, onClose, onEditSkill, editAgentId, onAge
                   <Text size="sm" fw={600}>{t("How agents are picked")}</Text>
                   <Text size="sm" c="dimmed">{t("With roles defined, each role in the workflow order runs the first complete agent with that role. Without roles, every agent runs in the order it was created and all of them must be complete.")}</Text>
                 </Paper>
+              </Stack>
+            )}
+
+            {activeSection === "tools" && (
+              <Stack gap="lg" className="settings-section">
+                <Tabs value={activeToolTab} onChange={setActiveToolTab} variant="pills" radius="xl" className="settings-tool-tabs">
+                  <Tabs.List mb="md">
+                    <Tabs.Tab value="rtk">{t("RTK")}</Tabs.Tab>
+                    <Tabs.Tab value="git">{t("Git")}</Tabs.Tab>
+                    <Tabs.Tab value="mcp">MCP</Tabs.Tab>
+                  </Tabs.List>
+
+                  <Tabs.Panel value="rtk">
+                    <Stack gap="lg">
+                      <PreferenceGroup title="RTK integration" description="Configure and verify command rewriting for each installed agent tool.">
+                        {rtkStatus === null ? (
+                          <Alert title={t("Checking RTK")}>{t("Checking whether RTK is installed…")}</Alert>
+                        ) : !rtkStatus.installed ? (
+                          <Alert color="yellow" title={t("RTK is not installed")}>
+                            <Group justify="space-between" align="center">
+                              <Text size="sm">{t("Install RTK, then check again to configure it for your tools.")}</Text>
+                              <Anchor href="https://github.com/rtk-ai/rtk" target="_blank" rel="noreferrer" size="sm">{t("RTK installation instructions")}</Anchor>
+                            </Group>
+                          </Alert>
+                        ) : (
+                          <Stack gap="xs">
+                            <Group justify="space-between" align="center">
+                              <Text size="sm" c="dimmed">{rtkStatus.version ?? t("RTK is installed")}</Text>
+                              <Group gap="xs">
+                                <Button size="xs" variant="default" leftSection={<IconRefresh size={14} />} loading={checkingRtk} onClick={() => void refreshRtkStatuses()}>{t("Verify integrations")}</Button>
+                                <Button size="xs" variant="light" onClick={() => void configureAllRtk()} loading={configuringRtk === "all"} disabled={checkingRtk || configuringRtk !== null || !agentHarnesses.some(({ tool }) => toolStatuses.find((status) => status.tool === tool)?.installed)}>{t("Configure all installed tools")}</Button>
+                              </Group>
+                            </Group>
+                            {FERRAMENTAS.map(({ valor, rotulo }) => {
+                              const status = rtkToolStatuses.find((item) => item.tool === valor);
+                              const toolInstalled = toolStatuses.find((item) => item.tool === valor)?.installed === true;
+                              const configuredAgents = agents.filter((agent) => agent.tool === valor && agent.issues.length === 0).length;
+                              const stateLabel = !status
+                                ? t("Checking")
+                                : !status.supported
+                                  ? t("Not supported yet")
+                                  : status.working
+                                    ? t("RTK verified")
+                                    : status.configured
+                                      ? t("Configured, verification failed")
+                                      : t("Not configured");
+                              const stateColor = status?.working ? "green" : status?.configured ? "orange" : "gray";
+                              return (
+                                <Paper key={valor} className="settings-item-row" p="sm" radius="md" withBorder>
+                                  <Group justify="space-between" wrap="nowrap" align="center">
+                                    <Box miw={0}>
+                                      <Group gap="xs">
+                                        <Text size="sm" fw={550}>{rotulo}</Text>
+                                        {configuredAgents > 0 && <Badge size="xs" variant="light" color="blue">{t("{count} configured agents", { count: configuredAgents })}</Badge>}
+                                      </Group>
+                                      <Text size="xs" c="dimmed">
+                                        {status?.working
+                                          ? t("RTK successfully rewrote a sample command for this tool.")
+                                          : status?.configured
+                                            ? t("The integration file exists, but the rewrite check did not pass.")
+                                            : !status?.supported
+                                              ? t("This tool has no RTK integration in Agork yet.")
+                                              : !toolInstalled
+                                                ? t("Install this tool's CLI before configuring RTK.")
+                                                : t("RTK will rewrite supported shell commands before the tool runs them.")}
+                                      </Text>
+                                    </Box>
+                                    <Group gap="xs" wrap="nowrap">
+                                      <Badge variant="light" color={stateColor}>{stateLabel}</Badge>
+                                      {status?.supported && (
+                                        <Button size="xs" variant="light" onClick={() => void configureRtk(valor)} loading={configuringRtk === valor} disabled={!rtkStatus.installed || !toolInstalled || checkingRtk || configuringRtk !== null}>
+                                          {status.configured ? t("Configure again") : t("Configure RTK")}
+                                        </Button>
+                                      )}
+                                    </Group>
+                                  </Group>
+                                </Paper>
+                              );
+                            })}
+                          </Stack>
+                        )}
+                      </PreferenceGroup>
+                      {backendError && <Alert color="red" variant="light" withCloseButton onClose={() => setBackendError(null)}>{backendError}</Alert>}
+                    </Stack>
+                  </Tabs.Panel>
+
+                  <Tabs.Panel value="git">
+                    <Stack gap="lg">
+                      <PreferenceGroup title={t("Git tools")} description={t("Git and GitHub CLI are checked whenever this tab opens.")}>
+                        <Stack gap="sm">
+                          <Group justify="space-between" align="center">
+                            <Text size="sm" c="dimmed">{t("Install missing tools in the integrated terminal.")}</Text>
+                            <Button size="xs" variant="default" leftSection={<IconRefresh size={14} />} loading={checkingGitDependencies} onClick={() => void refreshGitDependencies()}>{t("Check again")}</Button>
+                          </Group>
+                          {gitDependencyStatuses === null || checkingGitDependencies ? (
+                            <Alert title={t("Checking")}>{t("Checking whether Git and GitHub CLI are installed…")}</Alert>
+                          ) : gitDependencyStatuses.length === 0 ? (
+                            <Alert color="red" title={t("Could not check Git tools")}>{t("Try checking again.")}</Alert>
+                          ) : gitDependencyStatuses.map((dependency) => (
+                            <Paper key={dependency.executable} className="settings-item-row" p="sm" radius="md" withBorder>
+                              <Group justify="space-between" align="center" wrap="nowrap">
+                                <Box miw={0}>
+                                  <Text size="sm" fw={550}>{dependency.executable === "gh" ? "GitHub CLI (gh)" : "Git"}</Text>
+                                  <Text size="xs" c="dimmed">{dependency.installed ? dependency.version ?? t("Installed") : t("Not installed")}</Text>
+                                </Box>
+                                {dependency.installed ? (
+                                  <Badge variant="light" color="green">{t("Installed")}</Badge>
+                                ) : (
+                                  <Group gap="xs" wrap="nowrap">
+                                    {dependency.installCommand && <Button size="xs" variant="light" leftSection={<IconTerminal2 size={14} />} onClick={() => instalarDependenciaGitNoTerminal(dependency.installCommand!)}>{t("Install in terminal")}</Button>}
+                                    <Anchor href={dependency.executable === "gh" ? "https://cli.github.com/manual/installation" : "https://git-scm.com/downloads"} target="_blank" rel="noreferrer" size="xs">{t("Installation instructions")}</Anchor>
+                                  </Group>
+                                )}
+                              </Group>
+                            </Paper>
+                          ))}
+                        </Stack>
+                      </PreferenceGroup>
+                      <PreferenceGroup title={t("Authentication")} description={t("Choose how Git and GitHub connect. SSH settings apply to your user-level Git config; GitHub account login is handled by gh in the terminal.")}>
+                        <Stack gap="sm">
+                          <Paper className="settings-item-row" p="sm" radius="md" withBorder>
+                            <Group justify="space-between" align="center">
+                              <Box>
+                                <Text size="sm" fw={550}>Git</Text>
+                                <Text size="xs" c="dimmed">{t("Protocol: {protocol}", { protocol: gitAuthConfig.gitProtocol.toUpperCase() })}{gitAuthConfig.gitProtocol === "ssh" && gitAuthConfig.sshKeyPath ? ` · ${gitAuthConfig.sshKeyPath}` : ""}</Text>
+                              </Box>
+                              <Button size="xs" variant="light" onClick={() => setGitConfigOpened(true)} disabled={!gitDependencyStatuses?.find(({ executable }) => executable === "git")?.installed}>{t("Configure Git")}</Button>
+                            </Group>
+                          </Paper>
+                          <Paper className="settings-item-row" p="sm" radius="md" withBorder>
+                            <Group justify="space-between" align="center">
+                              <Box miw={0}>
+                                <Text size="sm" fw={550}>{t("GitHub CLI authentication")}</Text>
+                                <Text size="xs" c="dimmed">{gitDependencyStatuses?.find(({ executable }) => executable === "gh")?.authenticated
+                                  ? gitDependencyStatuses.find(({ executable }) => executable === "gh")?.account ?? t("Authenticated")
+                                  : t("Protocol: {protocol} · {status}", { protocol: gitAuthConfig.githubProtocol.toUpperCase(), status: t("Not authenticated") })}</Text>
+                              </Box>
+                              <Button size="xs" variant="light" onClick={() => setGithubConfigOpened(true)} disabled={!gitDependencyStatuses?.find(({ executable }) => executable === "gh")?.installed}>{t("Configure GitHub")}</Button>
+                            </Group>
+                          </Paper>
+                          <Text size="xs" c="dimmed">{t("The SSH key file stays on disk; Agork saves only its path. GitHub CLI stores its own login credentials.")}</Text>
+                        </Stack>
+                      </PreferenceGroup>
+                      {backendError && <Alert color="red" variant="light" withCloseButton onClose={() => setBackendError(null)}>{backendError}</Alert>}
+                    </Stack>
+                  </Tabs.Panel>
+
+                  <Tabs.Panel value="mcp">
+                    <McpServersSettings projects={projects} />
+                  </Tabs.Panel>
+                </Tabs>
               </Stack>
             )}
 
@@ -697,6 +1043,56 @@ export function SettingsModal({ opened, onClose, onEditSkill, editAgentId, onAge
         <Group justify="flex-end">
           <Button variant="default" onClick={() => setConfirmClearData(false)} disabled={clearingData}>{t("Cancel")}</Button>
           <Button color="red" onClick={() => void clearData()} loading={clearingData}>{t("Delete data and close")}</Button>
+        </Group>
+      </Stack>
+    </Modal>
+    <Modal opened={gitConfigOpened} onClose={() => !savingGitConfig && setGitConfigOpened(false)} title={t("Configure Git")} centered>
+      <Stack gap="md">
+        <Radio.Group value={gitAuthConfig.gitProtocol} onChange={(value) => setGitAuthConfig((current) => ({ ...current, gitProtocol: value as GitProtocol }))} label={t("Git transport protocol")}>
+          <Group mt="xs"><Radio value="ssh" label="SSH" /><Radio value="https" label="HTTPS" /></Group>
+        </Radio.Group>
+        {gitAuthConfig.gitProtocol === "ssh" && (
+          <Stack gap="xs">
+            {gitAuthConfig.sshProfiles.length > 0 && (
+              <Stack gap={4}>
+                <Text size="sm" fw={500}>{t("SSH profiles from ~/.ssh/config")}</Text>
+                {gitAuthConfig.sshProfiles.map((profile) => (
+                  <Paper key={profile.host} withBorder p="xs" radius="sm">
+                    <Group justify="space-between" wrap="nowrap" gap="xs">
+                      <Stack gap={2} style={{ minWidth: 0 }}>
+                        <Text size="sm" fw={500}>{profile.host}</Text>
+                        <Text size="xs" c="dimmed" lineClamp={2}>
+                          {[profile.user, profile.hostname, profile.identityFile].filter(Boolean).join(" · ")}
+                        </Text>
+                      </Stack>
+                      {profile.identityFile && <Button size="compact-xs" variant="subtle" onClick={() => setGitAuthConfig((current) => ({ ...current, sshKeyPath: profile.identityFile }))}>{t("Use profile")}</Button>}
+                    </Group>
+                  </Paper>
+                ))}
+              </Stack>
+            )}
+            <TextInput label={t("SSH private key path")} placeholder="~/.ssh/id_ed25519" value={gitAuthConfig.sshKeyPath ?? ""} onChange={(event) => setGitAuthConfig((current) => ({ ...current, sshKeyPath: event.currentTarget.value || null }))} />
+            <Button size="xs" variant="default" onClick={() => void selecionarChaveSsh()}>{t("Choose SSH key")}</Button>
+            <Text size="xs" c="dimmed">{t("Choose a private key file. Agork stores only the path and configures Git to use it; the key contents are never read or copied.")}</Text>
+          </Stack>
+        )}
+        {backendError && <Alert color="red" variant="light">{backendError}</Alert>}
+        <Group justify="flex-end">
+          <Button variant="default" onClick={() => setGitConfigOpened(false)} disabled={savingGitConfig}>{t("Cancel")}</Button>
+          <Button onClick={() => void salvarGitConfig()} loading={savingGitConfig}>{t("Save Git settings")}</Button>
+        </Group>
+      </Stack>
+    </Modal>
+    <Modal opened={githubConfigOpened} onClose={() => !savingGitConfig && setGithubConfigOpened(false)} title={t("Configure GitHub CLI")} centered>
+      <Stack gap="md">
+        <Radio.Group value={gitAuthConfig.githubProtocol} onChange={(value) => setGitAuthConfig((current) => ({ ...current, githubProtocol: value as GitProtocol }))} label={t("Protocol for GitHub repository operations")}>
+          <Group mt="xs"><Radio value="ssh" label="SSH" /><Radio value="https" label="HTTPS" /></Group>
+        </Radio.Group>
+        <Text size="sm" c="dimmed">{t("The terminal opens GitHub's browser login. This protocol selects SSH or HTTPS for GitHub clone and push operations; gh manages the account login separately.")}</Text>
+        {backendError && <Alert color="red" variant="light">{backendError}</Alert>}
+        <Group justify="flex-end">
+          <Button variant="default" onClick={() => setGithubConfigOpened(false)} disabled={savingGitConfig}>{t("Cancel")}</Button>
+          <Button leftSection={<IconTerminal2 size={14} />} onClick={() => void autenticarGitHubNoTerminal()} loading={savingGitConfig}>{t("Continue in terminal")}</Button>
         </Group>
       </Stack>
     </Modal>

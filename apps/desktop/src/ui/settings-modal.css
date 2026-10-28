@@ -36,6 +36,15 @@
 .settings-group:last-child { border-bottom: 0; }
 .settings-row { min-height: 44px; }
 
+.settings-tool-tabs > .mantine-Tabs-list {
+  display: inline-flex;
+  width: max-content;
+  padding: 4px;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: 999px;
+  background: var(--mantine-color-default);
+}
+
 .settings-item-row,
 .settings-order-row {
   border-color: var(--mantine-color-default-border);

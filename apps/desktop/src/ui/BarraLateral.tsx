@@ -1,8 +1,10 @@
 import { ActionIcon, Button, Group, NavLink, ScrollArea, Stack, Text, TextInput, Tooltip } from "@mantine/core";
-import { IconCode, IconMessage, IconPlus, IconSearch, IconSettings, IconTrash } from "@tabler/icons-react";
+import { IconBriefcase, IconCode, IconDatabase, IconDeviceDesktop, IconFolder, IconMessage, IconPalette, IconPlus, IconRocket, IconSearch, IconSettings, IconTrash, IconWorld } from "@tabler/icons-react";
 import type { ProjectInfo } from "../api/types";
 import { useT } from "./i18n";
 import type { ChatSession } from "./chat-types";
+
+const projectIcon = { folder: IconFolder, code: IconCode, device: IconDeviceDesktop, globe: IconWorld, database: IconDatabase, palette: IconPalette, rocket: IconRocket, briefcase: IconBriefcase } as const;
 
 interface Props {
   projetos: ProjectInfo[];
@@ -131,6 +133,10 @@ export function BarraLateral({
                 <NavLink
                   key={projeto.root}
                   className="sidebar-list-item"
+                  leftSection={(() => {
+                    const ProjectIcon = projectIcon[projeto.appearance?.icon ?? "folder"];
+                    return <ProjectIcon size={17} color={`var(--mantine-color-${projeto.appearance?.color ?? "blue"}-6)`} />;
+                  })()}
                   label={projeto.name}
                   active={projetoAtual?.root === projeto.root}
                   onClick={() => onAbrirProjeto(projeto)}
