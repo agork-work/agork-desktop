@@ -110,7 +110,10 @@ pub fn build_args(request: &RunRequest) -> Vec<String> {
     // Declara explicitamente o workspace como diretório acessível pela ferramenta de arquivos.
     args.push(String::from("--add-dir"));
     args.push(request.working_dir.display().to_string());
-    for marcador in ["Pasta temporária dos anexos:", "Pasta temporária para resultados de imagem:"] {
+    for marcador in [
+        "Pasta temporária dos anexos:",
+        "Pasta temporária para resultados de imagem:",
+    ] {
         if let Some(diretorio) = request.prompt.lines().find_map(|linha| {
             let caminho = linha.trim().strip_prefix(marcador)?.trim();
             let path = std::path::Path::new(caminho);
@@ -146,7 +149,10 @@ pub fn build_args(request: &RunRequest) -> Vec<String> {
             };
             (server.name.clone(), value)
         }).collect::<serde_json::Map<_, _>>();
-        args.extend(["--mcp-config".into(), serde_json::json!({ "mcpServers": servers }).to_string()]);
+        args.extend([
+            "--mcp-config".into(),
+            serde_json::json!({ "mcpServers": servers }).to_string(),
+        ]);
     }
     args
 }
@@ -603,8 +609,12 @@ mod tests {
                 "--output-format",
                 "stream-json",
                 "--verbose",
+                "--add-dir",
+                "/projeto",
                 "--model",
                 "claude-opus-5-5",
+                "--effort",
+                "medium",
                 "--permission-mode",
                 "plan",
             ]
@@ -628,8 +638,12 @@ mod tests {
                 "--output-format",
                 "stream-json",
                 "--verbose",
+                "--add-dir",
+                "/projeto",
                 "--model",
                 "claude-opus-5-5",
+                "--effort",
+                "medium",
                 "--resume",
                 "sessao-42",
                 "--append-system-prompt",

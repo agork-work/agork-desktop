@@ -126,18 +126,21 @@ mod tests {
             to: NodeId("revisao".into()),
             condition: Condition::Always,
             max_loops: None,
+            when_contains: None,
         });
         workflow.edges.push(Edge {
             from: NodeId("revisao".into()),
             to: NodeId("dev".into()),
             condition: Condition::Rejected,
             max_loops: Some(3),
+            when_contains: None,
         });
         workflow.edges.push(Edge {
             from: NodeId("revisao".into()),
             to: NodeId("aprovacao".into()),
             condition: Condition::Approved,
             max_loops: None,
+            when_contains: None,
         });
         workflow
     }

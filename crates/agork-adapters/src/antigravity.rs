@@ -26,7 +26,10 @@ use agork_core::{
 };
 use serde_json::Value;
 
-use crate::process::{check_status, command_for_agent, run_streaming_with_env, ProcessResult, ScopedAntigravityMcpConfig};
+use crate::process::{
+    check_status, command_for_agent, run_streaming_with_env, ProcessResult,
+    ScopedAntigravityMcpConfig,
+};
 
 /// Nome do executável do Antigravity no PATH.
 const PROGRAMA: &str = "agy";
@@ -47,10 +50,17 @@ impl AgentRunner for AntigravityRunner {
         let _mcp_config = if request.mcp_servers.is_empty() {
             None
         } else {
-            Some(ScopedAntigravityMcpConfig::install(&request.working_dir, &request.mcp_servers)?)
+            Some(ScopedAntigravityMcpConfig::install(
+                &request.working_dir,
+                &request.mcp_servers,
+            )?)
         };
-        let mcp_env = _mcp_config.as_ref().map(ScopedAntigravityMcpConfig::environment).unwrap_or_default();
-        let (programa, args) = command_for_agent(PROGRAMA, &build_args(request), Tool::Antigravity)?;
+        let mcp_env = _mcp_config
+            .as_ref()
+            .map(ScopedAntigravityMcpConfig::environment)
+            .unwrap_or_default();
+        let (programa, args) =
+            command_for_agent(PROGRAMA, &build_args(request), Tool::Antigravity)?;
         let mut acumulador = Acumulador::default();
 
         let resultado = run_streaming_with_env(
@@ -86,7 +96,10 @@ pub fn build_args(request: &RunRequest) -> Vec<String> {
     args.push("--add-dir".to_owned());
     args.push(request.working_dir.display().to_string());
 
-    for marcador in ["Pasta temporária dos anexos:", "Pasta temporária para resultados de imagem:"] {
+    for marcador in [
+        "Pasta temporária dos anexos:",
+        "Pasta temporária para resultados de imagem:",
+    ] {
         if let Some(diretorio) = request.prompt.lines().find_map(|linha| {
             let caminho = linha.trim().strip_prefix(marcador)?.trim();
             let path = std::path::Path::new(caminho);

@@ -11,5 +11,7 @@ pub mod skills;
 pub use domain::*;
 pub use project::{Project, ProjectAppearance, ProjectError, ProjectGitConfig};
 pub use roles::{Role, RoleError};
-pub use runner::{AgentEvent, AgentRunner, McpServerConfig, RunError, RunOutcome, RunRequest, Usage};
+pub use runner::{
+    AgentEvent, AgentRunner, McpServerConfig, RunError, RunOutcome, RunRequest, Usage,
+};
 pub use settings::{AgentDefaults, AgentLimit, Profile, SettingsError};

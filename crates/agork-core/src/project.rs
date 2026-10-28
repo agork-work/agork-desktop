@@ -93,7 +93,12 @@ impl Project {
             .unwrap_or_else(|| root.display().to_string());
         let git_config = load_git_config(&root);
         let appearance = load_appearance(&root);
-        Ok(Project { name, root, git_config, appearance })
+        Ok(Project {
+            name,
+            root,
+            git_config,
+            appearance,
+        })
     }
 
     /// Cria uma pasta nova `parent/name` como projeto, com a estrutura inicial do agork.
@@ -112,10 +117,18 @@ impl Project {
         ensure_default_agents_md(&root)?;
         let git_config = load_git_config(&root);
         let appearance = load_appearance(&root);
-        Ok(Project { name, root, git_config, appearance })
+        Ok(Project {
+            name,
+            root,
+            git_config,
+            appearance,
+        })
     }
 
-    pub fn save_git_config(&mut self, config: Option<ProjectGitConfig>) -> Result<(), ProjectError> {
+    pub fn save_git_config(
+        &mut self,
+        config: Option<ProjectGitConfig>,
+    ) -> Result<(), ProjectError> {
         let directory = self.root.join(PROJECT_DIR);
         fs::create_dir_all(&directory)?;
         let path = directory.join("git.json");
@@ -137,7 +150,10 @@ impl Project {
         Ok(())
     }
 
-    pub fn save_appearance(&mut self, appearance: Option<ProjectAppearance>) -> Result<(), ProjectError> {
+    pub fn save_appearance(
+        &mut self,
+        appearance: Option<ProjectAppearance>,
+    ) -> Result<(), ProjectError> {
         let directory = self.root.join(PROJECT_DIR);
         fs::create_dir_all(&directory)?;
         let path = directory.join("appearance.json");

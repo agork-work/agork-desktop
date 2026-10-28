@@ -1,8 +1,8 @@
 //! Execução de processos das ferramentas: inicia o CLI, lê a saída linha a linha, aceita
 //! cancelamento e reporta erros no formato de `RunError`.
 
-use std::io::{BufRead, BufReader, Read};
 use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,46 +23,83 @@ pub struct ScopedAntigravityMcpConfig {
 }
 
 impl ScopedAntigravityMcpConfig {
-    pub fn install(project_root: &Path, servers: &[agork_core::McpServerConfig]) -> Result<Self, RunError> {
+    pub fn install(
+        project_root: &Path,
+        servers: &[agork_core::McpServerConfig],
+    ) -> Result<Self, RunError> {
         let agents_dir = project_root.join(".agents");
-        if std::fs::symlink_metadata(&agents_dir).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-            return Err(RunError::Protocol("a pasta .agents é um link simbólico; não é possível configurar MCPs com segurança".into()));
+        if std::fs::symlink_metadata(&agents_dir)
+            .is_ok_and(|metadata| metadata.file_type().is_symlink())
+        {
+            return Err(RunError::Protocol(
+                "a pasta .agents é um link simbólico; não é possível configurar MCPs com segurança"
+                    .into(),
+            ));
         }
         let created_agents_dir = !agents_dir.exists();
         std::fs::create_dir_all(&agents_dir).map_err(RunError::Spawn)?;
         let path = agents_dir.join("mcp_config.json");
-        if std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-            if created_agents_dir { let _ = std::fs::remove_dir(&agents_dir); }
+        if std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_symlink())
+        {
+            if created_agents_dir {
+                let _ = std::fs::remove_dir(&agents_dir);
+            }
             return Err(RunError::Protocol(".agents/mcp_config.json é um link simbólico; não é possível configurar MCPs com segurança".into()));
         }
         let original = match std::fs::read(&path) {
             Ok(bytes) => Some(bytes),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => {
-                if created_agents_dir { let _ = std::fs::remove_dir(&agents_dir); }
+                if created_agents_dir {
+                    let _ = std::fs::remove_dir(&agents_dir);
+                }
                 return Err(RunError::Spawn(error));
             }
         };
-        let mut guard = Self { path: path.clone(), agents_dir: agents_dir.clone(), original, created_agents_dir, env_vars: Vec::new() };
+        let mut guard = Self {
+            path: path.clone(),
+            agents_dir: agents_dir.clone(),
+            original,
+            created_agents_dir,
+            env_vars: Vec::new(),
+        };
         let mut config = match guard.original.as_deref() {
-            Some(bytes) => serde_json::from_slice::<serde_json::Value>(bytes).map_err(|error| RunError::Protocol(format!(".agents/mcp_config.json não contém JSON válido: {error}")))?,
+            Some(bytes) => serde_json::from_slice::<serde_json::Value>(bytes).map_err(|error| {
+                RunError::Protocol(format!(
+                    ".agents/mcp_config.json não contém JSON válido: {error}"
+                ))
+            })?,
             None => serde_json::json!({}),
         };
-        let object = config.as_object_mut().ok_or_else(|| RunError::Protocol("a raiz de .agents/mcp_config.json deve ser um objeto JSON".into()))?;
-        let entries = object.entry("mcpServers").or_insert_with(|| serde_json::json!({}));
-        let entries = entries.as_object_mut().ok_or_else(|| RunError::Protocol("mcpServers em .agents/mcp_config.json deve ser um objeto JSON".into()))?;
+        let object = config.as_object_mut().ok_or_else(|| {
+            RunError::Protocol("a raiz de .agents/mcp_config.json deve ser um objeto JSON".into())
+        })?;
+        let entries = object
+            .entry("mcpServers")
+            .or_insert_with(|| serde_json::json!({}));
+        let entries = entries.as_object_mut().ok_or_else(|| {
+            RunError::Protocol(
+                "mcpServers em .agents/mcp_config.json deve ser um objeto JSON".into(),
+            )
+        })?;
         for server in servers {
             let mut env = serde_json::Map::new();
             for (key, value) in &server.env {
                 let variable = mcp_environment_variable(&server.id, key);
                 guard.env_vars.push((variable.clone(), value.clone()));
-                env.insert(key.clone(), serde_json::Value::String(format!("${{{variable}}}")));
+                env.insert(
+                    key.clone(),
+                    serde_json::Value::String(format!("${{{variable}}}")),
+                );
             }
             let mut headers = serde_json::Map::new();
             for (key, value) in &server.headers {
                 let variable = mcp_environment_variable(&server.id, key);
                 guard.env_vars.push((variable.clone(), value.clone()));
-                headers.insert(key.clone(), serde_json::Value::String(format!("${{{variable}}}")));
+                headers.insert(
+                    key.clone(),
+                    serde_json::Value::String(format!("${{{variable}}}")),
+                );
             }
             let value = if server.transport == "http" {
                 serde_json::json!({ "serverUrl": server.url, "headers": headers })
@@ -71,30 +108,46 @@ impl ScopedAntigravityMcpConfig {
             };
             entries.insert(server.name.clone(), value);
         }
-        let bytes = serde_json::to_vec_pretty(&config).map_err(|error| RunError::Protocol(error.to_string()))?;
+        let bytes = serde_json::to_vec_pretty(&config)
+            .map_err(|error| RunError::Protocol(error.to_string()))?;
         std::fs::write(&path, bytes).map_err(RunError::Spawn)?;
         Ok(guard)
     }
 
     pub fn environment(&self) -> Vec<(&str, &str)> {
-        self.env_vars.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect()
+        self.env_vars
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect()
     }
 }
 
 fn mcp_environment_variable(server_id: &str, key: &str) -> String {
     format!("AGORK_MCP_{}_{}", server_id, key)
         .chars()
-        .map(|character| if character.is_ascii_alphanumeric() { character.to_ascii_uppercase() } else { '_' })
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
         .collect()
 }
 
 impl Drop for ScopedAntigravityMcpConfig {
     fn drop(&mut self) {
         match &self.original {
-            Some(bytes) => { let _ = std::fs::write(&self.path, bytes); }
-            None => { let _ = std::fs::remove_file(&self.path); }
+            Some(bytes) => {
+                let _ = std::fs::write(&self.path, bytes);
+            }
+            None => {
+                let _ = std::fs::remove_file(&self.path);
+            }
         }
-        if self.created_agents_dir { let _ = std::fs::remove_dir(&self.agents_dir); }
+        if self.created_agents_dir {
+            let _ = std::fs::remove_dir(&self.agents_dir);
+        }
     }
 }
 
@@ -128,13 +181,20 @@ pub fn project_git_environment(cwd: &Path) -> Vec<(String, String)> {
     match config.protocol.as_deref() {
         Some("ssh") => {
             let host = config.ssh_host.as_deref().unwrap_or("github.com");
-            for prefix in ["https://github.com/", "git@github.com:", "ssh://git@github.com/"] {
+            for prefix in [
+                "https://github.com/",
+                "git@github.com:",
+                "ssh://git@github.com/",
+            ] {
                 rewrites.push((format!("url.git@{host}:.insteadOf"), prefix.to_owned()));
             }
         }
         Some("https") => {
             for prefix in ["git@github.com:", "ssh://git@github.com/"] {
-                rewrites.push(("url.https://github.com/.insteadOf".into(), prefix.to_owned()));
+                rewrites.push((
+                    "url.https://github.com/.insteadOf".into(),
+                    prefix.to_owned(),
+                ));
             }
         }
         _ => {}
@@ -314,9 +374,7 @@ pub fn run_streaming_with_env(
     for (key, value) in project_git_environment(cwd) {
         command.env(key, value);
     }
-    let mut child: Child = command
-        .spawn()
-        .map_err(RunError::Spawn)?;
+    let mut child: Child = command.spawn().map_err(RunError::Spawn)?;
 
     // stderr é lido em paralelo para não travar o processo quando o buffer encher.
     let stderr_pipe = child.stderr.take();

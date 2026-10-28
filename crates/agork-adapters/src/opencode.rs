@@ -24,10 +24,11 @@ impl AgentRunner for OpenCodeRunner {
         let permissions = permission_config(request.permission);
         let permission_json = permissions.to_string();
         let mut env = vec![("OPENCODE_PERMISSION", permission_json.as_str())];
-        let mcp_config = if request.mcp_servers.is_empty() {
-            None
-        } else {
-            let servers = request.mcp_servers.iter().map(|server| {
+        let mcp_config =
+            if request.mcp_servers.is_empty() {
+                None
+            } else {
+                let servers = request.mcp_servers.iter().map(|server| {
                 let value = if server.transport == "http" {
                     json!({ "type": "remote", "url": server.url, "headers": server.headers })
                 } else {
@@ -37,17 +38,15 @@ impl AgentRunner for OpenCodeRunner {
                 };
                 (server.name.clone(), value)
             }).collect::<serde_json::Map<_, _>>();
-            Some(json!({ "mcp": { "servers": servers } }).to_string())
-        };
+                Some(json!({ "mcp": { "servers": servers } }).to_string())
+            };
         if let Some(config) = mcp_config.as_deref() {
             env.push(("OPENCODE_CONFIG_CONTENT", config));
         }
         let openrouter_key = if request.model.starts_with("openrouter/") {
-            Some(get_api_key("openrouter").map_err(|error| {
-                RunError::Failed {
-                    code: Some(1),
-                    stderr: format!("OpenRouter não está conectado: {error}"),
-                }
+            Some(get_api_key("openrouter").map_err(|error| RunError::Failed {
+                code: Some(1),
+                stderr: format!("OpenRouter não está conectado: {error}"),
             })?)
         } else {
             None

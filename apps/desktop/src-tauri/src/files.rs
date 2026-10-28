@@ -118,13 +118,23 @@ pub fn listar_imagens_de_chat() -> Result<Vec<FileEntryDto>, ErroApp> {
     let bases = [base_persistente, Some(base_legada)];
     let mut imagens = Vec::new();
     fn visitar(pasta: &Path, limite: &Path, saida: &mut Vec<FileEntryDto>) {
-        let Ok(raiz_canonica) = limite.canonicalize() else { return };
-        let Ok(pasta_canonica) = pasta.canonicalize() else { return };
-        if !pasta_canonica.starts_with(&raiz_canonica) { return; }
-        let Ok(entradas) = fs::read_dir(&pasta_canonica) else { return };
+        let Ok(raiz_canonica) = limite.canonicalize() else {
+            return;
+        };
+        let Ok(pasta_canonica) = pasta.canonicalize() else {
+            return;
+        };
+        if !pasta_canonica.starts_with(&raiz_canonica) {
+            return;
+        }
+        let Ok(entradas) = fs::read_dir(&pasta_canonica) else {
+            return;
+        };
         for entrada in entradas.flatten() {
             let arquivo = entrada.path();
-            let Ok(tipo) = entrada.file_type() else { continue };
+            let Ok(tipo) = entrada.file_type() else {
+                continue;
+            };
             if tipo.is_dir() {
                 visitar(&arquivo, limite, saida);
             } else if tipo.is_file() && caminho_e_imagem(&arquivo.to_string_lossy()) {
@@ -184,14 +194,15 @@ pub fn ler_imagem_de_chat(caminho: &str) -> Result<Vec<u8>, ErroApp> {
     let arquivo = solicitada
         .canonicalize()
         .ok()
-        .or_else(|| caminho_persistente_de_chat(&solicitada)?.canonicalize().ok())
+        .or_else(|| {
+            caminho_persistente_de_chat(&solicitada)?
+                .canonicalize()
+                .ok()
+        })
         .ok_or_else(|| erro_de_arquivo(std::io::Error::from(std::io::ErrorKind::NotFound)))?;
     let bases_permitidas = [
         pasta_de_arquivos_de_chat().and_then(|base| base.canonicalize().ok()),
-        std::env::temp_dir()
-            .join("agork-chat")
-            .canonicalize()
-            .ok(),
+        std::env::temp_dir().join("agork-chat").canonicalize().ok(),
     ];
     let esta_no_chat = bases_permitidas
         .iter()
@@ -203,7 +214,10 @@ pub fn ler_imagem_de_chat(caminho: &str) -> Result<Vec<u8>, ErroApp> {
         || metadata.len() > 20 * 1024 * 1024
         || !caminho_e_imagem(&arquivo.to_string_lossy())
     {
-        return Err(ErroApp::new("files.invalid_image", "arquivo de imagem inválido"));
+        return Err(ErroApp::new(
+            "files.invalid_image",
+            "arquivo de imagem inválido",
+        ));
     }
     fs::read(arquivo).map_err(erro_de_arquivo)
 }

@@ -34,6 +34,7 @@ fn pedido(tool: Tool, model: &str, pasta: PathBuf) -> RunRequest {
         prompt: "Responda apenas: ok".into(),
         working_dir: pasta,
         session_id: None,
+        mcp_servers: Vec::new(),
         cancel: Arc::new(AtomicBool::new(false)),
     }
 }

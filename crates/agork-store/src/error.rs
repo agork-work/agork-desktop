@@ -20,7 +20,10 @@ impl fmt::Display for StoreError {
         match self {
             StoreError::Sqlite(erro) => write!(f, "erro do SQLite: {erro}"),
             StoreError::Json(erro) => write!(f, "erro de JSON: {erro}"),
-            StoreError::VersaoFutura { encontrada, suportada } => write!(
+            StoreError::VersaoFutura {
+                encontrada,
+                suportada,
+            } => write!(
                 f,
                 "o banco está na versão {encontrada}, mas este agork conhece até a versão {suportada}"
             ),

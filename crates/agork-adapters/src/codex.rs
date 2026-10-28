@@ -102,7 +102,10 @@ pub fn build_args(request: &RunRequest) -> Vec<String> {
         request.working_dir.to_string_lossy()
     ));
 
-    for marcador in ["Pasta temporária dos anexos:", "Pasta temporária para resultados de imagem:"] {
+    for marcador in [
+        "Pasta temporária dos anexos:",
+        "Pasta temporária para resultados de imagem:",
+    ] {
         if let Some(pasta) = pasta_temporaria(&request.prompt, marcador) {
             args.push("--add-dir".to_owned());
             args.push(pasta);
@@ -136,20 +139,32 @@ pub fn build_args(request: &RunRequest) -> Vec<String> {
         if server.transport == "http" {
             if let Some(url) = server.url.as_deref() {
                 args.push("-c".into());
-                args.push(format!("{prefix}.url={}", serde_json::to_string(url).unwrap_or_default()));
+                args.push(format!(
+                    "{prefix}.url={}",
+                    serde_json::to_string(url).unwrap_or_default()
+                ));
             }
             if !server.headers.is_empty() {
                 args.push("-c".into());
-                args.push(format!("{prefix}.http_headers={}", toml_inline_map(&server.headers)));
+                args.push(format!(
+                    "{prefix}.http_headers={}",
+                    toml_inline_map(&server.headers)
+                ));
             }
         } else {
             if let Some(command) = server.command.as_deref() {
                 args.push("-c".into());
-                args.push(format!("{prefix}.command={}", serde_json::to_string(command).unwrap_or_default()));
+                args.push(format!(
+                    "{prefix}.command={}",
+                    serde_json::to_string(command).unwrap_or_default()
+                ));
             }
             if !server.args.is_empty() {
                 args.push("-c".into());
-                args.push(format!("{prefix}.args={}", serde_json::to_string(&server.args).unwrap_or_default()));
+                args.push(format!(
+                    "{prefix}.args={}",
+                    serde_json::to_string(&server.args).unwrap_or_default()
+                ));
             }
             if !server.env.is_empty() {
                 args.push("-c".into());
@@ -197,13 +212,17 @@ pub fn build_args(request: &RunRequest) -> Vec<String> {
 }
 
 fn toml_inline_map(values: &std::collections::BTreeMap<String, String>) -> String {
-    let entries = values.iter().map(|(key, value)| {
-        format!(
-            "{} = {}",
-            serde_json::to_string(key).unwrap_or_else(|_| "\"\"".into()),
-            serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into()),
-        )
-    }).collect::<Vec<_>>().join(", ");
+    let entries = values
+        .iter()
+        .map(|(key, value)| {
+            format!(
+                "{} = {}",
+                serde_json::to_string(key).unwrap_or_else(|_| "\"\"".into()),
+                serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into()),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
     format!("{{ {entries} }}")
 }
 
@@ -232,10 +251,17 @@ fn imagens_no_prompt(prompt: &str) -> Vec<String> {
         };
         let caminho = candidato.trim();
         let arquivo = Path::new(caminho);
-        let imagem = arquivo.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
-            matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif")
-        });
-        if imagem && arquivo.is_absolute() && !imagens.iter().any(|existente| existente == caminho) {
+        let imagem = arquivo
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif"
+                )
+            });
+        if imagem && arquivo.is_absolute() && !imagens.iter().any(|existente| existente == caminho)
+        {
             imagens.push(caminho.to_owned());
         }
     }
@@ -583,7 +609,8 @@ mod tests {
         assert!(!contem(&args, "--sandbox"));
         assert!(!contem(&args, "workspace-write"));
         assert!(!contem(&args, "--dangerously-bypass-approvals-and-sandbox"));
-        assert!(!contem(&args, "-c"));
+        assert!(contem(&args, "-c"));
+        assert!(contem(&args, "projects.\".\".trust_level=\"trusted\""));
     }
 
     #[test]
