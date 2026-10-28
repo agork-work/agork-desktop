@@ -265,9 +265,13 @@ pub fn default_agents_md() -> String {
 \n\
 Instruções para agentes de IA neste projeto.\n\
 \n\
-## Planejamento\n\
+## Modo de desenvolvimento\n\
 \n\
-- Planeje e peça aprovação antes de implementar pedidos de criação.\n"
+No modo de desenvolvimento, converse com o usuário e faça alterações somente quando ele solicitar.\n\
+\n\
+Não aplique regras built-in adicionais. Skills associadas ao agente continuam ativas.\n\
+\n\
+Edite este arquivo para personalizar as instruções do projeto.\n"
         .to_string()
 }
 
@@ -690,10 +694,12 @@ mod tests {
     }
 
     #[test]
-    fn default_agents_md_tem_aprovacao_do_plano_sem_skills_embutidas() {
+    fn default_agents_md_define_chat_com_alteracoes_sob_solicitacao() {
         let texto = default_agents_md();
-        assert!(texto.contains("## Planejamento"));
-        assert!(texto.contains("aprovar"));
+        assert!(texto.contains("converse com o usuário"));
+        assert!(texto.contains("somente quando ele solicitar"));
+        assert!(texto.contains("Não aplique regras built-in adicionais"));
+        assert!(texto.contains("Skills associadas ao agente continuam ativas"));
         assert!(!texto.contains("grill me"));
         assert!(!texto.contains("system-design"));
     }

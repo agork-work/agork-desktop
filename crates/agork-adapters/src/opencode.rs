@@ -3,9 +3,10 @@
 use agork_core::{
     AgentEvent, AgentRunner, PermissionMode, RunError, RunOutcome, RunRequest, Tool, Usage,
 };
+use agork_store::get_api_key;
 use serde_json::{json, Value};
 
-use crate::process::{check_status, find_executable, run_streaming_with_env};
+use crate::process::{check_status, command_for_agent, run_streaming_with_env};
 
 pub struct OpenCodeRunner;
 
@@ -19,11 +20,41 @@ impl AgentRunner for OpenCodeRunner {
         request: &RunRequest,
         on_event: &mut dyn FnMut(AgentEvent),
     ) -> Result<RunOutcome, RunError> {
-        let program = find_executable("opencode", Tool::OpenCode)?;
-        let args = build_args(request);
+        let (program, args) = command_for_agent("opencode", &build_args(request), Tool::OpenCode)?;
         let permissions = permission_config(request.permission);
         let permission_json = permissions.to_string();
-        let env = [("OPENCODE_PERMISSION", permission_json.as_str())];
+        let mut env = vec![("OPENCODE_PERMISSION", permission_json.as_str())];
+        let mcp_config = if request.mcp_servers.is_empty() {
+            None
+        } else {
+            let servers = request.mcp_servers.iter().map(|server| {
+                let value = if server.transport == "http" {
+                    json!({ "type": "remote", "url": server.url, "headers": server.headers })
+                } else {
+                    let mut command = vec![server.command.clone().unwrap_or_default()];
+                    command.extend(server.args.iter().cloned());
+                    json!({ "type": "local", "command": command, "environment": server.env })
+                };
+                (server.name.clone(), value)
+            }).collect::<serde_json::Map<_, _>>();
+            Some(json!({ "mcp": { "servers": servers } }).to_string())
+        };
+        if let Some(config) = mcp_config.as_deref() {
+            env.push(("OPENCODE_CONFIG_CONTENT", config));
+        }
+        let openrouter_key = if request.model.starts_with("openrouter/") {
+            Some(get_api_key("openrouter").map_err(|error| {
+                RunError::Failed {
+                    code: Some(1),
+                    stderr: format!("OpenRouter não está conectado: {error}"),
+                }
+            })?)
+        } else {
+            None
+        };
+        if let Some(key) = openrouter_key.as_deref() {
+            env.push(("OPENROUTER_API_KEY", key));
+        }
         let mut result = StreamResult::default();
 
         let process = run_streaming_with_env(

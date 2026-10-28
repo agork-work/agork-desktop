@@ -17,6 +17,26 @@ pub const PROJECT_DIR: &str = ".agork";
 pub struct Project {
     pub name: String,
     pub root: PathBuf,
+    /// Configuração de autenticação Git pertencente apenas a este projeto.
+    pub git_config: Option<ProjectGitConfig>,
+    /// Preferências visuais locais do projeto.
+    pub appearance: Option<ProjectAppearance>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectAppearance {
+    pub icon: String,
+    pub color: String,
+    pub chat_theme: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectGitConfig {
+    pub protocol: Option<String>,
+    pub ssh_key_paths: Vec<String>,
+    pub ssh_host: Option<String>,
 }
 
 #[derive(Debug)]
@@ -71,7 +91,9 @@ impl Project {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| root.display().to_string());
-        Ok(Project { name, root })
+        let git_config = load_git_config(&root);
+        let appearance = load_appearance(&root);
+        Ok(Project { name, root, git_config, appearance })
     }
 
     /// Cria uma pasta nova `parent/name` como projeto, com a estrutura inicial do agork.
@@ -88,7 +110,53 @@ impl Project {
         let root = fs::canonicalize(&root)?;
         fs::create_dir_all(root.join(PROJECT_DIR).join("skills"))?;
         ensure_default_agents_md(&root)?;
-        Ok(Project { name, root })
+        let git_config = load_git_config(&root);
+        let appearance = load_appearance(&root);
+        Ok(Project { name, root, git_config, appearance })
+    }
+
+    pub fn save_git_config(&mut self, config: Option<ProjectGitConfig>) -> Result<(), ProjectError> {
+        let directory = self.root.join(PROJECT_DIR);
+        fs::create_dir_all(&directory)?;
+        let path = directory.join("git.json");
+        match &config {
+            Some(config) => {
+                let contents = serde_json::to_vec_pretty(config)
+                    .map_err(|error| ProjectError::Io(io::Error::other(error)))?;
+                let temporary = directory.join("git.json.tmp");
+                fs::write(&temporary, contents)?;
+                fs::rename(temporary, path)?;
+            }
+            None => match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(ProjectError::Io(error)),
+            },
+        }
+        self.git_config = config;
+        Ok(())
+    }
+
+    pub fn save_appearance(&mut self, appearance: Option<ProjectAppearance>) -> Result<(), ProjectError> {
+        let directory = self.root.join(PROJECT_DIR);
+        fs::create_dir_all(&directory)?;
+        let path = directory.join("appearance.json");
+        match &appearance {
+            Some(appearance) => {
+                let contents = serde_json::to_vec_pretty(appearance)
+                    .map_err(|error| ProjectError::Io(io::Error::other(error)))?;
+                let temporary = directory.join("appearance.json.tmp");
+                fs::write(&temporary, contents)?;
+                fs::rename(temporary, path)?;
+            }
+            None => match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(ProjectError::Io(error)),
+            },
+        }
+        self.appearance = appearance;
+        Ok(())
     }
 
     /// Converte um caminho relativo ao projeto em caminho absoluto, recusando qualquer
@@ -116,6 +184,16 @@ impl Project {
             .map(|relative| relative.display().to_string())
             .unwrap_or_else(|_| absolute.display().to_string())
     }
+}
+
+fn load_git_config(root: &Path) -> Option<ProjectGitConfig> {
+    let contents = fs::read(root.join(PROJECT_DIR).join("git.json")).ok()?;
+    serde_json::from_slice(&contents).ok()
+}
+
+fn load_appearance(root: &Path) -> Option<ProjectAppearance> {
+    let bytes = fs::read(root.join(PROJECT_DIR).join("appearance.json")).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 fn validate_name(name: &str) -> Result<String, ProjectError> {

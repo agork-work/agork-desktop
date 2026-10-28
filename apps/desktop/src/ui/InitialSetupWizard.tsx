@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Alert, Anchor, Avatar, Button, FileButton, Group, Modal, Select, Stack, Stepper, Text, TextInput } from "@mantine/core";
+import { Alert, Avatar, Button, FileButton, Group, Modal, Select, Stack, Stepper, Text, TextInput } from "@mantine/core";
 import { IconRobot } from "@tabler/icons-react";
 import type { RtkStatus } from "../api/agents";
 import type { Profile } from "../api/types";
@@ -69,23 +69,16 @@ export function InitialSetupWizard({ opened, rtkStatus, onCheckRtk, preferences,
       <Stack>
         <Text size="sm" c="dimmed">{t("Let's set up a few things before you get started.")}</Text>
         <Stepper active={step} allowNextStepsSelect={false} size="sm">
-          <Stepper.Step label={t("RTK")} description={t("Optional command helper")}>
+          <Stepper.Step label={t("RTK")} description={t("Installation status")}>
             <Stack mt="md">
               {rtkStatus === null ? (
                 <Alert title={t("Checking RTK")}>{t("Checking whether RTK is installed…")}</Alert>
               ) : rtkStatus.installed ? (
-                <Alert color="green" title={t("RTK is ready")}>
-                  {rtkStatus.version ? `${rtkStatus.version}. ` : ""}{t("RTK is installed and can reduce command output sent to your agents.")}
+                <Alert color="green" title={t("RTK is installed")}>
+                  {rtkStatus.version ?? ""}
                 </Alert>
               ) : (
-                <Alert color="blue" title={t("Use RTK with Agork")}>
-                  <Stack gap="xs">
-                    <Text size="sm">{t("RTK filters and compresses command output before agents read it, reducing noise and context use. You can install it now or continue without it.")}</Text>
-                    <Anchor href="https://github.com/rtk-ai/rtk" target="_blank" rel="noreferrer" size="sm">
-                      {t("RTK installation instructions")}
-                    </Anchor>
-                  </Stack>
-                </Alert>
+                <Alert color="yellow" title={t("RTK is not installed")} />
               )}
               {error && <Alert color="red" variant="light">{error}</Alert>}
               <Group justify="space-between">
@@ -93,7 +86,7 @@ export function InitialSetupWizard({ opened, rtkStatus, onCheckRtk, preferences,
                   {t("Check again")}
                 </Button>
                 <Button onClick={() => { setError(null); setStep(1); }} disabled={rtkStatus === null || checkingRtk}>
-                  {t(rtkStatus?.installed ? "Continue" : "Continue without RTK")}
+                  {t("Continue")}
                 </Button>
               </Group>
             </Stack>

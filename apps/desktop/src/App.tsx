@@ -1,10 +1,11 @@
-import { useEffect, useState, type Dispatch, type KeyboardEvent, type PointerEvent, type SetStateAction } from "react";
+import { useEffect, useRef, useState, type Dispatch, type KeyboardEvent, type PointerEvent, type SetStateAction } from "react";
 import { AppShell, Alert, Box } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import { useMantineColorScheme } from "@mantine/core";
 import { abrirProjetoPorCaminho, listarProjetos, projetoAtual as buscarProjetoAtual, removerProjetoRecente } from "./api/project";
 import { verificarRtk, type RtkStatus } from "./api/agents";
 import { salvarPerfil, setupInicialPendente } from "./api/settings";
+import { carregarHistoricoChat, salvarHistoricoChat } from "./api/chat";
 import type { Profile, ProjectInfo } from "./api/types";
 import { BarraLateral } from "./ui/BarraLateral";
 import { Cabecalho, type PainelId } from "./ui/Cabecalho";
@@ -13,6 +14,7 @@ import { PainelTerminal } from "./ui/PainelTerminal";
 import { PainelExplorador } from "./ui/PainelExplorador";
 import { PainelDocumento } from "./ui/PainelDocumento";
 import { PainelWorkflow } from "./ui/PainelWorkflow";
+import { PainelGit } from "./ui/PainelGit";
 import { SkillEditorWorkspace, type SkillSelection } from "./ui/SkillEditorWorkspace";
 import { NovoProjetoModal } from "./ui/NovoProjetoModal";
 import { InitialSetupWizard } from "./ui/InitialSetupWizard";
@@ -26,6 +28,11 @@ const MIN_SIDEBAR_WIDTH = 180;
 const MAX_SIDEBAR_WIDTH = 480;
 const MIN_PANEL_WIDTH = 280;
 const MAX_PANEL_WIDTH = 1000;
+
+interface TerminalCommandRequest {
+  id: string;
+  command: string;
+}
 
 function SidebarResizeHandle({
   side,
@@ -119,6 +126,7 @@ function PanelResizeHandle({ side, width, onResize }: { side: "left" | "right"; 
 export default function App() {
   const [sidebarAberta, { toggle: alternarSidebar }] = useDisclosure(true);
   const [novoAberto, { open: abrirNovo, close: fecharNovo }] = useDisclosure(false);
+  const [projetoParaEditar, setProjetoParaEditar] = useState<ProjectInfo | null>(null);
   const [settingsAberto, { open: abrirSettings, close: fecharSettingsModal }] = useDisclosure(false);
   // Agentes, papéis e ordem mudam nas configurações; o canvas recarrega quando ela fecha.
   const [versaoConfiguracoes, setVersaoConfiguracoes] = useState(0);
@@ -151,6 +159,9 @@ export default function App() {
       return [];
     }
   });
+  const [historicoChatCarregado, setHistoricoChatCarregado] = useState(false);
+  const salvarHistoricoEmFila = useRef(Promise.resolve());
+  const temporizadorHistorico = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [chatAtualId, setChatAtualId] = useState<string | null>(() => chats[0]?.id ?? null);
   const [mensagensChat, setMensagensChat] = useState<ChatMessage[]>(() => chats[0]?.messages ?? []);
   const [mensagensProjeto, setMensagensProjeto] = useState<ChatMessage[]>([]);
@@ -173,6 +184,7 @@ export default function App() {
           documento: legacySide ?? DEFAULT_PREFERENCES.panelSides.documento,
           explorador: legacySide ?? DEFAULT_PREFERENCES.panelSides.explorador,
           workflow: legacySide ?? DEFAULT_PREFERENCES.panelSides.workflow,
+          git: DEFAULT_PREFERENCES.panelSides.git,
           ...stored.panelSides,
         },
       };
@@ -186,6 +198,7 @@ export default function App() {
   const [skillEditor, setSkillEditor] = useState<SkillSelection | null>(null);
   const [agenteWorkflowParaEditar, setAgenteWorkflowParaEditar] = useState<string | null>(null);
   const [arquivoAberto, setArquivoAberto] = useState<string | null>(null);
+  const [terminalCommandRequest, setTerminalCommandRequest] = useState<TerminalCommandRequest | null>(null);
   const [rtkStatus, setRtkStatus] = useState<RtkStatus | null>(null);
   const [setupInicial, setSetupInicial] = useState(false);
 
@@ -215,23 +228,65 @@ export default function App() {
     setSetupInicial(false);
   };
 
-  // Um erro aqui, sem try, desmontava a tela inteira (ex.: cota do localStorage excedida).
   useEffect(() => {
+    let ativo = true;
+    carregarHistoricoChat().then((persistido) => {
+      if (!ativo) return;
+      let local: ChatSession[] = [];
+      try {
+        const valor = JSON.parse(localStorage.getItem("agork.chats") ?? "[]");
+        if (Array.isArray(valor)) local = valor;
+      } catch { /* O histórico em disco continua disponível. */ }
+      const porId = new Map<string, ChatSession>();
+      for (const chat of [...persistido, ...local]) {
+        if (!chat || typeof chat.id !== "string" || !Array.isArray(chat.messages)) continue;
+        const anterior = porId.get(chat.id);
+        if (!anterior || Number(chat.updatedAt) >= Number(anterior.updatedAt)) {
+          porId.set(chat.id, { ...chat, messages: semImagensEmbutidas(chat.messages) });
+        }
+      }
+      const conversas = [...porId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+      setChats(conversas);
+      const selecionada = conversas.find((chat) => chat.id === chatAtualId) ?? conversas[0];
+      setChatAtualId(selecionada?.id ?? null);
+      setMensagensChat(selecionada?.messages ?? []);
+      setHistoricoChatCarregado(true);
+    }).catch((failure) => {
+      console.error("agork: não foi possível restaurar o histórico do disco", failure);
+      setErro({ code: "history.load_failed", params: {}, message: "Não foi possível carregar o histórico de conversas salvo no disco." });
+      setHistoricoChatCarregado(true);
+    });
+    return () => { ativo = false; };
+  }, []);
+
+  // O localStorage permanece como cache rápido; o histórico autoritativo fica em ~/.agork.
+  useEffect(() => {
+    if (!historicoChatCarregado) return;
+    const historico = chats.map((chat) => ({ ...chat, messages: semImagensEmbutidas(chat.messages) }));
     try {
-      localStorage.setItem("agork.chats", JSON.stringify(chats.map((chat) => ({ ...chat, messages: semImagensEmbutidas(chat.messages) }))));
+      localStorage.setItem("agork.chats", JSON.stringify(historico));
     } catch (falha) {
-      console.error("agork: não foi possível salvar o histórico de conversas", falha);
-      setErro({ code: "history.save_failed", params: {}, message: "Não foi possível salvar o histórico de conversas: o armazenamento está cheio. Exclua conversas antigas." });
+      console.warn("agork: não foi possível atualizar o cache local do histórico", falha);
     }
-  }, [chats]);
+    if (temporizadorHistorico.current) clearTimeout(temporizadorHistorico.current);
+    temporizadorHistorico.current = setTimeout(() => {
+      salvarHistoricoEmFila.current = salvarHistoricoEmFila.current
+        .catch(() => undefined)
+        .then(() => salvarHistoricoChat(historico))
+        .catch((failure) => {
+          console.error("agork: não foi possível salvar o histórico de conversas no disco", failure);
+          setErro({ code: "history.save_failed", params: {}, message: "Não foi possível salvar o histórico de conversas no disco." });
+        });
+    }, 400);
+  }, [chats, historicoChatCarregado]);
 
   useEffect(() => {
-    if (!chatAtualId) return;
+    if (!historicoChatCarregado || !chatAtualId) return;
     const primeiraMensagem = mensagensChat.find((mensagem) => mensagem.role === "user")?.text.trim() ?? "";
     setChats((atual) => atual.map((chat) => chat.id === chatAtualId
       ? { ...chat, title: primeiraMensagem.slice(0, 52), messages: mensagensChat, updatedAt: Date.now() }
       : chat));
-  }, [mensagensChat, chatAtualId]);
+  }, [mensagensChat, chatAtualId, historicoChatCarregado]);
 
   const alternarPainel = (painel: PainelId) => {
     if (painelAberto === painel) {
@@ -265,11 +320,25 @@ export default function App() {
     return () => window.removeEventListener("agork:plan-open", abrirPlano);
   }, []);
 
+  useEffect(() => {
+    const abrirTerminalComComando = (event: Event) => {
+      const command = (event as CustomEvent<string>).detail;
+      if (typeof command !== "string" || !command.trim()) return;
+      setTerminalCommandRequest({ id: crypto.randomUUID(), command });
+      fecharSettings();
+      setPainelAberto("terminal");
+      setMaximizado(false);
+    };
+    window.addEventListener("agork:terminal-command", abrirTerminalComComando);
+    return () => window.removeEventListener("agork:terminal-command", abrirTerminalComComando);
+  }, []);
+
   const titulosPainel: Record<PainelId, string> = {
     terminal: "Terminal",
     documento: "Documento",
     explorador: "Explorador de arquivos",
     workflow: "Workflow",
+    git: "Git",
   };
   const ladoPainel = painelAberto ? preferencias.panelSides[painelAberto] : "right";
 
@@ -291,12 +360,13 @@ export default function App() {
         lado={ladoPainel}
         onFechar={fecharPainel}
       >
-        {painelAberto === "terminal" && <PainelTerminal />}
+        {painelAberto === "terminal" && <PainelTerminal commandRequest={terminalCommandRequest} onCommandSent={(id) => setTerminalCommandRequest((current) => current?.id === id ? null : current)} />}
         {painelAberto === "explorador" && (
           <PainelExplorador projetoAberto={projetoAtual !== null} onAbrirArquivo={abrirArquivo} />
         )}
         {painelAberto === "documento" && <PainelDocumento caminho={arquivoAberto} />}
         {painelAberto === "workflow" && <PainelWorkflow versao={versaoConfiguracoes} onEditAgent={editarAgenteWorkflow} />}
+        {painelAberto === "git" && <PainelGit />}
       </PainelLateral>
       {!maximizado && (
         <PanelResizeHandle
@@ -395,6 +465,12 @@ export default function App() {
 
   const abrirNovoProjeto = () => {
     setChatOnly(false);
+    setProjetoParaEditar(null);
+    abrirNovo();
+  };
+
+  const editarConfiguracaoProjeto = (projeto: ProjectInfo) => {
+    setProjetoParaEditar(projeto);
     abrirNovo();
   };
 
@@ -477,10 +553,12 @@ export default function App() {
           projetoAtual={projetoAtual}
           projetos={projetos}
           onAbrirProjeto={(projeto) => void abrir(projeto)}
+          onEditarProjeto={editarConfiguracaoProjeto}
           painelAberto={painelAberto}
           onAlternarPainel={alternarPainel}
           maximizado={maximizado}
           onAlternarMaximizado={alternarMaximizado}
+          onAbrirAtividade={() => window.dispatchEvent(new Event("agork:activity-open"))}
         />
       </AppShell.Header>
 
@@ -544,7 +622,7 @@ export default function App() {
               height: "100%",
               padding: skillEditor
                 ? "calc(var(--app-shell-header-offset, 48px) + var(--mantine-spacing-md)) var(--mantine-spacing-md) var(--mantine-spacing-md) 0"
-                : "var(--mantine-spacing-md) var(--mantine-spacing-md) var(--mantine-spacing-md) 0",
+                : "var(--mantine-spacing-md) var(--mantine-spacing-md) var(--mantine-spacing-xs) 0",
             }}>
               {erro !== null && (
                 <Alert color="red" variant="light" withCloseButton onClose={() => setErro(null)} mb="sm">
@@ -572,7 +650,7 @@ export default function App() {
         </Box>
       </AppShell.Main>
 
-      <NovoProjetoModal aberto={novoAberto} onFechar={fecharNovo} onCriado={aoCriar} />
+      <NovoProjetoModal aberto={novoAberto} onFechar={() => { fecharNovo(); setProjetoParaEditar(null); }} onCriado={aoCriar} projetoParaEditar={projetoParaEditar} />
       <InitialSetupWizard
         opened={setupInicial}
         rtkStatus={rtkStatus}
@@ -589,6 +667,7 @@ export default function App() {
         onAgentEditHandled={() => setAgenteWorkflowParaEditar(null)}
         preferences={preferencias}
         onPreferencesChange={setPreferencias}
+        projects={projetos}
       />
     </AppShell>
     </I18nProvider>

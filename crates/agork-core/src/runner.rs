@@ -3,12 +3,30 @@
 //! Cada ferramenta implementa `AgentRunner` num crate de adaptadores. O motor de workflow só fala
 //! com este contrato, então não depende de nenhuma ferramenta específica.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use crate::domain::{PermissionMode, ReasoningEffort, Tool};
+
+/// Configuração de um MCP habilitado para uma execução.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerConfig {
+    pub id: String,
+    pub name: String,
+    /// `stdio` ou `http`.
+    pub transport: String,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub headers: BTreeMap<String, String>,
+    pub url: Option<String>,
+    pub enabled_globally: bool,
+    pub project_roots: Vec<String>,
+}
 
 /// Uma tarefa enviada a um agente.
 #[derive(Debug, Clone)]
@@ -29,6 +47,8 @@ pub struct RunRequest {
     pub working_dir: PathBuf,
     /// Sessão anterior a retomar, se o agente já trabalhou nesta tarefa.
     pub session_id: Option<String>,
+    /// Servidores MCP habilitados globalmente ou para a pasta desta execução.
+    pub mcp_servers: Vec<McpServerConfig>,
     /// Sinalizado pelo usuário para cancelar a execução. Adaptadores devem verificar e encerrar
     /// o processo filho quando estiver `true`.
     pub cancel: Arc<AtomicBool>,

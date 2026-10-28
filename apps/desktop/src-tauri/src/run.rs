@@ -16,7 +16,7 @@ use agork_adapters::opencode::OpenCodeRunner;
 use agork_core::engine::{
     run_workflow, ApprovalDecision, ApprovalGate, EngineError, EngineEvent, RunState, WorkflowRun,
 };
-use agork_core::{Agent, AgentEvent, AgentRunner, NodeId, Tool, Workflow};
+use agork_core::{Agent, AgentEvent, AgentRunner, McpServerConfig, NodeId, Tool, Workflow};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -181,6 +181,8 @@ pub fn iniciar(
     workflow: Workflow,
     agentes: Vec<Agent>,
     pasta_de_trabalho: PathBuf,
+    mcp_servers: Vec<McpServerConfig>,
+    remover_pasta_de_trabalho: bool,
 ) -> RunSession {
     let (decisoes_tx, decisoes_rx) = mpsc::channel::<ApprovalDecision>();
     let cancelar_flag = Arc::new(AtomicBool::new(false));
@@ -265,6 +267,7 @@ pub fn iniciar(
             &agentes,
             &pedido,
             &pasta_de_trabalho,
+            &mcp_servers,
             &mapa,
             &mut gate,
             cancelar_flag,
@@ -273,6 +276,12 @@ pub fn iniciar(
         let mut fim = evento_de_fim(&resultado, &agentes);
         if let RunEvent::Done { changes, .. } = &mut fim {
             *changes = comparar_arquivos(before, snapshot_files(&pasta_de_trabalho));
+        }
+
+        // Conversas diretas guardam imagens geradas no workspace persistente do agente.
+
+        if remover_pasta_de_trabalho {
+            let _ = fs::remove_dir_all(&pasta_de_trabalho);
         }
 
         // Limpa a sessão antes de avisar o fim, para que um novo pedido já seja aceito.

@@ -36,6 +36,33 @@ export interface Role {
 export interface ProjectInfo {
   name: string;
   root: string;
+  gitConfig: ProjectGitConfig | null;
+  appearance: ProjectAppearance | null;
+}
+
+export interface McpServerConfig {
+  id: string;
+  name: string;
+  transport: "stdio" | "http";
+  command: string | null;
+  args: string[];
+  env: Record<string, string>;
+  headers: Record<string, string>;
+  url: string | null;
+  enabledGlobally: boolean;
+  projectRoots: string[];
+}
+
+export interface ProjectAppearance {
+  icon: "folder" | "code" | "device" | "globe" | "database" | "palette" | "rocket" | "briefcase";
+  color: "blue" | "cyan" | "grape" | "green" | "orange" | "pink" | "red" | "teal" | "violet" | "yellow";
+  chatTheme: boolean;
+}
+
+export interface ProjectGitConfig {
+  protocol: "ssh" | "https" | null;
+  sshKeyPaths: string[];
+  sshHost: string | null;
 }
 
 export interface FileEntry {
@@ -47,6 +74,13 @@ export interface FileEntry {
 export interface ToolStatus {
   tool: Tool;
   installed: boolean;
+}
+
+export interface RtkToolStatus {
+  tool: Tool;
+  supported: boolean;
+  configured: boolean;
+  working: boolean;
 }
 
 export interface WorkflowNode {

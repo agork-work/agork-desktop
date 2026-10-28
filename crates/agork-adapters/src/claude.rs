@@ -8,7 +8,7 @@ use agork_core::{
 };
 use serde_json::Value;
 
-use crate::process::{check_status, find_executable, run_streaming};
+use crate::process::{check_status, command_for_agent, run_streaming};
 
 /// Tamanho máximo, em caracteres, do resumo de uma chamada de ferramenta.
 const LIMITE_RESUMO: usize = 120;
@@ -52,8 +52,7 @@ impl AgentRunner for ClaudeCodeRunner {
         request: &RunRequest,
         on_event: &mut dyn FnMut(AgentEvent),
     ) -> Result<RunOutcome, RunError> {
-        let programa = find_executable("claude", Tool::ClaudeCode)?;
-        let args = build_args(request);
+        let (programa, args) = command_for_agent("claude", &build_args(request), Tool::ClaudeCode)?;
         let mut acumulador = Acumulador::default();
         let mut resposta_final: Option<String> = None;
 
@@ -108,6 +107,19 @@ pub fn build_args(request: &RunRequest) -> Vec<String> {
         // sobrescrita do modo verbose; o requisito em si vem da documentação do formato).
         String::from("--verbose"),
     ];
+    // Declara explicitamente o workspace como diretório acessível pela ferramenta de arquivos.
+    args.push(String::from("--add-dir"));
+    args.push(request.working_dir.display().to_string());
+    for marcador in ["Pasta temporária dos anexos:", "Pasta temporária para resultados de imagem:"] {
+        if let Some(diretorio) = request.prompt.lines().find_map(|linha| {
+            let caminho = linha.trim().strip_prefix(marcador)?.trim();
+            let path = std::path::Path::new(caminho);
+            (path.is_absolute() && path.is_dir()).then(|| caminho.to_owned())
+        }) {
+            args.push(String::from("--add-dir"));
+            args.push(diretorio);
+        }
+    }
     if !request.model.trim().is_empty() {
         args.push(String::from("--model"));
         args.push(request.model.clone());
@@ -125,6 +137,17 @@ pub fn build_args(request: &RunRequest) -> Vec<String> {
     }
     args.push(String::from("--permission-mode"));
     args.push(modo_de_permissao(request.permission).to_string());
+    if !request.mcp_servers.is_empty() {
+        let servers = request.mcp_servers.iter().map(|server| {
+            let value = if server.transport == "http" {
+                serde_json::json!({ "type": "http", "url": server.url, "headers": server.headers })
+            } else {
+                serde_json::json!({ "command": server.command, "args": server.args, "env": server.env })
+            };
+            (server.name.clone(), value)
+        }).collect::<serde_json::Map<_, _>>();
+        args.extend(["--mcp-config".into(), serde_json::json!({ "mcpServers": servers }).to_string()]);
+    }
     args
 }
 
@@ -407,6 +430,7 @@ mod tests {
             prompt: String::from("Corrija o teste quebrado"),
             working_dir: PathBuf::from("/projeto"),
             session_id: None,
+            mcp_servers: Vec::new(),
             cancel: Arc::new(AtomicBool::new(false)),
         }
     }

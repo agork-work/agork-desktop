@@ -15,8 +15,11 @@ use agork_adapters::process::find_executable;
 use agork_core::domain::{Condition, Edge, Node, NodeId, NodeKind, Workflow};
 use agork_core::engine::{sequential_workflow, ApprovalDecision};
 use agork_core::roles::{agents_in_order, effective_execution_order, normalize_roles};
-use agork_core::{Agent, AgentDefaults, AgentId, AgentLimit, Profile, Project, Role, Tool};
-use agork_store::Store;
+use agork_core::{
+    Agent, AgentDefaults, AgentId, AgentLimit, McpServerConfig, PermissionMode, Profile, Project,
+    ProjectGitConfig, Role, Tool,
+};
+use agork_store::{delete_api_key, get_api_key, set_api_key, SecretError, Store};
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 
@@ -27,7 +30,9 @@ use crate::dto::{
 use crate::erro::{erro_das_pendencias, ErroApp};
 use crate::files;
 use crate::run;
-use crate::state::{bloquear, erro_interno, AppState};
+use crate::state::{
+    arquivo_de_historico_de_chat, bloquear, erro_interno, pasta_de_arquivos_de_chat, AppState,
+};
 use crate::terminal::TerminalSession;
 use crate::workflow;
 
@@ -37,6 +42,40 @@ const NOME_DO_PEDIDO: &str = "pedido";
 // ---------------------------------------------------------------------------------------------
 // Perfil e padrões
 // ---------------------------------------------------------------------------------------------
+
+/// Restaura do disco as conversas independentes de projeto.
+#[tauri::command]
+pub fn load_chat_history() -> Result<serde_json::Value, ErroApp> {
+    let Some(path) = arquivo_de_historico_de_chat() else {
+        return Err(ErroApp::new("history.load_failed", "HOME não está definido"));
+    };
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(erro_interno),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(serde_json::Value::Array(Vec::new()))
+        }
+        Err(error) => Err(erro_interno(error)),
+    }
+}
+
+/// Persiste o histórico completo por gravação atômica para evitar arquivos parciais.
+#[tauri::command]
+pub fn save_chat_history(history: serde_json::Value) -> Result<(), ErroApp> {
+    if !history.is_array() {
+        return Err(ErroApp::new("history.save_failed", "formato de histórico inválido"));
+    }
+    let Some(path) = arquivo_de_historico_de_chat() else {
+        return Err(ErroApp::new("history.save_failed", "HOME não está definido"));
+    };
+    let parent = path
+        .parent()
+        .ok_or_else(|| ErroApp::new("history.save_failed", "caminho inválido"))?;
+    fs::create_dir_all(parent).map_err(erro_interno)?;
+    let temporary = parent.join("chat-history.json.tmp");
+    let bytes = serde_json::to_vec(&history).map_err(erro_interno)?;
+    fs::write(&temporary, bytes).map_err(erro_interno)?;
+    fs::rename(&temporary, &path).map_err(erro_interno)
+}
 
 #[tauri::command]
 pub fn get_profile(state: State<'_, AppState>) -> Result<ProfileDto, ErroApp> {
@@ -359,6 +398,10 @@ pub fn clear_agork_data(state: State<'_, AppState>) -> Result<(), ErroApp> {
     // Bloqueia operações de persistência durante a remoção; o frontend encerra o app ao receber
     // sucesso, então a conexão SQLite não será reutilizada.
     let _store = bloquear(&state.store)?;
+    let mcp_servers = match _store.setting(CHAVE_MCP_SERVERS).map_err(erro_interno)? {
+        Some(json) => serde_json::from_str::<Vec<McpServerConfig>>(&json).map_err(erro_interno)?,
+        None => Vec::new(),
+    };
     match fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
             fs::remove_file(&path).map_err(erro_interno)?;
@@ -366,6 +409,15 @@ pub fn clear_agork_data(state: State<'_, AppState>) -> Result<(), ErroApp> {
         Ok(_) => fs::remove_dir_all(&path).map_err(erro_interno)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(erro_interno(error)),
+    }
+    delete_api_key("openrouter").map_err(erro_interno)?;
+    for server in mcp_servers {
+        for name in server.env.keys() {
+            apagar_segredo_mcp(&server.id, "env", name)?;
+        }
+        for name in server.headers.keys() {
+            apagar_segredo_mcp(&server.id, "header", name)?;
+        }
     }
     Ok(())
 }
@@ -419,9 +471,684 @@ pub async fn tool_statuses() -> Vec<ToolStatusDto> {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GitDependencyStatusDto {
+    pub executable: String,
+    pub installed: bool,
+    pub version: Option<String>,
+    pub install_command: Option<String>,
+    pub authenticated: Option<bool>,
+    pub account: Option<String>,
+}
+
+/// Verifica as duas ferramentas usadas pela aba Git e prepara um comando adequado ao sistema.
+#[tauri::command]
+pub async fn git_dependency_statuses() -> Vec<GitDependencyStatusDto> {
+    tauri::async_runtime::spawn_blocking(|| {
+        ["git", "gh"]
+            .into_iter()
+            .map(|executable| {
+                let path = find_executable(executable, Tool::Codex).ok();
+                let version_output = path.as_ref().and_then(|path| {
+                    Command::new(path).arg("--version").output().ok()
+                });
+                let version = version_output
+                    .as_ref()
+                    .filter(|output| output.status.success())
+                    .map(|output| {
+                        let text = String::from_utf8_lossy(&output.stdout);
+                        text.lines().next().unwrap_or_default().trim().to_owned()
+                    })
+                    .filter(|text| !text.is_empty());
+                let auth_output = (executable == "gh")
+                    .then(|| {
+                        path.as_ref().and_then(|path| {
+                            Command::new(path)
+                                .args(["auth", "status", "--hostname", "github.com"])
+                                .output()
+                                .ok()
+                        })
+                    })
+                    .flatten();
+                let account = auth_output.as_ref().and_then(|output| {
+                    if !output.status.success() {
+                        return None;
+                    }
+                    String::from_utf8_lossy(&output.stdout)
+                        .lines()
+                        .find(|line| line.contains("account "))
+                        .map(str::trim)
+                        .map(str::to_owned)
+                });
+                GitDependencyStatusDto {
+                    executable: executable.to_owned(),
+                    installed: path.is_some(),
+                    version,
+                    install_command: if path.is_none() {
+                        comando_instalacao_git(executable)
+                    } else {
+                        None
+                    },
+                    authenticated: (executable == "gh").then(|| {
+                        auth_output
+                            .as_ref()
+                            .is_some_and(|output| output.status.success())
+                    }),
+                    account,
+                }
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+const CHAVE_CONFIG_AUTENTICACAO_GIT: &str = "tools.git.auth";
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitAuthConfigDto {
+    pub git_protocol: String,
+    pub ssh_key_path: Option<String>,
+    pub github_protocol: String,
+    #[serde(default)]
+    pub ssh_profiles: Vec<SshProfileDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshProfileDto {
+    pub host: String,
+    pub hostname: Option<String>,
+    pub user: Option<String>,
+    pub identity_file: Option<String>,
+    pub identities_only: Option<bool>,
+}
+
+impl Default for GitAuthConfigDto {
+    fn default() -> Self {
+        Self {
+            git_protocol: "https".to_owned(),
+            ssh_key_path: None,
+            github_protocol: "https".to_owned(),
+            ssh_profiles: Vec::new(),
+        }
+    }
+}
+
+#[tauri::command]
+pub fn git_auth_config(state: State<'_, AppState>) -> Result<GitAuthConfigDto, ErroApp> {
+    let store = bloquear(&state.store)?;
+    let Some(json) = store
+        .setting(CHAVE_CONFIG_AUTENTICACAO_GIT)
+        .map_err(erro_interno)?
+    else {
+        return Ok(git_auth_config_with_ssh_profiles(GitAuthConfigDto::default()));
+    };
+    let config = serde_json::from_str(&json).map_err(erro_interno)?;
+    Ok(git_auth_config_with_ssh_profiles(config))
+}
+
+fn git_auth_config_with_ssh_profiles(mut config: GitAuthConfigDto) -> GitAuthConfigDto {
+    config.ssh_profiles = carregar_perfis_ssh();
+    config
+}
+
+/// Lê apenas as diretivas de configuração do OpenSSH. `IdentityFile` é um caminho;
+/// nenhum arquivo de chave privada é aberto ou incluído na resposta.
+fn carregar_perfis_ssh() -> Vec<SshProfileDto> {
+    let Ok(home) = std::env::var("HOME") else {
+        return Vec::new();
+    };
+    let path = PathBuf::from(&home).join(".ssh/config");
+    let Ok(contents) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+
+    let mut profiles = Vec::new();
+    let mut current: Vec<SshProfileDto> = Vec::new();
+    for line in contents.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(directive) = parts.next() else { continue };
+        let value = parts.collect::<Vec<_>>().join(" ");
+        if directive.eq_ignore_ascii_case("host") {
+            profiles.append(&mut current);
+            let hosts: Vec<_> = value
+                .split_whitespace()
+                .filter(|host| !host.contains('*') && !host.contains('?') && !host.starts_with('!'))
+                .collect();
+            current = hosts
+                .into_iter()
+                .map(|host| SshProfileDto {
+                    host: host.to_owned(),
+                    hostname: None,
+                    user: None,
+                    identity_file: None,
+                    identities_only: None,
+                })
+                .collect();
+            continue;
+        }
+        if directive.eq_ignore_ascii_case("match") {
+            profiles.append(&mut current);
+            continue;
+        }
+        for profile in &mut current {
+            match directive.to_ascii_lowercase().as_str() {
+                "hostname" => profile.hostname = Some(value.clone()),
+                "user" => profile.user = Some(value.clone()),
+                "identityfile" => {
+                    let path = expandir_caminho_home(&value);
+                    let path = if path.is_absolute() {
+                        path
+                    } else {
+                        PathBuf::from(&home).join(path)
+                    };
+                    profile.identity_file = Some(path.display().to_string());
+                }
+                "identitiesonly" => {
+                    profile.identities_only = match value.to_ascii_lowercase().as_str() {
+                        "yes" | "true" => Some(true),
+                        "no" | "false" => Some(false),
+                        _ => None,
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    profiles.append(&mut current);
+    profiles
+}
+
+#[tauri::command]
+pub fn save_git_auth_config(
+    state: State<'_, AppState>,
+    mut config: GitAuthConfigDto,
+) -> Result<GitAuthConfigDto, ErroApp> {
+    if !matches!(config.git_protocol.as_str(), "ssh" | "https")
+        || !matches!(config.github_protocol.as_str(), "ssh" | "https")
+    {
+        return Err(ErroApp::new(
+            "git.auth_protocol_invalid",
+            "o protocolo de autenticação deve ser SSH ou HTTPS",
+        ));
+    }
+    config.ssh_key_path = config
+        .ssh_key_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(|path| {
+            let caminho = expandir_caminho_home(path);
+            if !caminho.is_absolute()
+                || !caminho.is_file()
+                || caminho
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("pub"))
+                || path.chars().any(char::is_control)
+            {
+                return Err(ErroApp::new(
+                    "git.ssh_key_invalid",
+                    "selecione um arquivo de chave SSH privado existente",
+                ));
+            }
+            caminho
+                .canonicalize()
+                .map(|path| path.display().to_string())
+                .map_err(erro_interno)
+        })
+        .transpose()?;
+    let mut stored_config = config.clone();
+    stored_config.ssh_profiles.clear();
+    let json = serde_json::to_string(&stored_config).map_err(erro_interno)?;
+    bloquear(&state.store)?
+        .set_setting(CHAVE_CONFIG_AUTENTICACAO_GIT, &json)
+        .map_err(erro_interno)?;
+    Ok(git_auth_config_with_ssh_profiles(config))
+}
+
+/// Abre o seletor de chave sem copiar nem ler o conteúdo do arquivo privado.
+#[tauri::command]
+pub async fn pick_ssh_private_key(app: AppHandle) -> Result<Option<Vec<String>>, ErroApp> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    app.dialog().file().pick_files(move |files| {
+        let result = files
+            .map(|files| {
+                files
+                    .into_iter()
+                    .map(|file| file.into_path().map_err(erro_interno))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose();
+        let _ = sender.send(result);
+    });
+    let path = tauri::async_runtime::spawn_blocking(move || receiver.recv())
+        .await
+        .map_err(erro_interno)?
+        .map_err(erro_interno)??;
+    let Some(paths) = path else {
+        return Ok(None);
+    };
+    let mut paths = paths;
+    paths.retain(|path| path.is_file()
+        && !path.extension().and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("pub")));
+    if paths.is_empty() {
+        return Err(ErroApp::new("git.ssh_key_invalid", "selecione pelo menos um arquivo de chave SSH privada"));
+    }
+    Ok(Some(paths.into_iter().map(|path| path.display().to_string()).collect()))
+}
+
+fn expandir_caminho_home(path: &str) -> PathBuf {
+    if path == "~" || path.starts_with("~/") {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(path.strip_prefix("~/").unwrap_or(""));
+        }
+    }
+    PathBuf::from(path)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubRepositoryDto {
+    pub name_with_owner: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubIssueDto {
+    pub number: u64,
+    pub title: String,
+    pub state: String,
+    pub url: String,
+    pub updated_at: Option<String>,
+    pub author: Option<GitHubAuthorDto>,
+    #[serde(default)]
+    pub labels: Vec<GitHubLabelDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GitHubAuthorDto {
+    pub login: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GitHubLabelDto {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubRunDto {
+    pub database_id: u64,
+    pub display_title: String,
+    pub event: String,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+    pub url: String,
+    pub head_branch: Option<String>,
+    pub workflow_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubDashboardDto {
+    pub repository: GitHubRepositoryDto,
+    pub issues: Vec<GitHubIssueDto>,
+    pub runs: Vec<GitHubRunDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitChangeDto {
+    pub path: String,
+    pub status: String,
+    pub additions: usize,
+    pub deletions: usize,
+    pub diff: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitRepositoryStatusDto {
+    pub branch: String,
+    pub has_upstream: bool,
+    pub changes: Vec<GitChangeDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitActionResultDto {
+    pub message: String,
+    pub status: GitRepositoryStatusDto,
+}
+
+/// Carrega issues e execuções recentes do repositório GitHub ligado ao projeto aberto.
+#[tauri::command]
+pub async fn github_dashboard(state: State<'_, AppState>) -> Result<GitHubDashboardDto, ErroApp> {
+    let root = bloquear(&state.project)?
+        .as_ref()
+        .map(|project| project.root.clone())
+        .ok_or_else(|| ErroApp::new("github.no_project", "abra um projeto GitHub primeiro"))?;
+    tauri::async_runtime::spawn_blocking(move || carregar_painel_github(&root))
+        .await
+        .map_err(erro_interno)?
+}
+
+fn carregar_painel_github(root: &Path) -> Result<GitHubDashboardDto, ErroApp> {
+    let git = find_executable("git", Tool::Codex)
+        .map_err(|_| ErroApp::new("github.git_not_installed", "git não está instalado"))?;
+    let gh = find_executable("gh", Tool::Codex)
+        .map_err(|_| ErroApp::new("github.gh_not_installed", "GitHub CLI não está instalado"))?;
+
+    let top_level = Command::new(&git)
+        .current_dir(root)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(erro_interno)?;
+    if !top_level.status.success() {
+        return Err(ErroApp::new(
+            "github.not_git_repository",
+            "o projeto aberto não é um repositório Git",
+        ));
+    }
+    let repo_root = PathBuf::from(String::from_utf8_lossy(&top_level.stdout).trim());
+
+    let auth = Command::new(&gh)
+        .current_dir(&repo_root)
+        .args(["auth", "status", "--hostname", "github.com"])
+        .output()
+        .map_err(erro_interno)?;
+    if !auth.status.success() {
+        return Err(ErroApp::new(
+            "github.not_authenticated",
+            "autentique a GitHub CLI em Configurações > Tools > Git",
+        ));
+    }
+
+    let repository: GitHubRepositoryDto = gh_json(&gh, &repo_root, &[
+        "repo", "view", "--json", "nameWithOwner,url",
+    ])?;
+    let issues: Vec<GitHubIssueDto> = gh_json(&gh, &repo_root, &[
+        "issue", "list", "--state", "all", "--limit", "30", "--json",
+        "number,title,state,url,updatedAt,author,labels",
+    ])?;
+    let runs: Vec<GitHubRunDto> = gh_json(&gh, &repo_root, &[
+        "run", "list", "--limit", "20", "--json",
+        "databaseId,displayTitle,event,status,conclusion,createdAt,updatedAt,url,headBranch,workflowName",
+    ])?;
+    Ok(GitHubDashboardDto {
+        repository,
+        issues,
+        runs,
+    })
+}
+
+fn raiz_git_do_projeto(state: &AppState) -> Result<PathBuf, ErroApp> {
+    let root = bloquear(&state.project)?
+        .as_ref()
+        .map(|project| project.root.clone())
+        .ok_or_else(|| ErroApp::new("git.no_project", "abra um projeto primeiro"))?;
+    let git = find_executable("git", Tool::Codex)
+        .map_err(|_| ErroApp::new("git.not_installed", "git não está instalado"))?;
+    let output = Command::new(git)
+        .current_dir(&root)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(erro_interno)?;
+    if !output.status.success() {
+        return Err(ErroApp::new("git.not_repository", "o projeto aberto não é um repositório Git"));
+    }
+    Ok(root)
+}
+
+fn executar_git(project_root: &Path, args: &[&str]) -> Result<std::process::Output, ErroApp> {
+    let git = find_executable("git", Tool::Codex)
+        .map_err(|_| ErroApp::new("git.not_installed", "git não está instalado"))?;
+    let repository = Command::new(&git)
+        .current_dir(project_root)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(erro_interno)?;
+    if !repository.status.success() {
+        return Err(ErroApp::new("git.not_repository", "o projeto aberto não é um repositório Git"));
+    }
+    let repository_root = PathBuf::from(String::from_utf8_lossy(&repository.stdout).trim());
+    let mut command = Command::new(git);
+    command.current_dir(repository_root).args(args);
+    for (key, value) in agork_adapters::process::project_git_environment(project_root) {
+        command.env(key, value);
+    }
+    command.output().map_err(erro_interno)
+}
+
+fn git_status_no_bloqueante(root: &Path) -> Result<GitRepositoryStatusDto, ErroApp> {
+    let branch_output = executar_git(root, &["branch", "--show-current"])?;
+    if !branch_output.status.success() {
+        return Err(erro_git(&branch_output));
+    }
+    let branch = String::from_utf8_lossy(&branch_output.stdout).trim().to_owned();
+    let upstream = executar_git(root, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])?;
+    let has_upstream = upstream.status.success();
+    let has_head = executar_git(root, &["rev-parse", "--verify", "HEAD"])?.status.success();
+    let status = executar_git(root, &["status", "--porcelain=v1", "--untracked-files=all", "-z"])?;
+    if !status.status.success() {
+        return Err(erro_git(&status));
+    }
+    let mut records = status.stdout.split(|byte| *byte == 0).filter(|record| !record.is_empty());
+    let mut changes = Vec::new();
+    while let Some(record) = records.next() {
+        if record.len() < 4 {
+            continue;
+        }
+        let status_code = String::from_utf8_lossy(&record[..2]).into_owned();
+        let path = String::from_utf8_lossy(&record[3..]).into_owned();
+        if status_code.contains('R') || status_code.contains('C') {
+            let _ = records.next();
+        }
+        let diff_output = if status_code == "??" {
+            let output = executar_git(root, &["diff", "--no-index", "--no-ext-diff", "--", "/dev/null", &path])?;
+            output.stdout
+        } else if !has_head {
+            let staged = executar_git(root, &["diff", "--cached", "--no-ext-diff", "--unified=3", "--", &path])?;
+            let unstaged = executar_git(root, &["diff", "--no-ext-diff", "--unified=3", "--", &path])?;
+            [staged.stdout, unstaged.stdout].concat()
+        } else {
+            executar_git(root, &["diff", "--no-ext-diff", "--unified=3", "HEAD", "--", &path])?.stdout
+        };
+        let diff = String::from_utf8_lossy(&diff_output);
+        let (additions, deletions) = contar_linhas_diff(&diff);
+        const LIMITE_DIFF: usize = 120_000;
+        let mut diff = diff.chars().take(LIMITE_DIFF).collect::<String>();
+        if diff_output.len() > LIMITE_DIFF {
+            diff.push_str("\n… diff truncado (arquivo muito grande) …");
+        }
+        changes.push(GitChangeDto { path, status: status_code, additions, deletions, diff });
+    }
+    Ok(GitRepositoryStatusDto { branch, has_upstream, changes })
+}
+
+fn contar_linhas_diff(diff: &str) -> (usize, usize) {
+    diff.lines().fold((0, 0), |(additions, deletions), line| {
+        if line.starts_with("+++") || line.starts_with("---") {
+            (additions, deletions)
+        } else if line.starts_with('+') {
+            (additions + 1, deletions)
+        } else if line.starts_with('-') {
+            (additions, deletions + 1)
+        } else {
+            (additions, deletions)
+        }
+    })
+}
+
+fn erro_git(output: &std::process::Output) -> ErroApp {
+    let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    ErroApp::new("git.command_failed", "o comando Git falhou").param("detail", detail)
+}
+
+#[tauri::command]
+pub async fn git_repository_status(state: State<'_, AppState>) -> Result<GitRepositoryStatusDto, ErroApp> {
+    let root = raiz_git_do_projeto(&state)?;
+    tauri::async_runtime::spawn_blocking(move || git_status_no_bloqueante(&root))
+        .await
+        .map_err(erro_interno)?
+}
+
+#[tauri::command]
+pub async fn git_create_branch(state: State<'_, AppState>, name: String) -> Result<GitActionResultDto, ErroApp> {
+    let root = raiz_git_do_projeto(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(ErroApp::new("git.branch_name_empty", "informe o nome da nova branch"));
+        }
+        let validation = executar_git(&root, &["check-ref-format", "--branch", name])?;
+        if !validation.status.success() {
+            return Err(ErroApp::new("git.branch_name_invalid", "o nome da branch não é válido"));
+        }
+        let output = executar_git(&root, &["switch", "-c", name])?;
+        if !output.status.success() {
+            return Err(erro_git(&output));
+        }
+        Ok(GitActionResultDto {
+            message: String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+            status: git_status_no_bloqueante(&root)?,
+        })
+    })
+    .await
+    .map_err(erro_interno)?
+}
+
+#[tauri::command]
+pub async fn git_commit_changes(state: State<'_, AppState>, message: String) -> Result<GitActionResultDto, ErroApp> {
+    let root = raiz_git_do_projeto(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let message = message.trim();
+        if message.is_empty() {
+            return Err(ErroApp::new("git.commit_message_empty", "informe a mensagem do commit"));
+        }
+        let status = git_status_no_bloqueante(&root)?;
+        if status.changes.is_empty() {
+            return Err(ErroApp::new("git.nothing_to_commit", "não há alterações para commitar"));
+        }
+        let add = executar_git(&root, &["add", "--all"])?;
+        if !add.status.success() {
+            return Err(erro_git(&add));
+        }
+        let commit = executar_git(&root, &["commit", "-m", message])?;
+        if !commit.status.success() {
+            return Err(erro_git(&commit));
+        }
+        Ok(GitActionResultDto {
+            message: String::from_utf8_lossy(&commit.stdout).trim().to_owned(),
+            status: git_status_no_bloqueante(&root)?,
+        })
+    })
+    .await
+    .map_err(erro_interno)?
+}
+
+#[tauri::command]
+pub async fn git_push(state: State<'_, AppState>) -> Result<GitActionResultDto, ErroApp> {
+    let root = raiz_git_do_projeto(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let status = git_status_no_bloqueante(&root)?;
+        if status.branch.is_empty() {
+            return Err(ErroApp::new("git.detached_head", "crie ou selecione uma branch antes de fazer push"));
+        }
+        let output = if status.has_upstream {
+            executar_git(&root, &["push"])?
+        } else {
+            executar_git(&root, &["push", "--set-upstream", "origin", &status.branch])?
+        };
+        if !output.status.success() {
+            return Err(erro_git(&output));
+        }
+        let message = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        Ok(GitActionResultDto { message, status: git_status_no_bloqueante(&root)? })
+    })
+    .await
+    .map_err(erro_interno)?
+}
+
+fn gh_json<T: serde::de::DeserializeOwned>(
+    gh: &Path,
+    cwd: &Path,
+    args: &[&str],
+) -> Result<T, ErroApp> {
+    let output = Command::new(gh)
+        .current_dir(cwd)
+        .args(args)
+        .output()
+        .map_err(erro_interno)?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        return Err(ErroApp::new(
+            "github.command_failed",
+            "não foi possível carregar os dados do GitHub",
+        )
+        .param("detail", detail.trim()));
+    }
+    serde_json::from_slice(&output.stdout).map_err(erro_interno)
+}
+
+fn comando_instalacao_git(executable: &str) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        return Some(format!("brew install {executable}"));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if find_executable("apt-get", Tool::Codex).is_ok() {
+            return Some(format!("sudo apt-get update && sudo apt-get install -y {executable}"));
+        }
+        if find_executable("dnf", Tool::Codex).is_ok() {
+            return Some(format!("sudo dnf install -y {executable}"));
+        }
+        if find_executable("pacman", Tool::Codex).is_ok() {
+            let package = if executable == "gh" { "github-cli" } else { "git" };
+            return Some(format!("sudo pacman -S --needed {package}"));
+        }
+        if find_executable("zypper", Tool::Codex).is_ok() {
+            return Some(format!("sudo zypper install -y {executable}"));
+        }
+        return None;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let package = if executable == "gh" { "GitHub.cli" } else { "Git.Git" };
+        if find_executable("winget", Tool::Codex).is_ok() {
+            return Some(format!("winget install --id {package} -e"));
+        }
+        return None;
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    None
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RtkStatusDto {
     pub installed: bool,
     pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RtkToolStatusDto {
+    pub tool: Tool,
+    pub supported: bool,
+    pub configured: bool,
+    pub working: bool,
 }
 
 /// Confere o RTK oficial em toda inicialização do app.
@@ -451,6 +1178,206 @@ pub fn rtk_status() -> RtkStatusDto {
     }
 }
 
+fn arquivo_da_integracao_rtk(tool: Tool) -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    Some(match tool {
+        Tool::ClaudeCode => home.join(".claude/settings.json"),
+        Tool::Codex => std::env::var_os("CODEX_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".codex"))
+            .join("hooks.json"),
+        Tool::Antigravity => home.join(".gemini/config/plugins/rtk/hooks.json"),
+        Tool::OpenCode => home.join(".config/opencode/plugins/rtk.ts"),
+        Tool::DeepSeek => return None,
+    })
+}
+
+fn comando_hook_rtk(tool: Tool) -> Option<&'static str> {
+    match tool {
+        Tool::ClaudeCode => Some("rtk hook claude"),
+        Tool::Codex => Some("rtk hook codex"),
+        Tool::Antigravity => Some("rtk hook antigravity"),
+        Tool::OpenCode => Some("rtk hook opencode"),
+        Tool::DeepSeek => None,
+    }
+}
+
+fn verificar_integracao_rtk(tool: Tool) -> RtkToolStatusDto {
+    let supported = comando_hook_rtk(tool).is_some();
+    let configured = supported
+        && arquivo_da_integracao_rtk(tool)
+            .and_then(|path| fs::read_to_string(path).ok())
+            .zip(comando_hook_rtk(tool))
+            .is_some_and(|(contents, command)| contents.contains(command));
+    let working = configured && testar_reescrita_rtk(tool);
+    RtkToolStatusDto {
+        tool,
+        supported,
+        configured,
+        working,
+    }
+}
+
+fn testar_reescrita_rtk(tool: Tool) -> bool {
+    let Ok(rtk) = find_executable("rtk", Tool::Codex) else {
+        return false;
+    };
+    let Some(hook) = comando_hook_rtk(tool) else {
+        return false;
+    };
+    let output = if tool == Tool::OpenCode {
+        Command::new(rtk).args(["hook", "opencode", "git status"]).output()
+    } else {
+        let agente = hook.strip_prefix("rtk hook ").unwrap_or_default();
+        Command::new(rtk)
+            .args(["hook", "check", "--agent", agente, "git status"])
+            .output()
+    };
+    let Ok(output) = output else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if tool == Tool::OpenCode {
+        serde_json::from_str::<serde_json::Value>(stdout.trim())
+            .ok()
+            .and_then(|value| value.get("command")?.as_str().map(str::to_owned))
+            .is_some_and(|command| command == "rtk git status")
+    } else {
+        stdout.trim() == "rtk git status"
+    }
+}
+
+#[tauri::command]
+pub async fn rtk_tool_statuses() -> Vec<RtkToolStatusDto> {
+    tauri::async_runtime::spawn_blocking(|| {
+        Tool::ALL.into_iter().map(verificar_integracao_rtk).collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+#[tauri::command]
+pub async fn configure_rtk_tool(tool: Tool) -> Result<RtkToolStatusDto, ErroApp> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let rtk = find_executable("rtk", Tool::Codex).map_err(|_| {
+            ErroApp::new("rtk.not_installed", "RTK não está instalado ou não foi encontrado no PATH")
+        })?;
+        let args: &[&str] = match tool {
+            Tool::ClaudeCode => &["init", "--global", "--agent", "claude", "--auto-patch"],
+            Tool::Codex => &["init", "--global", "--codex"],
+            Tool::Antigravity => &["init", "--global", "--agent", "antigravity", "--auto-patch"],
+            Tool::OpenCode => &["init", "--global", "--opencode", "--auto-patch"],
+            Tool::DeepSeek => {
+                return Err(ErroApp::new(
+                    "rtk.tool_unsupported",
+                    "A ferramenta DeepSeek ainda não tem uma integração de execução no Agork",
+                ));
+            }
+        };
+        let output = Command::new(rtk).args(args).output().map_err(erro_interno)?;
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            let detail = if detail.is_empty() {
+                String::from_utf8_lossy(&output.stdout).trim().to_owned()
+            } else {
+                detail
+            };
+            return Err(ErroApp::new(
+                "rtk.configure_failed",
+                "não foi possível configurar o RTK para esta ferramenta",
+            )
+            .param("detail", detail));
+        }
+        let status = verificar_integracao_rtk(tool);
+        if !status.configured || !status.working {
+            return Err(ErroApp::new(
+                "rtk.verify_failed",
+                "a integração foi criada, mas a verificação do RTK não passou para esta ferramenta",
+            )
+            .param("tool", tool));
+        }
+        Ok(status)
+    })
+    .await
+    .map_err(erro_interno)?
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BillionContextStatusDto {
+    pub installed: bool,
+    pub enabled: bool,
+    pub version: Option<String>,
+}
+
+fn arquivo_billion_context_enabled() -> Result<PathBuf, ErroApp> {
+    crate::state::pasta_do_agork()
+        .map(|folder| folder.join("billion-context-enabled"))
+        .ok_or_else(|| ErroApp::new("billion_context.home_missing", "HOME não está definido"))
+}
+
+#[tauri::command]
+pub fn billion_context_status() -> BillionContextStatusDto {
+    let marker = arquivo_billion_context_enabled().ok();
+    let enabled = marker.as_ref().is_some_and(|path| path.is_file());
+    let Ok(executable) = find_executable("bili", Tool::Codex) else {
+        return BillionContextStatusDto { installed: false, enabled: false, version: None };
+    };
+    let output = Command::new(executable).arg("--version").output();
+    match output {
+        Ok(output) if output.status.success() => {
+            let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            BillionContextStatusDto { installed: true, enabled, version: (!version.is_empty()).then_some(version) }
+        }
+        _ => BillionContextStatusDto { installed: false, enabled: false, version: None },
+    }
+}
+
+#[tauri::command]
+pub async fn install_billion_context() -> Result<BillionContextStatusDto, ErroApp> {
+    tauri::async_runtime::spawn_blocking(|| {
+        if !billion_context_status().installed {
+            let npm = find_executable("npm", Tool::Codex).map_err(erro_interno)?;
+            let mut command = Command::new(npm);
+            command.args(["install", "--global", "billion-context"]);
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            {
+                let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
+                    ErroApp::new("billion_context.home_missing", "HOME não está definido")
+                })?;
+                command.args(["--prefix", home.join(".local").to_string_lossy().as_ref()]);
+            }
+            let output = command.output().map_err(erro_interno)?;
+            if !output.status.success() {
+                let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+                return Err(ErroApp::new(
+                    "billion_context.install_failed",
+                    if detail.is_empty() { "npm não conseguiu instalar billion-context".to_owned() } else { detail },
+                ));
+            }
+        }
+
+        let marker = arquivo_billion_context_enabled()?;
+        if let Some(parent) = marker.parent() {
+            fs::create_dir_all(parent).map_err(erro_interno)?;
+        }
+        fs::write(&marker, b"enabled\n").map_err(erro_interno)?;
+        let status = billion_context_status();
+        if !status.installed {
+            return Err(ErroApp::new(
+                "billion_context.install_not_found",
+                "npm terminou a instalação, mas o comando bili não foi encontrado no PATH do Agork",
+            ));
+        }
+        Ok(status)
+    })
+    .await
+    .map_err(erro_interno)?
+}
+
 /// Detecta o catálogo de modelos quando a CLI da ferramenta o expõe.
 /// Ferramentas sem um comando de listagem confiável devolvem uma lista vazia; o campo da
 /// interface continua livre para receber IDs digitados pelo usuário.
@@ -459,6 +1386,63 @@ pub async fn list_tool_models(tool: Tool) -> Vec<String> {
     tauri::async_runtime::spawn_blocking(move || detectar_modelos(tool))
         .await
         .unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn openrouter_api_key_configured() -> Result<bool, ErroApp> {
+    match get_api_key("openrouter") {
+        Ok(_) => Ok(true),
+        Err(SecretError::NotFound) => Ok(false),
+        Err(error) => Err(erro_interno(error)),
+    }
+}
+
+#[tauri::command]
+pub fn save_openrouter_api_key(api_key: String) -> Result<(), ErroApp> {
+    let api_key = api_key.trim();
+    if api_key.is_empty() {
+        return Err(ErroApp::new("openrouter.key_empty", "informe uma chave de API do OpenRouter"));
+    }
+    set_api_key("openrouter", api_key).map_err(erro_interno)
+}
+
+/// Busca modelos de texto com suporte a chamadas de ferramentas no catálogo oficial.
+#[tauri::command]
+pub async fn list_openrouter_models() -> Vec<String> {
+    let Ok(api_key) = get_api_key("openrouter") else {
+        return Vec::new();
+    };
+    let response = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+    {
+        Ok(client) => client
+            .get("https://openrouter.ai/api/v1/models?output_modalities=text&supported_parameters=tools&sort=most-popular&limit=1000")
+            .bearer_auth(api_key)
+            .send()
+            .await,
+        Err(_) => return Vec::new(),
+    };
+    let Ok(response) = response else {
+        return Vec::new();
+    };
+    if !response.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(payload) = response.json::<serde_json::Value>().await else {
+        return Vec::new();
+    };
+    let mut models: Vec<String> = payload
+        .get("data")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|model| model.get("id").and_then(serde_json::Value::as_str))
+        .map(|id| format!("openrouter/{id}"))
+        .collect();
+    models.sort();
+    models.dedup();
+    models
 }
 
 fn detectar_modelos(tool: Tool) -> Vec<String> {
@@ -490,7 +1474,6 @@ fn detectar_modelos(tool: Tool) -> Vec<String> {
                     && token
                         .chars()
                         .all(|c| c.is_ascii_alphanumeric() || "-_.:/".contains(c))
-                    && line.split_whitespace().count() > 1
             }
             Tool::OpenCode => {
                 token.contains('/')
@@ -672,7 +1655,67 @@ fn info_do_projeto(projeto: &Project) -> ProjectInfoDto {
     ProjectInfoDto {
         name: projeto.name.clone(),
         root: projeto.root.display().to_string(),
+        git_config: projeto.git_config.clone(),
+        appearance: projeto.appearance.clone(),
     }
+}
+
+#[tauri::command]
+pub fn save_project_appearance(
+    state: State<'_, AppState>,
+    appearance: Option<agork_core::ProjectAppearance>,
+) -> Result<ProjectInfoDto, ErroApp> {
+    let mut project = bloquear(&state.project)?;
+    let project = project
+        .as_mut()
+        .ok_or_else(|| ErroApp::new("project.none_open", "abra um projeto primeiro"))?;
+    if let Some(appearance) = appearance.as_ref() {
+        if !["folder", "code", "device", "globe", "database", "palette", "rocket", "briefcase"].contains(&appearance.icon.as_str()) {
+            return Err(ErroApp::new("project.appearance_icon_invalid", "ícone de projeto inválido"));
+        }
+        if !["blue", "cyan", "grape", "green", "orange", "pink", "red", "teal", "violet", "yellow"].contains(&appearance.color.as_str()) {
+            return Err(ErroApp::new("project.appearance_color_invalid", "cor de projeto inválida"));
+        }
+    }
+    project.save_appearance(appearance).map_err(ErroApp::from)?;
+    Ok(info_do_projeto(project))
+}
+
+#[tauri::command]
+pub fn save_project_git_config(
+    state: State<'_, AppState>,
+    mut config: Option<ProjectGitConfig>,
+) -> Result<ProjectInfoDto, ErroApp> {
+    let mut project = bloquear(&state.project)?;
+    let project = project
+        .as_mut()
+        .ok_or_else(|| ErroApp::new("project.none_open", "abra um projeto primeiro"))?;
+    if let Some(config) = config.as_mut() {
+        if config.protocol.as_deref().is_some_and(|protocol| !matches!(protocol, "ssh" | "https")) {
+            return Err(ErroApp::new("git.auth_protocol_invalid", "o protocolo de autenticação deve ser SSH ou HTTPS"));
+        }
+        if config.ssh_host.as_ref().is_some_and(|host| {
+            host.is_empty()
+                || host.starts_with('-')
+                || host.chars().any(|character| !(character.is_ascii_alphanumeric() || ".-_".contains(character)))
+                || !carregar_perfis_ssh().iter().any(|profile| profile.host.as_str() == host)
+        }) {
+            return Err(ErroApp::new("git.ssh_profile_invalid", "selecione um perfil SSH válido de ~/.ssh/config"));
+        }
+        for key in &mut config.ssh_key_paths {
+            let path = expandir_caminho_home(key);
+            if !path.is_absolute()
+                || !path.is_file()
+                || path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| extension.eq_ignore_ascii_case("pub"))
+                || key.chars().any(char::is_control)
+            {
+                return Err(ErroApp::new("git.ssh_key_invalid", "selecione arquivos de chave SSH privada existentes"));
+            }
+            *key = path.canonicalize().map_err(erro_interno)?.display().to_string();
+        }
+    }
+    project.save_git_config(config).map_err(ErroApp::from)?;
+    Ok(info_do_projeto(project))
 }
 
 /// Executa `acao` com o projeto aberto. Erro claro se nenhum projeto estiver aberto.
@@ -695,6 +1738,7 @@ pub fn current_project(state: State<'_, AppState>) -> Result<Option<ProjectInfoD
 
 /// Chave da lista de projetos recentes no banco (JSON com `ProjectInfoDto`).
 const CHAVE_RECENTES: &str = "projects.recent";
+const CHAVE_MCP_SERVERS: &str = "tools.mcp_servers";
 /// Quantidade máxima de projetos guardados na lista de recentes.
 const MAX_RECENTES: usize = 20;
 
@@ -705,12 +1749,145 @@ fn ler_recentes(store: &Store) -> Result<Vec<ProjectInfoDto>, ErroApp> {
     }
 }
 
-/// Coloca o projeto no topo da lista de recentes, sem duplicar.
+#[tauri::command]
+pub fn list_mcp_servers(state: State<'_, AppState>) -> Result<Vec<McpServerConfig>, ErroApp> {
+    let store = bloquear(&state.store)?;
+    ler_mcp_servers(&store)
+}
+
+fn ler_mcp_servers(store: &Store) -> Result<Vec<McpServerConfig>, ErroApp> {
+    let mut servers: Vec<McpServerConfig> = match store.setting(CHAVE_MCP_SERVERS).map_err(erro_interno)? {
+        Some(json) => serde_json::from_str::<Vec<McpServerConfig>>(&json).map_err(erro_interno),
+        None => Ok(Vec::new()),
+    }?;
+    for server in &mut servers {
+        for (key, value) in &mut server.env {
+            *value = ler_segredo_mcp(&server.id, "env", key)?;
+        }
+        for (key, value) in &mut server.headers {
+            *value = ler_segredo_mcp(&server.id, "header", key)?;
+        }
+    }
+    Ok(servers)
+}
+
+#[tauri::command]
+pub fn save_mcp_servers(
+    state: State<'_, AppState>,
+    servers: Vec<McpServerConfig>,
+) -> Result<Vec<McpServerConfig>, ErroApp> {
+    if servers.len() > 100 {
+        return Err(ErroApp::new("mcp.limit_exceeded", "é possível configurar até 100 servidores MCP"));
+    }
+    let mut ids = std::collections::HashSet::new();
+    let mut names = std::collections::HashSet::new();
+    for server in &servers {
+        if server.id.is_empty()
+            || server.id.len() > 64
+            || !server.id.chars().all(|character| character.is_ascii_alphanumeric() || "-_".contains(character))
+            || !ids.insert(server.id.clone())
+        {
+            return Err(ErroApp::new("mcp.server_id_invalid", "cada servidor precisa de um identificador único usando letras, números, hífen ou sublinhado"));
+        }
+        if server.name.is_empty()
+            || server.name.len() > 64
+            || !server.name.chars().all(|character| character.is_ascii_alphanumeric() || "-_".contains(character))
+            || !names.insert(server.name.clone())
+        {
+            return Err(ErroApp::new("mcp.server_name_invalid", "use um nome único de até 64 caracteres com letras, números, hífen ou sublinhado"));
+        }
+        match server.transport.as_str() {
+            "stdio" if server.command.as_deref().is_none_or(str::is_empty) => {
+                return Err(ErroApp::new("mcp.command_missing", "informe o comando do servidor MCP"));
+            }
+            "http" if server.url.as_deref().is_none_or(|url| !(url.starts_with("https://") || url.starts_with("http://"))) => {
+                return Err(ErroApp::new("mcp.url_invalid", "informe uma URL HTTP ou HTTPS para o servidor MCP"));
+            }
+            "stdio" | "http" => {}
+            _ => return Err(ErroApp::new("mcp.transport_invalid", "o transporte MCP deve ser stdio ou HTTP")),
+        }
+        if server.args.len() > 100 || server.args.iter().any(|arg| arg.chars().any(char::is_control)) {
+            return Err(ErroApp::new("mcp.arguments_invalid", "os argumentos do servidor MCP são inválidos"));
+        }
+        if server.env.keys().any(|key| key.is_empty() || !key.chars().all(|character| character.is_ascii_alphanumeric() || character == '_')) {
+            return Err(ErroApp::new("mcp.environment_invalid", "os nomes das variáveis de ambiente devem usar letras, números ou sublinhado"));
+        }
+        if server.headers.keys().any(|key| key.is_empty() || key.chars().any(|character| character.is_control() || character == ':')) {
+            return Err(ErroApp::new("mcp.headers_invalid", "os nomes dos cabeçalhos HTTP são inválidos"));
+        }
+    }
+    let store = bloquear(&state.store)?;
+    let anteriores = match store.setting(CHAVE_MCP_SERVERS).map_err(erro_interno)? {
+        Some(json) => serde_json::from_str::<Vec<McpServerConfig>>(&json).map_err(erro_interno)?,
+        None => Vec::new(),
+    };
+    let mut persistidos = servers.clone();
+    for server in &servers {
+        for (key, value) in &server.env {
+            gravar_segredo_mcp(&server.id, "env", key, value)?;
+        }
+        for (key, value) in &server.headers {
+            gravar_segredo_mcp(&server.id, "header", key, value)?;
+        }
+    }
+    for anterior in anteriores {
+        let atual = servers.iter().find(|server| server.id == anterior.id);
+        for (kind, fields) in [("env", anterior.env), ("header", anterior.headers)] {
+            for key in fields.keys() {
+                let ainda_existe = atual.is_some_and(|server| {
+                    let current = if kind == "env" { &server.env } else { &server.headers };
+                    current.contains_key(key)
+                });
+                if !ainda_existe {
+                    apagar_segredo_mcp(&anterior.id, kind, key)?;
+                }
+            }
+        }
+    }
+    for server in &mut persistidos {
+        for value in server.env.values_mut() { value.clear(); }
+        for value in server.headers.values_mut() { value.clear(); }
+    }
+    let json = serde_json::to_string(&persistidos).map_err(erro_interno)?;
+    store.set_setting(CHAVE_MCP_SERVERS, &json).map_err(erro_interno)?;
+    Ok(servers)
+}
+
+fn chave_segredo_mcp(server_id: &str, tipo: &str, nome: &str) -> String {
+    format!("mcp:{server_id}:{tipo}:{nome}")
+}
+
+fn ler_segredo_mcp(server_id: &str, tipo: &str, nome: &str) -> Result<String, ErroApp> {
+    match get_api_key(&chave_segredo_mcp(server_id, tipo, nome)) {
+        Ok(value) => Ok(value),
+        Err(SecretError::NotFound) => Ok(String::new()),
+        Err(error) => Err(ErroApp::new("mcp.credential_store_failed", error.to_string()).param("detail", error)),
+    }
+}
+
+fn gravar_segredo_mcp(server_id: &str, tipo: &str, nome: &str, value: &str) -> Result<(), ErroApp> {
+    if value.is_empty() {
+        apagar_segredo_mcp(server_id, tipo, nome)
+    } else {
+        set_api_key(&chave_segredo_mcp(server_id, tipo, nome), value)
+            .map_err(|error| ErroApp::new("mcp.credential_store_failed", error.to_string()).param("detail", error))
+    }
+}
+
+fn apagar_segredo_mcp(server_id: &str, tipo: &str, nome: &str) -> Result<(), ErroApp> {
+    delete_api_key(&chave_segredo_mcp(server_id, tipo, nome))
+        .map_err(|error| ErroApp::new("mcp.credential_store_failed", error.to_string()).param("detail", error))
+}
+
+/// Atualiza os dados do projeto sem alterar sua posição; projetos novos entram no topo.
 fn registrar_recente(state: &AppState, info: &ProjectInfoDto) -> Result<(), ErroApp> {
     let store = bloquear(&state.store)?;
     let mut lista = ler_recentes(&store)?;
-    lista.retain(|item| item.root != info.root);
-    lista.insert(0, info.clone());
+    if let Some(index) = lista.iter().position(|item| item.root == info.root) {
+        lista[index] = info.clone();
+    } else {
+        lista.insert(0, info.clone());
+    }
     lista.truncate(MAX_RECENTES);
     let json = serde_json::to_string(&lista).map_err(erro_interno)?;
     store
@@ -804,12 +1981,86 @@ pub async fn pick_files(app: AppHandle) -> Result<Vec<String>, ErroApp> {
     escolhidos
         .into_iter()
         .map(|arquivo| {
-            arquivo
-                .into_path()
-                .map(|path| path.display().to_string())
-                .map_err(erro_interno)
+            let path = arquivo.into_path().map_err(erro_interno)?;
+            let is_image = path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| {
+                matches!(extension.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif")
+            });
+            let metadata = fs::metadata(&path).map_err(erro_interno)?;
+            if is_image && metadata.len() > 20 * 1024 * 1024 {
+                return Err(ErroApp::new("files.invalid_image", "a imagem deve ter no máximo 20 MB"));
+            }
+            let directory = pasta_de_arquivos_de_chat()
+                .ok_or_else(|| ErroApp::new("home.missing", "HOME não está definido"))?
+                .join("attachments");
+            fs::create_dir_all(&directory).map_err(erro_interno)?;
+            let destination = directory.join(format!("{}-{}", uuid::Uuid::new_v4(), path.file_name().unwrap_or_default().to_string_lossy()));
+            fs::copy(&path, &destination).map_err(erro_interno)?;
+            Ok(destination.display().to_string())
         })
         .collect()
+}
+
+#[tauri::command]
+pub fn save_pasted_image(
+    state: State<'_, AppState>,
+    bytes: Vec<u8>,
+    mime_type: String,
+    chat_only: bool,
+    selected_agent: Option<String>,
+) -> Result<String, ErroApp> {
+    if bytes.is_empty() || bytes.len() > 20 * 1024 * 1024 {
+        return Err(ErroApp::new("files.invalid_image", "imagem vazia ou maior que 20 MB"));
+    }
+    let ext = match mime_type.as_str() {
+        "image/png" if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => "png",
+        "image/jpeg" if bytes.starts_with(&[0xff, 0xd8, 0xff]) => "jpg",
+        "image/gif" if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") => "gif",
+        "image/webp" if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" => "webp",
+        "image/bmp" if bytes.starts_with(b"BM") => "bmp",
+        "image/avif" if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" && &bytes[8..12] == b"avif" => "avif",
+        _ => return Err(ErroApp::new("files.invalid_image", "formato de imagem não suportado")),
+    };
+    let name = format!("clipboard-{}.{}", uuid::Uuid::new_v4(), ext);
+    let (file_path, displayed_path) = if chat_only {
+        let agente = selected_agent
+            .as_deref()
+            .map(|id| {
+                id.chars()
+                    .filter(|char| char.is_ascii_alphanumeric() || *char == '-')
+                    .collect::<String>()
+            })
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| "sem-agente".to_owned());
+        let root = pasta_de_arquivos_de_chat()
+            .ok_or_else(|| ErroApp::new("home.missing", "HOME não está definido"))?
+            .join(agente);
+        let directory = root.join("attachments");
+        fs::create_dir_all(&directory).map_err(erro_interno)?;
+        let absolute = directory.join(&name);
+        let canonical_root = root.canonicalize().map_err(erro_interno)?;
+        let canonical_directory = directory.canonicalize().map_err(erro_interno)?;
+        if !canonical_directory.starts_with(canonical_root) {
+            return Err(ErroApp::new("files.invalid_image", "pasta do anexo inválida"));
+        }
+        (absolute.clone(), absolute.to_string_lossy().into_owned())
+    } else {
+        let project = bloquear(&state.project)?
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| ErroApp::new("project.not_open", "abra um projeto antes de anexar uma imagem"))?;
+        let relative = PathBuf::from("attachments").join(&name);
+        let absolute = project.resolve(&relative.to_string_lossy()).map_err(erro_interno)?;
+        let directory = absolute.parent().ok_or_else(|| ErroApp::new("files.invalid_image", "caminho de anexo inválido"))?;
+        fs::create_dir_all(&directory).map_err(erro_interno)?;
+        let canonical_root = project.root.canonicalize().map_err(erro_interno)?;
+        let canonical_directory = directory.canonicalize().map_err(erro_interno)?;
+        if !canonical_directory.starts_with(canonical_root) {
+            return Err(ErroApp::new("files.invalid_image", "pasta do anexo inválida"));
+        }
+        (absolute, relative.to_string_lossy().into_owned())
+    };
+    fs::write(file_path, bytes).map_err(erro_interno)?;
+    Ok(displayed_path)
 }
 
 #[tauri::command]
@@ -823,6 +2074,11 @@ pub fn list_project_images(state: State<'_, AppState>) -> Result<Vec<FileEntryDt
 }
 
 #[tauri::command]
+pub fn list_chat_images() -> Result<Vec<FileEntryDto>, ErroApp> {
+    files::listar_imagens_de_chat()
+}
+
+#[tauri::command]
 pub fn read_project_image(state: State<'_, AppState>, path: String) -> Result<Vec<u8>, ErroApp> {
     com_projeto(&state, |projeto| files::ler_imagem(projeto, &path))
 }
@@ -830,10 +2086,13 @@ pub fn read_project_image(state: State<'_, AppState>, path: String) -> Result<Ve
 #[tauri::command]
 pub fn read_chat_image(state: State<'_, AppState>, path: String) -> Result<Vec<u8>, ErroApp> {
     let projeto = bloquear(&state.project)?;
-    files::ler_imagem_de_resposta(
+    match files::ler_imagem_de_resposta(
         &path,
         projeto.as_ref().map(|project| project.root.as_path()),
-    )
+    ) {
+        Ok(bytes) => Ok(bytes),
+        Err(_) => files::ler_imagem_de_chat(&path),
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -1306,14 +2565,29 @@ pub fn start_run(
     request: String,
     selected_agent: Option<String>,
     chat_only: bool,
+    plan_mode: bool,
+    attachments: Vec<String>,
+    thread_id: Option<String>,
+    run_id: Option<String>,
 ) -> Result<(), ErroApp> {
-    let pedido = request.trim().to_string();
+    let mut pedido = request.trim().to_string();
     if pedido.is_empty() {
         return Err(ErroApp::new(
             "run.request_empty",
             "escreva o pedido antes de executar",
         ));
     }
+    let selected_agent = if chat_only && selected_agent.is_none() {
+        let store = bloquear(&state.store)?;
+        let agentes = store.list_agents().map_err(erro_interno)?;
+        if agentes.len() == 1 {
+            agentes.first().map(|agente| agente.id.0.clone())
+        } else {
+            None
+        }
+    } else {
+        selected_agent
+    };
     if chat_only && selected_agent.is_none() {
         return Err(ErroApp::new(
             "run.chat_needs_agent",
@@ -1321,23 +2595,77 @@ pub fn start_run(
         ));
     }
     let raiz = if chat_only {
-        std::env::temp_dir()
+        // Use project instructions when a project is open; standalone chats keep a persistent
+        // editable workspace and AGENTS.md for the selected agent.
+        let projeto = {
+            let guard = bloquear(&state.project)?;
+            guard.as_ref().map(|projeto| projeto.root.clone())
+        };
+        match projeto {
+            Some(projeto) => projeto,
+            None => {
+                let agente = selected_agent
+                    .as_deref()
+                    .map(|id| {
+                        id.chars()
+                            .filter(|char| char.is_ascii_alphanumeric() || *char == '-')
+                            .collect::<String>()
+                    })
+                    .filter(|id| !id.is_empty())
+                    .unwrap_or_else(|| "sem-agente".to_owned());
+                pasta_de_arquivos_de_chat()
+                    .ok_or_else(|| ErroApp::new("home.missing", "HOME não está definido"))?
+                    .join(agente)
+            }
+        }
     } else {
         com_projeto(&state, |projeto| Ok(projeto.root.clone()))?
     };
 
-    let (agentes, workflow) = {
+    let configuracao_git_projeto = bloquear(&state.project)?
+        .as_ref()
+        .filter(|projeto| projeto.root == raiz)
+        .and_then(|projeto| projeto.git_config.clone());
+    if let Some(config) = &configuracao_git_projeto {
+        let protocolo = config.protocol.as_deref().unwrap_or("global");
+        let perfil = config.ssh_host.as_deref().unwrap_or("padrão do SSH");
+        let chaves = if config.ssh_key_paths.is_empty() {
+            "as chaves SSH padrão do usuário".to_owned()
+        } else {
+            config.ssh_key_paths.join(", ")
+        };
+        pedido.push_str(&format!(
+            "\n\nConfiguração Git deste projeto: protocolo {protocolo}; perfil SSH {perfil}; identidades SSH selecionadas: {chaves}. Use essa configuração ao executar comandos Git. Ela está disponível aos processos deste projeto pelo ambiente do Git."
+        ));
+    }
+
+    let (mut agentes, workflow) = {
         let store = bloquear(&state.store)?;
-        if let Some(id) = selected_agent {
-            let agent_id = AgentId(id);
-            let mut agente = store
-                .list_agents()
-                .map_err(erro_interno)?
-                .into_iter()
-                .find(|agente| agente.id == agent_id)
-                .ok_or_else(|| {
-                    ErroApp::new("run.agent_gone", "o agente marcado com @ não existe mais")
-                })?;
+        if chat_only || !plan_mode {
+            let mut agente = if let Some(id) = selected_agent {
+                let agent_id = AgentId(id);
+                store
+                    .list_agents()
+                    .map_err(erro_interno)?
+                    .into_iter()
+                    .find(|agente| agente.id == agent_id)
+                    .ok_or_else(|| {
+                        ErroApp::new("run.agent_gone", "o agente marcado com @ não existe mais")
+                    })?
+            } else {
+                let candidatos = agentes_do_pedido(&store)?;
+                candidatos
+                    .iter()
+                    .find(|agente| agente.is_complete())
+                    .cloned()
+                    .or_else(|| candidatos.first().cloned())
+                    .ok_or_else(|| {
+                        ErroApp::new(
+                            "run.no_agents",
+                            "cadastre pelo menos um agente antes de executar",
+                        )
+                    })?
+            };
             if !agente.is_complete() {
                 return Err(ErroApp::new(
                     "run.agent_incomplete",
@@ -1380,6 +2708,23 @@ pub fn start_run(
             (agentes, workflow)
         }
     };
+    let mcp_servers = {
+        let store = bloquear(&state.store)?;
+        ler_mcp_servers(&store)?
+        .into_iter()
+        .filter(|server| server.enabled_globally || server.project_roots.iter().any(|root| root == &raiz.display().to_string()))
+        .collect::<Vec<_>>()
+    };
+    // Conversas no modo Código precisam poder editar o workspace. `plan_mode` continua
+    // respeitando a permissão configurada para cada agente durante o planejamento.
+    if !plan_mode {
+        for agente in &mut agentes {
+            if agente.permission == PermissionMode::Plan {
+                agente.permission = PermissionMode::AcceptEdits;
+            }
+        }
+    }
+    injetar_conteudo_das_skills(&mut agentes, &raiz)?;
     if agentes.is_empty() {
         return Err(ErroApp::new(
             "run.no_agents",
@@ -1419,6 +2764,205 @@ pub fn start_run(
         })?;
     }
 
+    fs::create_dir_all(&raiz).map_err(erro_interno)?;
+    if chat_only {
+        agork_core::skills::ensure_default_agents_md(&raiz).map_err(erro_interno)?;
+    }
+    let id_thread = thread_id
+        .as_deref()
+        .map(|id| {
+            id.chars()
+                .filter(|char| char.is_ascii_alphanumeric() || *char == '-')
+                .collect::<String>()
+        })
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let id_execucao = run_id
+        .as_deref()
+        .map(|id| {
+            id.chars()
+                .filter(|char| char.is_ascii_alphanumeric() || *char == '-')
+                .collect::<String>()
+        })
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let imagens_anexadas = attachments
+        .iter()
+        .filter(|attachment| arquivo_e_imagem(attachment))
+        .cloned()
+        .collect::<Vec<_>>();
+    let pedido_atual = pedido
+        .rsplit_once("\n\nNova mensagem do usuário:\n")
+        .map(|(_, mensagem)| mensagem)
+        .unwrap_or(&pedido)
+        .trim()
+        .to_owned();
+    let antigravity = agentes
+        .iter()
+        .any(|agente| agente.tool == Some(Tool::Antigravity));
+    let solicita_criacao_de_imagem = pedido_pede_geracao_de_imagem(&pedido_atual);
+    let solicita_edicao_de_imagem =
+        !imagens_anexadas.is_empty() && pedido_pede_edicao_de_imagem(&pedido_atual);
+    let preparar_resultado_de_imagem =
+        solicita_criacao_de_imagem || solicita_edicao_de_imagem;
+    let tarefa_de_imagem_antigravity = antigravity && preparar_resultado_de_imagem;
+    // Threads longas trazem instruções e imagens antigas que competem com o pedido atual.
+    // Para geração do Antigravity, envie só a mensagem nova; os arquivos relevantes seguem
+    // anexados separadamente e a instrução abaixo define quando devem ser usados.
+    if tarefa_de_imagem_antigravity {
+        pedido = format!("Solicitação atual do usuário:\n{pedido_atual}");
+    }
+    if chat_only {
+        let mut referencias_de_imagem = Vec::new();
+        if !attachments.is_empty() {
+            let pasta_anexos = raiz.join("attachments");
+            fs::create_dir_all(&pasta_anexos).map_err(erro_interno)?;
+            let mut referencias = Vec::with_capacity(attachments.len());
+            for (indice, origem) in attachments.iter().enumerate() {
+                let origem = Path::new(origem);
+                let origem_persistente = if origem.is_file() {
+                    origem.to_path_buf()
+                } else {
+                    files::caminho_persistente_de_chat(origem).unwrap_or_else(|| origem.to_path_buf())
+                };
+                let origem = origem_persistente.as_path();
+                if !origem.is_file() {
+                    return Err(ErroApp::new(
+                        "run.attachment_missing",
+                        format!("o arquivo anexado não está disponível: {}", origem.display()),
+                    ));
+                }
+                // Imagens já geradas nesta conversa permanecem na raiz e não precisam ser copiadas.
+                let raiz_canonica = raiz.canonicalize().map_err(erro_interno)?;
+                let origem_canonica = origem.canonicalize().map_err(erro_interno)?;
+                let caminho_referencia = if origem_canonica.starts_with(&raiz_canonica) {
+                    origem_canonica
+                } else {
+                    let nome = origem.file_name().unwrap_or_default().to_string_lossy();
+                    let destino = pasta_anexos.join(format!("{}-{nome}", indice + 1));
+                    fs::copy(&origem_canonica, &destino).map_err(erro_interno)?;
+                    destino.canonicalize().map_err(erro_interno)?
+                };
+                let linha = format!("- {}", caminho_referencia.display());
+                referencias.push(linha.clone());
+                if arquivo_e_imagem(&caminho_referencia.to_string_lossy()) {
+                    referencias_de_imagem.push(caminho_referencia.display().to_string());
+                }
+            }
+            pedido.push_str(&format!(
+                "\n\nArquivos anexados e imagens anteriores desta conversa, disponíveis para leitura e edição:\n{}",
+                referencias.join("\n")
+            ));
+            if !referencias_de_imagem.is_empty() {
+                pedido.push_str(&format!(
+                    "\nReferências de imagem locais: {}",
+                    referencias_de_imagem.join(", ")
+                ));
+            }
+        }
+        if preparar_resultado_de_imagem {
+            let pasta_resultado = raiz
+                .join("thread-images")
+                .join(id_thread.as_str())
+                .join(id_execucao.as_str());
+            fs::create_dir_all(&pasta_resultado).map_err(erro_interno)?;
+            let pasta_resultado = pasta_resultado.canonicalize().map_err(erro_interno)?;
+            pedido.push_str(&format!(
+                "\nPasta temporária para resultados de imagem: {}",
+                pasta_resultado.display()
+            ));
+            pedido.push_str(&instrucao_de_imagem(
+                tarefa_de_imagem_antigravity,
+                &pasta_resultado,
+                &referencias_de_imagem,
+            ));
+        }
+    } else {
+        let pasta_anexos = std::env::temp_dir()
+            .join("agork-chat")
+            .join("attachments")
+            .join(id_thread.as_str())
+            .join(id_execucao.as_str());
+        if !attachments.is_empty() {
+            fs::create_dir_all(&pasta_anexos).map_err(erro_interno)?;
+        }
+        let mut imagens = Vec::new();
+        let mut referencias = Vec::new();
+        for (indice, attachment) in attachments.iter().enumerate() {
+            let origem = Path::new(attachment);
+            let caminho_origem = if origem.is_absolute() {
+                origem.to_path_buf()
+            } else {
+                raiz.join(origem)
+            };
+            let caminho_origem = if caminho_origem.is_file() {
+                caminho_origem
+            } else {
+                files::caminho_persistente_de_chat(&caminho_origem)
+                    .unwrap_or(caminho_origem)
+            };
+            let caminho_origem = caminho_origem.canonicalize().map_err(|_| {
+                ErroApp::new(
+                    "run.attachment_missing",
+                    format!("o arquivo anexado não está disponível: {}", caminho_origem.display()),
+                )
+            })?;
+            if !caminho_origem.is_file() {
+                return Err(ErroApp::new(
+                    "run.attachment_missing",
+                    format!("o arquivo anexado não está disponível: {}", caminho_origem.display()),
+                ));
+            }
+            let nome = caminho_origem.file_name().unwrap_or_default().to_string_lossy();
+            let destino = pasta_anexos.join(format!("{}-{nome}", indice + 1));
+            fs::copy(&caminho_origem, &destino).map_err(erro_interno)?;
+            let caminho = destino.canonicalize().map_err(erro_interno)?;
+            referencias.push(caminho.display().to_string());
+            let eh_imagem = caminho
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| {
+                    matches!(
+                        extension.to_ascii_lowercase().as_str(),
+                        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif"
+                    )
+                });
+            if eh_imagem {
+                imagens.push(caminho.display().to_string());
+            }
+        }
+        if !referencias.is_empty() {
+            let pasta_anexos = pasta_anexos.canonicalize().map_err(erro_interno)?;
+            pedido.push_str(&format!(
+                "\n\nArquivos anexados e imagens anteriores desta conversa, disponíveis para leitura e edição:\n{}",
+                referencias.iter().map(|path| format!("- {path}")).collect::<Vec<_>>().join("\n")
+            ));
+            pedido.push_str(&format!("\nPasta temporária dos anexos: {}", pasta_anexos.display()));
+        }
+        if preparar_resultado_de_imagem {
+            let pasta_temporaria = pasta_de_arquivos_de_chat()
+                .ok_or_else(|| ErroApp::new("home.missing", "HOME não está definido"))?
+                .join("project-edits")
+                .join(id_thread.as_str())
+                .join(id_execucao.as_str());
+            fs::create_dir_all(&pasta_temporaria).map_err(erro_interno)?;
+            let pasta_temporaria = pasta_temporaria.canonicalize().map_err(erro_interno)?;
+            pedido.push_str(&format!(
+                "\nPasta temporária para resultados de imagem: {}",
+                pasta_temporaria.display()
+            ));
+            let referencias = imagens
+                .iter()
+                .map(|path| path.to_owned())
+                .collect::<Vec<_>>();
+            pedido.push_str(&instrucao_de_imagem(
+                tarefa_de_imagem_antigravity,
+                &pasta_temporaria,
+                &referencias,
+            ));
+        }
+    }
+
     // O lock segue até a sessão ser guardada, para que a thread não limpe antes de existir.
     let mut slot = bloquear(&state.run)?;
     if slot.is_some() {
@@ -1427,8 +2971,113 @@ pub fn start_run(
             "já existe uma execução em andamento",
         ));
     }
-    *slot = Some(run::iniciar(app, pedido, workflow, agentes, raiz));
+    *slot = Some(run::iniciar(
+        app, pedido, workflow, agentes, raiz, mcp_servers, false,
+    ));
     Ok(())
+}
+
+/// Inclui o corpo das skills atribuídas no contexto de cada agente desta execução.
+/// Os adaptadores recebem os nomes para descoberta nativa; isto também disponibiliza
+/// skills importadas pelo Agork para ferramentas que não leem esses arquivos diretamente.
+fn injetar_conteudo_das_skills(agentes: &mut [Agent], raiz: &Path) -> Result<(), ErroApp> {
+    let skills_globais = pasta_skills_global()?;
+    let skills_projeto = raiz.join(".agork/skills");
+    let skills = agork_core::skills::discover_skills(&skills_globais, Some(&skills_projeto));
+
+    for agente in agentes {
+        let instrucoes = agente
+            .skills
+            .iter()
+            .filter_map(|nome| {
+                skills
+                    .iter()
+                    .find(|skill| skill.name.eq_ignore_ascii_case(nome))
+            })
+            .map(|skill| format!("## Skill: {}\n{}", skill.name, skill.body))
+            .collect::<Vec<_>>();
+        if !instrucoes.is_empty() {
+            agente.role.push_str(&format!(
+                "\n\nSiga estas instruções de skill quando forem relevantes:\n\n{}",
+                instrucoes.join("\n\n")
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn arquivo_e_imagem(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif"
+            )
+        })
+}
+
+fn pedido_pede_geracao_de_imagem(pedido: &str) -> bool {
+    let pedido = pedido.to_lowercase();
+    let menciona_imagem = [
+        "imagem", "imagens", "image", "images", "ilustração", "ilustracao", "illustration",
+        "desenho", "picture", "artwork", "arte", "art", "banner", "logo", "ícone", "icone",
+        "icon", "avatar",
+    ]
+    .iter()
+    .any(|termo| pedido.contains(termo));
+    let solicita_acao = [
+        "crie", "criar", "cria", "gere", "gerar", "gera", "produza", "produzir", "faça",
+        "faca", "faz", "desenhe", "desenhar", "draw", "generate", "create", "make", "edit",
+        "editar", "edite", "modifique", "transforme", "transformar", "quero", "preciso",
+        "quero uma", "preciso de uma", "need an ", "want an ", "quiero una ",
+    ]
+    .iter()
+    .any(|termo| pedido.contains(termo));
+    menciona_imagem && solicita_acao
+}
+
+fn pedido_pede_edicao_de_imagem(pedido: &str) -> bool {
+    let pedido = pedido.to_lowercase();
+    if ["não edite", "nao edite", "don't edit", "do not edit", "no edites"]
+        .iter()
+        .any(|termo| pedido.contains(termo))
+    {
+        return false;
+    }
+    [
+        "edite", "editar", "edit", "mude", "mudar", "change", "alterar", "alter", "melhore",
+        "melhorar", "improve", "transforme", "transformar", "transform", "troque", "replace",
+        "remova", "remover", "remove", "adicione", "adicionar", "add", "brighten", "escureça",
+        "escurecer",
+    ]
+    .iter()
+    .any(|termo| pedido.contains(termo))
+}
+
+fn instrucao_de_imagem(antigravity: bool, pasta_resultado: &Path, imagens: &[String]) -> String {
+    let referencias = if imagens.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Imagens de referência disponíveis nos caminhos locais: {}.",
+            imagens.join(", ")
+        )
+    };
+    if antigravity {
+        format!(
+            "\n\n## Tarefa de imagem — execute agora\nO usuário pediu a criação ou edição de uma imagem. Use o gerador nativo do Antigravity (subagente `image-generator`) nesta execução. Não responda apenas com uma descrição, um prompt, SVG, HTML ou código: produza o arquivo raster final.{} Use imagens anteriores somente se a solicitação atual pedir uma edição ou as indicar claramente como referência; se for uma imagem nova sem referência, ignore os anexos antigos. Se for edição, use somente a imagem que corresponde ao pedido atual e ignore as demais. Os arquivos indicados são caminhos locais, não imagens visuais embutidas no prompt. Exporte ou copie o resultado final em PNG para `{}` antes de concluir. Faça escolhas visuais razoáveis sem pedir esclarecimentos; interprete a mensagem atual como a especificação e não volte a perguntar o que o usuário já pediu. Termine informando o caminho exato do arquivo criado.",
+            referencias,
+            pasta_resultado.display()
+        )
+    } else {
+        format!(
+            "\n\nO pedido atual requer uma imagem. Use a ferramenta de geração de imagens disponível para produzir o arquivo raster final, não somente uma descrição ou um trecho de código.{} Salve o resultado em um novo arquivo PNG em `{}` sem sobrescrever as referências e informe o caminho exato na resposta.",
+            referencias,
+            pasta_resultado.display()
+        )
+    }
 }
 
 #[tauri::command]

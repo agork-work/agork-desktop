@@ -28,8 +28,9 @@ use agork_core::{
     AgentEvent, AgentRunner, PermissionMode, RunError, RunOutcome, RunRequest, Tool, Usage,
 };
 use serde_json::Value;
+use std::path::Path;
 
-use crate::process::{check_status, find_executable, run_streaming};
+use crate::process::{check_status, command_for_agent, run_streaming};
 
 /// Adaptador do Codex CLI.
 pub struct CodexRunner;
@@ -44,8 +45,7 @@ impl AgentRunner for CodexRunner {
         request: &RunRequest,
         on_event: &mut dyn FnMut(AgentEvent),
     ) -> Result<RunOutcome, RunError> {
-        let programa = find_executable("codex", Tool::Codex)?;
-        let args = build_args(request);
+        let (programa, args) = command_for_agent("codex", &build_args(request), Tool::Codex)?;
         let mut acumulador = Accumulator::default();
 
         let processo = run_streaming(
@@ -95,6 +95,30 @@ pub fn build_args(request: &RunRequest) -> Vec<String> {
     // Projetos abertos pelo Agork podem não ser repositórios Git; a execução não interativa
     // ainda deve poder usar o sandbox configurado sem pedir confirmação interativa.
     args.push("--skip-git-repo-check".to_owned());
+    // A confiança é limitada ao projeto desta execução e não altera a configuração global.
+    args.push("-c".to_owned());
+    args.push(format!(
+        "projects.{:?}.trust_level=\"trusted\"",
+        request.working_dir.to_string_lossy()
+    ));
+
+    for marcador in ["Pasta temporária dos anexos:", "Pasta temporária para resultados de imagem:"] {
+        if let Some(pasta) = pasta_temporaria(&request.prompt, marcador) {
+            args.push("--add-dir".to_owned());
+            args.push(pasta);
+        }
+    }
+    let imagens = imagens_no_prompt(&request.prompt);
+    if !imagens.is_empty() {
+        // Codex precisa receber as imagens como conteúdo multimodal, não apenas como caminhos
+        // em texto. A ferramenta nativa de imagem permite criar edições sem sobrescrever originais.
+        args.push("--enable".to_owned());
+        args.push("image_generation".to_owned());
+        for imagem in imagens {
+            args.push("--image".to_owned());
+            args.push(imagem);
+        }
+    }
 
     // Aceita o apelido curto que costuma ser usado para GPT-6 Luna, mas passa ao Codex
     // CLI o ID canônico esperado pelo catálogo da OpenAI.
@@ -105,6 +129,33 @@ pub fn build_args(request: &RunRequest) -> Vec<String> {
     if !modelo.is_empty() {
         args.push("--model".to_owned());
         args.push(modelo.to_owned());
+    }
+    for server in &request.mcp_servers {
+        let id = serde_json::to_string(&server.name).unwrap_or_else(|_| "\"mcp\"".into());
+        let prefix = format!("mcp_servers.{id}");
+        if server.transport == "http" {
+            if let Some(url) = server.url.as_deref() {
+                args.push("-c".into());
+                args.push(format!("{prefix}.url={}", serde_json::to_string(url).unwrap_or_default()));
+            }
+            if !server.headers.is_empty() {
+                args.push("-c".into());
+                args.push(format!("{prefix}.http_headers={}", toml_inline_map(&server.headers)));
+            }
+        } else {
+            if let Some(command) = server.command.as_deref() {
+                args.push("-c".into());
+                args.push(format!("{prefix}.command={}", serde_json::to_string(command).unwrap_or_default()));
+            }
+            if !server.args.is_empty() {
+                args.push("-c".into());
+                args.push(format!("{prefix}.args={}", serde_json::to_string(&server.args).unwrap_or_default()));
+            }
+            if !server.env.is_empty() {
+                args.push("-c".into());
+                args.push(format!("{prefix}.env={}", toml_inline_map(&server.env)));
+            }
+        }
     }
     args.push("-c".to_owned());
     args.push(format!(
@@ -143,6 +194,52 @@ pub fn build_args(request: &RunRequest) -> Vec<String> {
     args.push("--".to_owned());
     args.push(build_prompt(request));
     args
+}
+
+fn toml_inline_map(values: &std::collections::BTreeMap<String, String>) -> String {
+    let entries = values.iter().map(|(key, value)| {
+        format!(
+            "{} = {}",
+            serde_json::to_string(key).unwrap_or_else(|_| "\"\"".into()),
+            serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into()),
+        )
+    }).collect::<Vec<_>>().join(", ");
+    format!("{{ {entries} }}")
+}
+
+fn pasta_temporaria(prompt: &str, marcador: &str) -> Option<String> {
+    prompt.lines().find_map(|linha| {
+        let caminho = linha.trim().strip_prefix(marcador)?.trim();
+        let path = Path::new(caminho);
+        (path.is_absolute() && path.is_dir()).then(|| caminho.to_owned())
+    })
+}
+
+/// Extrai imagens das listas de anexos/imagens no prompt montado pelo desktop.
+fn imagens_no_prompt(prompt: &str) -> Vec<String> {
+    let mut imagens = Vec::new();
+    let mut lendo_anexos = false;
+    for linha in prompt.lines() {
+        if linha.contains("Arquivos anexados e imagens anteriores desta conversa") {
+            lendo_anexos = true;
+            continue;
+        }
+        if !lendo_anexos {
+            continue;
+        }
+        let Some(candidato) = linha.trim().strip_prefix("- ") else {
+            continue;
+        };
+        let caminho = candidato.trim();
+        let arquivo = Path::new(caminho);
+        let imagem = arquivo.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+            matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif")
+        });
+        if imagem && arquivo.is_absolute() && !imagens.iter().any(|existente| existente == caminho) {
+            imagens.push(caminho.to_owned());
+        }
+    }
+    imagens
 }
 
 /// Monta o prompt enviado ao Codex: papel, nomes das skills e, por último, a tarefa.
@@ -353,6 +450,7 @@ mod tests {
             prompt: "Revise o módulo de login.".to_owned(),
             working_dir: PathBuf::from("."),
             session_id: sessao.map(str::to_owned),
+            mcp_servers: Vec::new(),
             cancel: Arc::new(AtomicBool::new(false)),
         }
     }

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type Dispatch, type SetStateAction } from "react";
 import {
   ActionIcon,
   Alert,
@@ -25,6 +25,7 @@ import {
   IconCheck,
   IconClipboardCheck,
   IconFile,
+  IconFolder,
   IconPaperclip,
   IconPlayerStop,
   IconPlus,
@@ -36,16 +37,18 @@ import {
   IconX,
   IconTrash,
   IconArrowBackUp,
+  IconMessageCircle,
 } from "@tabler/icons-react";
 import { invoke } from "@tauri-apps/api/core";
-import { lerImagemDoProjeto, listarDiretorio, listarImagensDoProjeto, restaurarArquivos } from "../api/project";
+import { lerImagemDoProjeto, listarDiretorio, restaurarArquivos } from "../api/project";
 import { listarSkills, type SkillInfo } from "../api/skills";
-import { cancelarExecucao, decidirPlano, iniciarExecucao, ouvirRunEvent } from "../api/run";
+import { cancelarExecucao, decidirPlano, iniciarExecucao, ouvirRunEvent, salvarImagemColada } from "../api/run";
 import { lerPerfil } from "../api/settings";
 import { FERRAMENTAS, type Agent, type FileChange, type FileEntry, type ProjectInfo, type RunEvent } from "../api/types";
 import { listarAgentes } from "../api/agents";
 import { useT, useTextoDoAviso, useTextoDoErro } from "./i18n";
 import type { ReactNode } from "react";
+import type { CSSProperties } from "react";
 import { avatarGuardavel, type ChatMessage } from "./chat-types";
 
 interface Props {
@@ -57,7 +60,52 @@ interface Props {
   setMessages: Dispatch<SetStateAction<ChatMessage[]>>;
 }
 
-interface PedidoEnfileirado { request: string; selectedAgentId?: string; chatOnly: boolean }
+interface PedidoEnfileirado { request: string; selectedAgentId?: string; chatOnly: boolean; planMode: boolean; attachments: string[]; threadId: string; runId: string }
+
+function agruparThreads(messages: ChatMessage[]) {
+  const threads: { id: string; messages: ChatMessage[] }[] = [];
+  for (const [index, message] of messages.entries()) {
+    if (message.role === "user" && !message.threadId) {
+      threads.push({ id: message.id ?? `legacy-${index}`, messages: [message] });
+    } else {
+      const id = message.threadId ?? threads.at(-1)?.id ?? `legacy-${index}`;
+      const thread = threads.find((item) => item.id === id);
+      if (thread) thread.messages.push(message);
+      else threads.push({ id, messages: [message] });
+    }
+  }
+  return threads;
+}
+
+function textoVisivelDaMensagem(text: string): string {
+  const marcadorAnexos = /\n\n(?:Arquivos anexados|Attached files|Archivos adjuntos):\n/i;
+  const indice = text.search(marcadorAnexos);
+  return indice < 0 ? text : text.slice(0, indice).trimEnd();
+}
+
+function textoVisivelDaResposta(text: string): string {
+  const extensaoImagem = String.raw`(?:png|jpe?g|gif|webp|bmp|avif)`;
+  const caminhoLocal = String.raw`(?:file:\/\/\/?|\/)`;
+  const linkLocalDeImagem = new RegExp(
+    String.raw`\[[^\]]*\]\s*\(\s*<?${caminhoLocal}[^)\n>]*\.${extensaoImagem}(?:[?#][^)\n>]*)?>?\s*\)`,
+    "gi",
+  );
+  const caminhoEntreParenteses = new RegExp(
+    String.raw`\(\s*<?${caminhoLocal}[^)\n>]*\.${extensaoImagem}(?:[?#][^)\n>]*)?>?\s*\)`,
+    "gi",
+  );
+  const caminhoSolto = new RegExp(
+    String.raw`^\s*<?${caminhoLocal}[^\s<>]*\.${extensaoImagem}(?:[?#]\S*)?>?\s*$`,
+    "gim",
+  );
+  return text
+    .replace(linkLocalDeImagem, "")
+    .replace(caminhoEntreParenteses, "")
+    .replace(caminhoSolto, "")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n[ \t]*\n(?:[ \t]*\n)+/g, "\n\n")
+    .trim();
+}
 
 function formatarInline(text: string, temProjeto: boolean): ReactNode[] {
   // Capture links even when the model inserts spaces inside `file://` or the path.
@@ -65,7 +113,9 @@ function formatarInline(text: string, temProjeto: boolean): ReactNode[] {
   return partes.map((part, index) => {
     const image = part.match(/^!?\[([^\]]*)\]\((.*?)(?:\s+"[^"]*")?\)$/s);
     if (image) {
-      const source = image[2].trim();
+      // Markdown usa <...> para delimitar destinos locais com espaços; remove os delimitadores
+      // antes de validar a extensão e carregar a imagem sem exibir o link bruto.
+      const source = image[2].trim().replace(/^<([\s\S]*)>$/, "$1");
       const isImageSyntax = part.startsWith("!");
       const hasImageExtension = /\.(?:png|jpe?g|gif|webp|bmp|avif)(?:[?#].*)?$/i.test(source.replace(/\s+/g, ""));
       if ((/^https?:\/\//i.test(source) && (isImageSyntax || hasImageExtension)) || /^data:image\//i.test(source)) {
@@ -106,7 +156,7 @@ function ImagemExterna({ source, alt }: { source: string; alt: string }) {
   return <ImagemCarregavel source={source} alt={alt} escopo="externa" />;
 }
 
-function ImagemCarregavel({ source, alt, escopo }: { source: string; alt: string; escopo: "externa" | "projeto" }) {
+function ImagemCarregavel({ source, alt, escopo, miniatura = false, tamanho }: { source: string; alt: string; escopo: "externa" | "projeto"; miniatura?: boolean; tamanho?: number }) {
   const [imagem, setImagem] = useState<string | null>(null);
   const [erroImagem, setErroImagem] = useState(false);
   const [tentativaImagem, setTentativaImagem] = useState(0);
@@ -124,8 +174,10 @@ function ImagemCarregavel({ source, alt, escopo }: { source: string; alt: string
         tentativas += 1;
         try {
           const bytes = escopo === "projeto"
-            ? await lerImagemDoProjeto(source)
-            : await invoke<number[]>("read_chat_image", { path: source });
+          ? source.startsWith("/") || /^[A-Za-z]:\\/.test(source)
+            ? await invoke<number[]>("read_chat_image", { path: source })
+          : await lerImagemDoProjeto(source)
+          : await invoke<number[]>("read_chat_image", { path: source });
           if (!active || !mime) return;
           objectUrl = URL.createObjectURL(new Blob([Uint8Array.from(bytes)], { type: mime }));
           setImagem(objectUrl);
@@ -141,17 +193,17 @@ function ImagemCarregavel({ source, alt, escopo }: { source: string; alt: string
     return () => { active = false; if (timer) clearTimeout(timer); if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [source, escopo, tentativaImagem]);
   return imagem
-    ? <ImagemVisualizavel src={imagem} alt={alt} />
+    ? <ImagemVisualizavel src={imagem} alt={alt} miniatura={miniatura} tamanho={tamanho} />
     : <span className="chat-image-status" role="status">
         {erroImagem ? <><Text size="xs">Não foi possível carregar a imagem.</Text><Button size="compact-xs" variant="subtle" onClick={() => setTentativaImagem((valor) => valor + 1)}>Tentar novamente</Button></> : <><Loader size={16} /><Text size="xs">Carregando imagem…</Text></>}
       </span>;
 }
 
-function ImagemVisualizavel({ src, alt }: { src: string; alt: string }) {
+function ImagemVisualizavel({ src, alt, miniatura = false, tamanho }: { src: string; alt: string; miniatura?: boolean; tamanho?: number }) {
   const [aberta, setAberta] = useState(false);
   return <>
     <UnstyledButton className="chat-image-button" aria-label={`Abrir imagem em tela cheia: ${alt}`} onClick={() => setAberta(true)}>
-      <img className="chat-image" src={src} alt={alt} />
+      <img className={miniatura ? "chat-image chat-image--thumbnail" : tamanho ? "chat-image chat-image--activity" : "chat-image"} style={tamanho ? { width: tamanho, height: tamanho } : undefined} src={src} alt={alt} />
     </UnstyledButton>
     <Modal fullScreen opened={aberta} onClose={() => setAberta(false)} title={alt}>
       <img className="chat-image-fullscreen" src={src} alt={alt} />
@@ -159,8 +211,12 @@ function ImagemVisualizavel({ src, alt }: { src: string; alt: string }) {
   </>;
 }
 
+function MiniaturaAnexo({ path, tamanho = 120, projeto = false }: { path: string; tamanho?: number; projeto?: boolean }) {
+  return <ImagemCarregavel source={path} alt={path.split(/[\\/]/).at(-1) ?? "Imagem anexada"} escopo={projeto ? "projeto" : "externa"} miniatura={tamanho === 120} tamanho={tamanho} />;
+}
+
 function TextoFormatado({ text, temProjeto }: { text: string; temProjeto: boolean }) {
-  const linhas = text.split("\n");
+  const linhas = textoVisivelDaResposta(text).split("\n");
   const blocos: ReactNode[] = [];
   let index = 0;
   while (index < linhas.length) {
@@ -322,30 +378,56 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, extraCont
   const [agents, setAgents] = useState<Agent[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const [activeChatAgentId, setActiveChatAgentId] = useState<string | null>(null);
+  const [threadAbertaId, setThreadAbertaId] = useState<string | null>(null);
+  const [threadRespostaId, setThreadRespostaId] = useState<string | null>(null);
+  const [atividadeAberta, setAtividadeAberta] = useState(false);
+  const [imagemAtividade, setImagemAtividade] = useState<string | null>(null);
+  const threadEmExecucao = useRef<string | null>(null);
+  const chatOnlyExecucao = useRef(false);
   const [running, setRunning] = useState(false);
+  const [atividadeExecucao, setAtividadeExecucao] = useState<{ titulo: string; detalhe?: string } | null>(null);
   const [eventsReady, setEventsReady] = useState(false);
   const [profile, setProfile] = useState<{ name: string; avatar: string }>({ name: "", avatar: "" });
   const [error, setError] = useState<string | null>(null);
   const [suggestion, setSuggestion] = useState<"file" | "skill" | null>(null);
+  const [suggestionIndex, setSuggestionIndex] = useState(0);
   const [pendingPlan, setPendingPlan] = useState<string | null>(null);
   const [feedback, setFeedback] = useState("");
   const [deciding, setDeciding] = useState(false);
-  const imagensAntesDaExecucao = useRef<{ root: string; paths: Set<string> } | null>(null);
+  const imagensAntesDaExecucao = useRef<{ root: string; paths: Set<string>; chatOnly: boolean; threadId: string | null; runId: string } | null>(null);
   const filaExecucao = useRef<PedidoEnfileirado[]>([]);
-  const iniciarPedidoRef = useRef<(prompt: string, selectedAgentId?: string, chatOnly?: boolean) => Promise<void>>(async () => {});
+  const iniciarPedidoRef = useRef<(prompt: string, selectedAgentId?: string, chatOnly?: boolean, planMode?: boolean, attachments?: string[], runId?: string) => Promise<void>>(async () => {});
   const proximoDaFilaRef = useRef<() => void>(() => {});
   const mensagensAtuais = useRef(messages);
   mensagensAtuais.current = messages;
+  const atualizarMensagensAtuais = useRef(setMessages);
+  atualizarMensagensAtuais.current = setMessages;
+  const agentesAtuais = useRef(agents);
+  agentesAtuais.current = agents;
+  const agenteExecucaoAtual = useRef<string | null>(null);
   const chatOnlyAtual = useRef(chatOnly);
   chatOnlyAtual.current = chatOnly;
   const extraContextAtual = useRef(extraContext);
   extraContextAtual.current = extraContext;
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const composerRef = useRef<HTMLDivElement>(null);
+  const restaurarCursorComposer = useRef(false);
+  const composicaoTecladoAtiva = useRef(false);
   const fimDoHistorico = useRef<HTMLDivElement>(null);
   useEffect(() => {
     fimDoHistorico.current?.scrollIntoView({ block: "end", behavior: "smooth" });
   }, [messages, running]);
+  useEffect(() => {
+    if (compact) return;
+    const abrirAtividade = () => setAtividadeAberta(true);
+    window.addEventListener("agork:activity-open", abrirAtividade);
+    return () => window.removeEventListener("agork:activity-open", abrirAtividade);
+  }, [compact]);
   const selectedAgent = agents.find((agent) => agent.id === selectedAgentId) ?? null;
+  const threads = agruparThreads(messages);
+  const threadAberta = threads.find((thread) => thread.id === threadAbertaId);
+  const alteracoesRecentes = [...messages].reverse().flatMap((message) => message.changes?.map((change) => ({ change, threadId: message.threadId ?? message.id })) ?? []);
+  const imagensRecentes = [...messages].reverse().flatMap((message) => message.images?.filter((image) => image.root === "chat" || image.root === "attachment" || image.root === projetoAtual?.root).map((image) => ({ ...image, threadId: message.threadId ?? message.id })) ?? []);
   // Imagens de avatar não ficam na mensagem (ver avatarGuardavel): vêm do perfil ou do agente.
   const agenteDaMensagem = (message: ChatMessage) =>
     message.role === "assistant"
@@ -353,6 +435,20 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, extraCont
       : undefined;
   const avatarDaMensagem = (message: ChatMessage) =>
     message.avatar ?? (message.role === "user" ? profile.avatar : agenteDaMensagem(message)?.avatar);
+  const avatarVisual = (message: ChatMessage, size = 28) => {
+    const avatar = avatarDaMensagem(message);
+    const agent = agenteDaMensagem(message);
+    const builtIn = avatar && !avatar.startsWith("data:image/")
+      ? ({ robot: "🤖", fox: "🦊", owl: "🦉", cat: "🐱", astronaut: "👩‍🚀", alien: "👽", plant: "🌱", lightning: "⚡️" } as Record<string, string>)[avatar]
+      : undefined;
+    return <Avatar size={size} radius="xl" color={message.role === "user" ? "blue" : "grape"} src={avatar?.startsWith("data:image/") ? avatar : undefined}>
+      {message.role === "user"
+        ? message.name?.trim().slice(0, 1).toUpperCase() || <IconUser size={Math.round(size * 0.55)} />
+        : agent
+          ? builtIn ?? message.name?.trim().slice(0, 1).toUpperCase()
+          : <IconSparkles size={Math.round(size * 0.55)} />}
+    </Avatar>;
+  };
 
   useEffect(() => {
     listarAgentes().then(setAgents).catch(() => setAgents([]));
@@ -383,8 +479,22 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, extraCont
       setProjectFiles([]);
       return;
     }
-    listarDiretorio("")
-      .then((entries) => setProjectFiles(entries.filter((entry) => !entry.isDir)))
+    const listarRecursivamente = async () => {
+      const pendentes = [""];
+      const vistos = new Set<string>();
+      const entradas: FileEntry[] = [];
+      while (pendentes.length > 0) {
+        const pasta = pendentes.shift()!;
+        if (vistos.has(pasta)) continue;
+        vistos.add(pasta);
+        const atuais = await listarDiretorio(pasta);
+        entradas.push(...atuais);
+        pendentes.push(...atuais.filter((entry) => entry.isDir).map((entry) => entry.path));
+      }
+      return entradas;
+    };
+    listarRecursivamente()
+      .then(setProjectFiles)
       .catch(() => setProjectFiles([]));
   }, [projetoAtual]);
 
@@ -401,27 +511,33 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, extraCont
     let cancelado = false;
     // Texto do modelo e avisos do Agork entram na última mensagem do assistente.
     const acrescentar = (texto: string) =>
-      setMessages((current) => {
+      atualizarMensagensAtuais.current((current) => {
         const last = current.at(-1);
-        if (last?.role === "assistant") {
+        if (last?.role === "assistant" && last.threadId === threadEmExecucao.current) {
           return [...current.slice(0, -1), { ...last, text: `${last.text}\n${texto}` }];
         }
-        return [...current, { role: "assistant", text: texto, name: "Agork" }];
+        return [...current, { id: crypto.randomUUID(), threadId: threadEmExecucao.current ?? undefined, role: "assistant", text: texto, name: "Agork" }];
       });
     ouvirRunEvent((event: RunEvent) => {
       if (event.kind === "log") {
+        setAtividadeExecucao({ titulo: `${agenteExecucaoAtual.current ?? "O agente"} está respondendo` });
         acrescentar(event.text);
       } else if (event.kind === "notice") {
         acrescentar(textoDoAvisoAtual.current(event));
       } else if (event.kind === "agent") {
-        setMessages((current) => [...current, { role: "assistant", text: "", agentId: event.id, name: event.name, avatar: avatarGuardavel(event.avatar), model: event.model, tool: event.tool, agentRole: event.role }]);
+        agenteExecucaoAtual.current = event.name;
+        setAtividadeExecucao({ titulo: `${event.name} está trabalhando` });
+        atualizarMensagensAtuais.current((current) => [...current, { id: crypto.randomUUID(), threadId: threadEmExecucao.current ?? undefined, role: "assistant", text: "", agentId: event.id, name: event.name, avatar: avatarGuardavel(event.avatar), model: event.model, tool: event.tool, agentRole: event.role }]);
       } else if (event.kind === "tool-use") {
-        setMessages((current) => {
+        const agenteAtivo = agenteExecucaoAtual.current;
+        setAtividadeExecucao({ titulo: agenteAtivo ? `${agenteAtivo} está usando ${event.name}` : `Executando ${event.name}`, detalhe: event.summary || undefined });
+        atualizarMensagensAtuais.current((current) => {
           const last = current.at(-1);
           if (!last || last.role !== "assistant") return current;
           return [...current.slice(0, -1), { ...last, tools: [...(last.tools ?? []), { name: event.name, summary: event.summary }] }];
         });
       } else if (event.kind === "approval") {
+        setAtividadeExecucao({ titulo: "Aguardando sua aprovação", detalhe: "Revise o plano para a execução continuar." });
         if (!chatOnlyAtual.current) {
           invoke<string>("save_plan", { content: event.plan }).then((path) => {
             window.dispatchEvent(new CustomEvent("agork:plan-open", { detail: path }));
@@ -430,34 +546,50 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, extraCont
         setPendingPlan(event.plan);
         setFeedback("");
       } else if (event.kind === "node-started" || event.kind === "node-finished") {
-        // Workflow progress is rendered in PainelWorkflow.
+        const nomeEtapa = event.nodeId.replace(/^(?:papel|agente):/, "");
+        const agentId = event.kind === "node-started" ? event.agentId : null;
+        const nomeAgenteEtapa = agentId ? agentesAtuais.current.find((agent) => agent.id === agentId)?.name : undefined;
+        setAtividadeExecucao({
+          titulo: event.kind === "node-started"
+            ? nomeAgenteEtapa ? `Preparando ${nomeAgenteEtapa}` : `Iniciando etapa: ${nomeEtapa}`
+            : `Etapa concluída: ${nomeAgenteEtapa ?? nomeEtapa}`,
+        });
       } else {
         setPendingPlan(null);
-        if (event.status === "completed" && imagensAntesDaExecucao.current && !chatOnlyAtual.current) {
-          const { root, paths: anteriores } = imagensAntesDaExecucao.current;
+        setAtividadeExecucao(null);
+        agenteExecucaoAtual.current = null;
+        if (event.status === "completed" && imagensAntesDaExecucao.current) {
+          const { root, paths: anteriores, chatOnly: chatDireto, threadId: threadFinalizado, runId } = imagensAntesDaExecucao.current;
           imagensAntesDaExecucao.current = null;
-          listarImagensDoProjeto().then((arquivos) => {
-            const novas = arquivos.map((arquivo) => arquivo.path).filter((path) => !anteriores.has(path));
+          const listarNovas = invoke<FileEntry[]>("list_chat_images");
+          listarNovas.then((arquivos) => {
+            // A cópia de entrada fica em `attachments/`; ela não é um resultado gerado.
+            // Filtrar essa pasta evita exibir a mesma imagem original como edição duplicada.
+            const novas = arquivos.map((arquivo) => arquivo.path).filter((path) =>
+              !anteriores.has(path)
+              && !/(?:^|[\\/])attachments(?:[\\/]|$)/i.test(path)
+              && Boolean(threadFinalizado && path.split(/[\\/]/).includes(threadFinalizado))
+              && path.split(/[\\/]/).includes(runId),
+            );
             if (novas.length) {
-              setMessages((current) => {
+              atualizarMensagensAtuais.current((current) => {
                 let index = -1;
                 for (let i = current.length - 1; i >= 0; i -= 1) {
-                  if (current[i].role === "assistant" && current[i].name !== "Agork") { index = i; break; }
+                  if (current[i].role === "assistant" && current[i].threadId === threadFinalizado) { index = i; break; }
                 }
-                const imagens = novas.map((path) => ({ root, path }));
-                if (index < 0) return [...current, { role: "assistant", text: "", name: "Agork", images: imagens }];
+                const imagens = novas.map((path) => ({ root: chatDireto ? "chat" : root, path }));
+                if (index < 0) return [...current, { id: crypto.randomUUID(), threadId: threadFinalizado ?? undefined, role: "assistant", text: "", name: "Agork", images: imagens }];
                 return current.map((message, messageIndex) => messageIndex === index
                   ? { ...message, images: [...(message.images ?? []), ...imagens.filter((image) => !message.images?.some((saved) => saved.root === image.root && saved.path === image.path))] }
                   : message);
               });
-              setProjectFiles((current) => [...current, ...arquivos.filter((file) => novas.includes(file.path))]);
             }
           }).catch(() => {});
         } else {
           imagensAntesDaExecucao.current = null;
         }
         // Conclusão normal não precisa de mensagem; cancelamento, falha e avisos sim.
-        const changes = chatOnlyAtual.current ? [] : event.changes;
+        const changes = chatOnlyExecucao.current ? [] : event.changes;
         if (event.status !== "completed" || event.warnings.length > 0 || changes.length > 0) {
           const traduzir = tAtual.current;
           let texto = event.status === "completed" && changes.length > 0 && event.warnings.length === 0
@@ -468,7 +600,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, extraCont
               ? traduzir("Execução cancelada")
               : traduzir("Execução falhou: {reason}", { reason: event.error ? textoDoErroAtual.current(event.error) : event.text });
           if (event.warnings.length > 0) texto += ` ${traduzir("(avisos: {warnings})", { warnings: event.warnings.join("; ") })}`;
-          setMessages((current) => [...current, { role: "assistant", text: texto, name: "Agork", changes: changes.length ? changes : undefined }]);
+          atualizarMensagensAtuais.current((current) => [...current, { id: crypto.randomUUID(), threadId: threadEmExecucao.current ?? undefined, role: "assistant", text: texto, name: "Agork", changes: changes.length ? changes : undefined }]);
         }
         proximoDaFilaRef.current();
       }
@@ -502,6 +634,47 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, extraCont
   const fileMatches = projectFiles.filter((file) => file.path.toLowerCase().includes(token?.query.toLowerCase() ?? ""));
   const skillMatches = skills.filter((skill) => skill.name.toLowerCase().includes(token?.query.toLowerCase() ?? ""));
   const agentMatches = agents.filter((agent) => agent.issues.length === 0 && `${agent.name} ${agent.model}`.toLowerCase().includes(token?.query.toLowerCase() ?? ""));
+  const suggestionItems = suggestion === "file"
+    ? [...agentMatches.slice(0, 8).map((agent) => ({ key: `agent:${agent.id}`, label: agent.name, kind: "agent" as const, agentId: agent.id })), ...fileMatches.slice(0, 8).map((file) => ({ key: `file:${file.path}`, label: file.path, kind: "file" as const }))]
+    : skillMatches.slice(0, 8).map((skill) => ({ key: `skill:${skill.name}`, label: skill.name, kind: "skill" as const }));
+
+  useEffect(() => setSuggestionIndex(0), [suggestion, token?.query]);
+
+  useLayoutEffect(() => {
+    const root = composerRef.current;
+    if (!root || composicaoTecladoAtiva.current) return;
+    const cursorOffset = (selection: Selection | null) => {
+      if (!selection?.anchorNode || !root.contains(selection.anchorNode)) return draft.length;
+      const before = document.createRange();
+      before.selectNodeContents(root);
+      try { before.setEnd(selection.anchorNode, selection.anchorOffset); } catch { return draft.length; }
+      return before.toString().length;
+    };
+    const selection = window.getSelection();
+    const restaurarNoFim = restaurarCursorComposer.current;
+    const offset = restaurarNoFim ? draft.length : cursorOffset(selection);
+    root.replaceChildren(renderDraftComposer(draft));
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    let remaining = offset;
+    while (node && remaining > (node.textContent?.length ?? 0)) {
+      remaining -= node.textContent?.length ?? 0;
+      node = walker.nextNode();
+    }
+    const range = document.createRange();
+    if (restaurarNoFim) {
+      range.selectNodeContents(root);
+      range.collapse(false);
+      root.focus();
+      restaurarCursorComposer.current = false;
+    } else {
+      if (node) range.setStart(node, Math.min(remaining, node.textContent?.length ?? 0));
+      else range.selectNodeContents(root), range.collapse(false);
+      range.collapse(true);
+    }
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  }, [draft, agents]);
 
   const insertReference = (value: string) => {
     if (!token) return;
@@ -513,6 +686,68 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, extraCont
     textarea.current?.focus();
   };
 
+  const escolherSugestao = (index: number) => {
+    const item = suggestionItems[index];
+    if (!item) return;
+    if (item.kind === "agent" && item.agentId) {
+      const agent = agents.find((candidate) => candidate.id === item.agentId);
+      if (!token || !agent) return;
+      setSelectedAgentId(agent.id);
+      restaurarCursorComposer.current = true;
+      setDraft((current) => current.replace(/(?:^|\s)([@/])([^\s]*)$/, (match) => {
+        const prefix = match.startsWith(" ") ? " " : "";
+        return `${prefix}[[agent:${agent.id}]] `;
+      }));
+      setSuggestion(null);
+      return;
+    }
+    insertReference(item.label);
+    composerRef.current?.focus();
+  };
+
+  const textoDoDraft = (value: string) => value.replace(/\[\[agent:([^\]]+)\]\]/g, (_match, id: string) => {
+    const agent = agents.find((candidate) => candidate.id === id);
+    return agent ? `@${agent.name}` : "";
+  });
+
+  const atualizarDraftComposer = () => {
+    const root = composerRef.current;
+    if (!root) return;
+    const partes: string[] = [];
+    const ler = (node: Node) => {
+      if (node.nodeType === Node.TEXT_NODE) { partes.push(node.textContent ?? ""); return; }
+      if (!(node instanceof HTMLElement)) return;
+      if (node.dataset.agentId) { partes.push(`[[agent:${node.dataset.agentId}]]`); return; }
+      if (node.tagName === "BR") { partes.push("\n"); return; }
+      node.childNodes.forEach(ler);
+      if (node.tagName === "DIV" && node.nextSibling) partes.push("\n");
+    };
+    root.childNodes.forEach(ler);
+    setDraft(partes.join(""));
+  };
+
+  const renderDraftComposer = (value: string) => {
+    const fragment = document.createDocumentFragment();
+    const regex = /\[\[agent:([^\]]+)\]\]/g;
+    let ultimo = 0;
+    for (const match of value.matchAll(regex)) {
+      const index = match.index ?? 0;
+      if (index > ultimo) fragment.append(document.createTextNode(value.slice(ultimo, index)));
+      const agent = agents.find((candidate) => candidate.id === match[1]);
+      if (agent) {
+        const pill = document.createElement("span");
+        pill.className = "chat-agent-pill";
+        pill.dataset.agentId = agent.id;
+        pill.contentEditable = "false";
+        pill.textContent = `${agent.avatar && !agent.avatar.startsWith("data:") ? ({ robot: "🤖", fox: "🦊", owl: "🦉", cat: "🐱", astronaut: "👩‍🚀", alien: "👽", plant: "🌱", lightning: "⚡️" } as Record<string, string>)[agent.avatar] ?? "" : ""} ${agent.name}`;
+        fragment.append(pill);
+      } else fragment.append(document.createTextNode(`@${match[1]}`));
+      ultimo = index + match[0].length;
+    }
+    if (ultimo < value.length) fragment.append(document.createTextNode(value.slice(ultimo)));
+    return fragment;
+  };
+
   const attachFiles = async () => {
     try {
       const selected = await invoke<string[]>("pick_files");
@@ -522,35 +757,93 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, extraCont
     }
   };
 
-  iniciarPedidoRef.current = async (prompt, agentId, isChatOnly) => {
-    imagensAntesDaExecucao.current = !isChatOnly && projetoAtual
-      ? { root: projetoAtual.root, paths: new Set((await listarImagensDoProjeto()).map((image) => image.path)) }
-      : null;
-    const contextualPrompt = extraContextAtual.current
-      ? `${extraContextAtual.current}\n\n${prompt}`
-      : prompt;
-    await iniciarExecucao(contextualPrompt, agentId, isChatOnly);
+  const pasteImages = async (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const imageItems = Array.from(event.clipboardData.items).filter((item) => item.kind === "file" && item.type.startsWith("image/"));
+    if (!imageItems.length) return;
+    event.preventDefault();
+    const pastedText = event.clipboardData.getData("text/plain");
+    if (pastedText) {
+      const target = event.currentTarget;
+      const start = target.selectionStart;
+      const end = target.selectionEnd;
+      setDraft((current) => `${current.slice(0, start)}${pastedText}${current.slice(end)}`);
+    }
+    try {
+      const added: string[] = [];
+      for (const item of imageItems) {
+        const image = item.getAsFile();
+        if (!image) continue;
+        if (image.size > 20 * 1024 * 1024) {
+          setError(t("Pasted images must be 20 MB or smaller."));
+          continue;
+        }
+        const bytes = Array.from(new Uint8Array(await image.arrayBuffer()));
+        const path = await salvarImagemColada(bytes, image.type, chatOnly, selectedAgentId ?? activeChatAgentId ?? undefined);
+        added.push(path);
+      }
+      if (added.length) setFiles((current) => [...new Set([...current, ...added])]);
+    } catch (cause) {
+      setError(textoDoErro(cause));
+    }
+  };
+
+  iniciarPedidoRef.current = async (prompt, agentId, isChatOnly, isPlanMode, attachments, runId = crypto.randomUUID()) => {
+    imagensAntesDaExecucao.current = isChatOnly
+      ? { root: "chat", paths: new Set((await invoke<FileEntry[]>("list_chat_images")).map((image) => image.path)), chatOnly: true, threadId: threadEmExecucao.current, runId }
+      : projetoAtual
+        ? { root: "chat", paths: new Set((await invoke<FileEntry[]>("list_chat_images")).map((image) => image.path)), chatOnly: false, threadId: threadEmExecucao.current, runId }
+        : null;
+    const instructions = !isPlanMode
+      ? "Responda como uma conversa direta. Não crie um plano de execução nem aguarde aprovação, a menos que o usuário peça claramente para planejar."
+      : "";
+    const contextualPrompt = [extraContextAtual.current, instructions, prompt].filter(Boolean).join("\n\n");
+    await iniciarExecucao(contextualPrompt, agentId, isChatOnly, isPlanMode, attachments, threadEmExecucao.current ?? undefined, runId);
   };
 
   proximoDaFilaRef.current = () => {
     const next = filaExecucao.current.shift();
-    if (!next) {
+      if (!next) {
+      threadEmExecucao.current = null;
       setRunning(false);
+      setAtividadeExecucao(null);
       return;
     }
-    const historico = next.chatOnly
-      ? mensagensAtuais.current
-        .filter((message) => message.role === "user" || (message.role === "assistant" && message.name !== t("Agork") && message.text.trim()))
-        .map((message) => `${message.role === "user" ? message.name || profile.name || t("Você") : message.name || t("Agork")}:\n${message.text}`)
-        .join("\n\n")
-      : "";
+    const historico = mensagensAtuais.current.filter((message) => message.id === next.threadId || message.threadId === next.threadId)
+        .filter((message) => message.role === "user" || (message.role === "assistant" && ((message.name !== t("Agork") && message.text.trim()) || message.images?.length)))
+        .map((message) => {
+          const imagens = message.images?.map((image) => {
+            if (image.root === "chat" || image.path.startsWith("/")) return image.path;
+            if (image.root === "attachment" && projetoAtual) return `${projetoAtual.root}/${image.path}`;
+            return `${image.root}/${image.path}`;
+          }) ?? [];
+          const origem = message.role === "user" ? "Imagens originais anexadas" : "Imagens geradas nesta resposta";
+          const anexos = imagens.length ? `\n${origem}:\n${imagens.map((path) => `- ${path}`).join("\n")}` : "";
+          return `${message.role === "user" ? message.name || profile.name || t("Você") : message.name || t("Agork")}:\n${message.text}${anexos}`;
+        })
+        .join("\n\n");
+    const anexosDaConversa = mensagensAtuais.current
+      .filter((message) => message.id === next.threadId || message.threadId === next.threadId)
+      .flatMap((message) => message.attachments ?? []);
+    const imagensDaConversa = mensagensAtuais.current
+      .filter((message) => message.id === next.threadId || message.threadId === next.threadId)
+      .flatMap((message) => message.images ?? [])
+      .filter((image) => image.root === "chat" || image.root === "attachment" || image.root === projetoAtual?.root)
+      .map((image) => {
+        if (image.root === "chat" || image.path.startsWith("/")) return image.path;
+        if (image.root === "attachment" && projetoAtual) return `${projetoAtual.root}/${image.path}`;
+        return `${image.root}/${image.path}`;
+      });
     const prompt = historico
-      ? `Você está dando continuidade a uma conversa compartilhada. O histórico abaixo pode incluir respostas e trabalho iniciado por outros agentes. Leia-o como contexto de continuidade, identifique o objetivo atual e o que já foi feito, e prossiga a partir daí sem repetir etapas concluídas. Se faltar informação, pergunte ao usuário.\n\nHistórico da conversa:\n${historico}\n\nNova mensagem do usuário:\n${next.request}`
+      ? `Você está continuando uma thread. Considere todo o histórico abaixo como o contexto desta thread. Ao editar imagens, diferencie claramente imagens originais anexadas e resultados gerados em cada resposta; use como base a imagem indicada pelo usuário ou a edição mais recente da mesma thread.\n\nHistórico da thread:\n${historico}\n\nNova mensagem do usuário:\n${next.request}`
       : next.request;
     setRunning(true);
-    void iniciarPedidoRef.current(prompt, next.selectedAgentId, next.chatOnly).catch((failure) => {
+    threadEmExecucao.current = next.threadId;
+    chatOnlyExecucao.current = next.chatOnly;
+    setAtividadeExecucao({ titulo: "Iniciando agente…", detalhe: next.attachments.length ? `Preparando ${next.attachments.length} arquivo(s) anexado(s)` : undefined });
+    void iniciarPedidoRef.current(prompt, next.selectedAgentId, next.chatOnly, next.planMode, [...new Set([...next.attachments, ...anexosDaConversa, ...imagensDaConversa])], next.runId).catch((failure) => {
       filaExecucao.current = [];
       setRunning(false);
+      setAtividadeExecucao(null);
       setError(textoDoErroAtual.current(failure));
     });
   };
@@ -574,16 +867,14 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, extraCont
   };
 
   const submit = async () => {
-    const text = draft.trim();
+    const text = textoDoDraft(draft).trim();
     if (!text && files.length === 0) return;
     if (!projetoAtual && !chatOnly) {
       setError(t("Abra um projeto antes de enviar uma mensagem."));
       return;
     }
-    const mentionedAgent = chatOnly
-      ? agents.find((agent) => new RegExp(`(?:^|\\s)@${agent.name.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&")}(?=$|\\s|[,!?;:.])`, "i").test(text))
-      : undefined;
-    const targetAgentId = (chatOnly ? mentionedAgent?.id ?? selectedAgentId ?? activeChatAgentId : undefined) ?? undefined;
+    const mentionedAgent = agents.find((agent) => new RegExp(`(?:^|\\s)@${agent.name.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&")}(?=$|\\s|[,!?;:.])`, "i").test(text));
+    const targetAgentId = mentionedAgent?.id ?? selectedAgentId ?? (chatOnly ? activeChatAgentId ?? (agents.length === 1 ? agents[0].id : undefined) : undefined) ?? undefined;
     if (chatOnly && !targetAgentId) {
       setError(t("Use @ para marcar o agente com quem deseja conversar."));
       return;
@@ -592,35 +883,68 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, extraCont
       setSelectedAgentId(targetAgentId);
       setActiveChatAgentId(targetAgentId);
     }
-    const request = [text, files.length ? `\n\n${t("Arquivos anexados:")}\n${files.map((file) => `- ${file}`).join("\n")}` : ""].join("").trim();
-    const historico = chatOnly
-      ? messages
-        .filter((message) => message.role === "user" || (message.role === "assistant" && message.name !== t("Agork") && message.text.trim()))
-        .map((message) => `${message.role === "user" ? message.name || profile.name || t("Você") : message.name || t("Agork")}:\n${message.text}`)
-        .join("\n\n")
-      : "";
-    const prompt = historico
-      ? `Você está dando continuidade a uma conversa compartilhada. O histórico abaixo pode incluir respostas e trabalho iniciado por outros agentes. Leia-o como contexto de continuidade, identifique o objetivo atual e o que já foi feito, e prossiga a partir daí sem repetir etapas concluídas. Se faltar informação, pergunte ao usuário.\n\nHistórico da conversa:\n${historico}\n\nNova mensagem do usuário:\n${request}`
-      : request;
-    setMessages((current) => [...current, { role: "user", text: request, avatar: avatarGuardavel(profile.avatar), name: profile.name }]);
+    const anexos = [...files];
+    const request = [text, anexos.length ? `\n\n${t("Arquivos anexados:")}\n${anexos.map((file) => `- ${file}`).join("\n")}` : ""].join("").trim();
+    // O chat de desenvolvimento sempre responde como conversa. Planos aprováveis
+    // pertencem ao workflow, não ao envio de mensagens do chat.
+    const usarPlano = false;
+    const threadId = threadRespostaId ?? crypto.randomUUID();
+    const runId = crypto.randomUUID();
+    const contextoThread = threadRespostaId ? messages.filter((message) => message.id === threadId || message.threadId === threadId) : [];
+    const anexosDaConversa = contextoThread.flatMap((message) => message.attachments ?? []);
+    const imagensDaConversa = chatOnly
+      ? contextoThread.flatMap((message) => message.images ?? []).filter((image) => image.root === "chat").map((image) => image.path)
+      : [];
+    const imagensAnexadas = anexos.filter((path) => /\.(?:png|jpe?g|gif|webp|bmp|avif)$/i.test(path)).map((path) => ({ root: "attachment", path }));
+    setMessages((current) => [...current, { id: threadRespostaId ? crypto.randomUUID() : threadId, threadId: threadRespostaId ?? undefined, role: "user", text: request, avatar: avatarGuardavel(profile.avatar), name: profile.name, images: imagensAnexadas.length ? imagensAnexadas : undefined, attachments: anexos.length ? anexos : undefined }]);
+    setThreadRespostaId(null);
     setDraft("");
     setFiles([]);
     setError(null);
     if (running) {
-      filaExecucao.current.push({ request, selectedAgentId: targetAgentId, chatOnly });
+      filaExecucao.current.push({ request, selectedAgentId: targetAgentId, chatOnly, planMode: usarPlano, attachments: [...new Set([...anexos, ...anexosDaConversa, ...imagensDaConversa])], threadId, runId });
+      setAtividadeExecucao({ titulo: "Mensagem na fila", detalhe: "A execução atual termina antes de iniciar esta solicitação." });
       return;
     }
     setRunning(true);
+    setAtividadeExecucao({ titulo: "Preparando execução…", detalhe: anexos.length ? `Preparando ${anexos.length} arquivo(s) anexado(s)` : undefined });
     try {
-      await iniciarPedidoRef.current(prompt, targetAgentId, chatOnly);
+      const pedido = { request, selectedAgentId: targetAgentId, chatOnly, planMode: usarPlano, attachments: [...new Set([...anexos, ...anexosDaConversa, ...imagensDaConversa])], threadId, runId };
+      filaExecucao.current.push(pedido);
+      threadEmExecucao.current = threadId;
+      chatOnlyExecucao.current = chatOnly;
+      proximoDaFilaRef.current();
     } catch (e) {
       setRunning(false);
+      setAtividadeExecucao(null);
       setError(textoDoErro(e));
     }
   };
 
   return (
-    <Box className={compact ? "chat-central chat-central--embedded" : "chat-central"}>
+    <Box
+      className={`${compact ? "chat-central chat-central--embedded" : "chat-central"}${projetoAtual?.appearance?.chatTheme ? " chat-central--project-theme" : ""}`}
+      style={projetoAtual?.appearance?.chatTheme ? {
+        "--agork-project-accent": ({ blue: "#228be6", cyan: "#15aabf", grape: "#be4bdb", green: "#40c057", orange: "#fd7e14", pink: "#e64980", red: "#fa5252", teal: "#12b886", violet: "#7950f2", yellow: "#fab005" } as const)[projetoAtual.appearance.color],
+      } as CSSProperties : undefined}
+    >
+      <Modal opened={atividadeAberta} onClose={() => setAtividadeAberta(false)} title={t("Alterações recentes nas threads")} size="lg" centered>
+        <Stack gap="lg">
+          <Box>
+            <Text size="sm" fw={600} mb="xs">{t("Arquivos alterados")}</Text>
+            {alteracoesRecentes.length ? <Stack gap="xs">{alteracoesRecentes.map(({ change, threadId }, index) => <Paper key={`${threadId}:${change.path}:${index}`} p="sm" withBorder radius="md">
+              <Group justify="space-between" gap="sm"><Text size="sm" fw={500} truncate>{change.path}</Text><Button size="compact-xs" variant="light" onClick={() => window.dispatchEvent(new CustomEvent("agork:thread-open", { detail: threadId }))}>{t("Abrir thread")}</Button></Group>
+              <Group gap="xs" mt={4}><Text size="xs" c="green">+{change.additions}</Text><Text size="xs" c="red">-{change.deletions}</Text></Group>
+              {change.diffAvailable !== false && <Box component="pre" className="chat-diff-code chat-activity-diff">{linhasDoDiff(change.original, change.updated).slice(0, 24).map((line, lineIndex) => <div key={lineIndex} className={`chat-diff-line chat-diff-line--${line.tipo}`}>{line.tipo === "adicionada" ? "+ " : line.tipo === "removida" ? "− " : "  "}{line.texto || " "}</div>)}</Box>}
+            </Paper>)}</Stack> : <Text size="sm" c="dimmed">{t("Nenhum arquivo alterado ainda.")}</Text>}
+          </Box>
+          <Box>
+            <Text size="sm" fw={600} mb="xs">{t("Imagens criadas ou editadas")}</Text>
+            {imagensRecentes.length ? <Group gap="sm" wrap="wrap">{imagensRecentes.map((image, index) => <UnstyledButton key={`${image.root}:${image.path}:${index}`} className="chat-activity-image" onClick={() => setImagemAtividade(image.path)}><MiniaturaAnexo path={image.path} tamanho={90} projeto={image.root === projetoAtual?.root} /><Text size="xs" truncate title={image.path}>{image.path.split(/[\\/]/).at(-1)}</Text></UnstyledButton>)}</Group> : <Text size="sm" c="dimmed">{t("Nenhuma imagem criada ou editada ainda.")}</Text>}
+          </Box>
+        </Stack>
+      </Modal>
+      <Modal opened={imagemAtividade !== null} onClose={() => setImagemAtividade(null)} title={imagemAtividade?.split(/[\\/]/).at(-1)} size="xl" centered><Box className="chat-activity-image-full">{imagemAtividade && <ImagemCarregavel source={imagemAtividade} alt={imagemAtividade.split(/[\\/]/).at(-1) ?? "Imagem"} escopo={messages.some((message) => message.images?.some((image) => image.path === imagemAtividade && image.root === projetoAtual?.root)) ? "projeto" : "externa"} />}</Box></Modal>
       <ScrollArea className="chat-central__history" type="auto" offsetScrollbars>
         {messages.length === 0 ? (
           <Stack className="chat-central__welcome" align="center" gap="sm">
@@ -630,24 +954,19 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, extraCont
           </Stack>
         ) : (
           <Stack className="chat-central__messages" gap="lg">
-            {messages.map((message, index) => {
+            {threads.map((thread) => {
+              const message = thread.messages[0];
+              const index = messages.indexOf(message);
+              const replies = thread.messages.slice(1);
+              const aberta = threadAbertaId === thread.id;
               const agent = agenteDaMensagem(message);
-              const avatar = avatarDaMensagem(message);
               const model = message.model ?? agent?.model;
               const tool = message.tool ?? agent?.tool;
               const role = message.agentRole ?? agent?.role;
               const toolLabel = FERRAMENTAS.find((item) => item.valor === tool)?.rotulo ?? tool;
-              const avatarContent = (
-                <Avatar size={28} radius="xl" color={message.role === "user" ? "blue" : "grape"} src={avatar?.startsWith("data:image/") ? avatar : undefined}>
-                  {message.role === "user"
-                    ? message.name?.trim().slice(0, 1).toUpperCase() || <IconUser size={16} />
-                    : avatar && !avatar.startsWith("data:image/")
-                      ? ({ robot: "🤖", fox: "🦊", owl: "🦉", cat: "🐱", astronaut: "👩‍🚀", alien: "👽", plant: "🌱", lightning: "⚡️" } as Record<string, string>)[avatar] ?? message.name?.slice(0, 1).toUpperCase()
-                      : message.name?.slice(0, 1).toUpperCase()}
-                </Avatar>
-              );
+              const avatarContent = avatarVisual(message);
               return (
-              <Paper key={index} className={`chat-message chat-message--${message.role}`} p="md" radius="lg">
+              <Paper component="blockquote" key={index} className={`chat-message chat-message--${message.role}`}>
                 <Group justify="space-between" gap={6} mb={6}>
                   <Group gap={6}>
                   {agent ? (
@@ -659,11 +978,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, extraCont
                       </Popover.Target>
                       <Popover.Dropdown className="chat-agent-card">
                         <Stack gap="sm" align="center">
-                          <Avatar size={56} radius="xl" color="grape" src={avatar?.startsWith("data:image/") ? avatar : undefined}>
-                            {avatar && !avatar.startsWith("data:image/")
-                              ? ({ robot: "🤖", fox: "🦊", owl: "🦉", cat: "🐱", astronaut: "👩‍🚀", alien: "👽", plant: "🌱", lightning: "⚡️" } as Record<string, string>)[avatar] ?? message.name?.slice(0, 1).toUpperCase()
-                              : message.name?.slice(0, 1).toUpperCase()}
-                          </Avatar>
+                          {avatarVisual(message, 56)}
                           <Text fw={600} ta="center">{message.name}</Text>
                         </Stack>
                         <Stack gap="xs" mt="md">
@@ -676,17 +991,18 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, extraCont
                   ) : avatarContent}
                   <Text size="xs" c="dimmed">{message.role === "user" ? message.name || t("Você") : message.name || t("Agork")}</Text>
                   </Group>
-                  <ActionIcon variant="subtle" color="red" size="sm" aria-label={t("Excluir mensagem")} onClick={() => setMessages((current) => current.filter((_, messageIndex) => messageIndex !== index))}>
+                  <ActionIcon variant="subtle" color="red" size="sm" aria-label={t("Excluir mensagem")} onClick={() => setMessages((current) => current.filter((item, messageIndex) => messageIndex !== index && item.id !== thread.id && item.threadId !== thread.id))}>
                     <IconTrash size={14} />
                   </ActionIcon>
                 </Group>
-                {message.role === "assistant" ? <TextoFormatado text={message.text} temProjeto={Boolean(projetoAtual)} /> : <Text size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "break-word", wordBreak: "normal" }}>{message.text}</Text>}
+                {message.role === "assistant" ? <TextoFormatado text={message.text} temProjeto={Boolean(projetoAtual)} /> : <Text size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "break-word", wordBreak: "normal" }}>{textoVisivelDaMensagem(message.text)}</Text>}
+                {message.images?.filter((image) => image.root === "attachment").map((image) => <MiniaturaAnexo key={image.path} path={image.path} />)}
                 {!chatOnly && message.changes && message.changes.length > 0 && <ChangesCard changes={message.changes} onUndo={async () => {
                   await restaurarArquivos(message.changes!);
                   setMessages((current) => current.map((item, messageIndex) => messageIndex === index ? { ...item, changes: undefined } : item));
                   listarDiretorio("").then((entries) => setProjectFiles(entries.filter((entry) => !entry.isDir))).catch(() => {});
                 }} />}
-                {message.images?.filter((image) => image.root === projetoAtual?.root).map((image) => <ImagemDoProjeto key={`${image.root}:${image.path}`} path={image.path} />)}
+                {message.images?.filter((image) => image.root === projetoAtual?.root || image.root === "chat").map((image) => <ImagemDoProjeto key={`${image.root}:${image.path}`} path={image.path} />)}
                 {message.tools && message.tools.length > 0 && (
                   <Accordion className="chat-tool-accordion" variant="default" radius="md" mt="sm">
                     <Accordion.Item value="tools">
@@ -710,6 +1026,22 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, extraCont
                     </Accordion.Item>
                   </Accordion>
                 )}
+                <Group className="chat-thread-actions">
+                  <Button size="compact-xs" variant={aberta ? "light" : "subtle"} leftSection={<IconMessageCircle size={14} />} onClick={() => setThreadAbertaId(aberta ? null : thread.id)}>
+                    {aberta ? t("Fechar thread") : t("Abrir thread")} · {replies.length}
+                  </Button>
+                  {aberta && <Button size="compact-xs" variant="subtle" leftSection={<IconArrowBackUp size={14} />} onClick={() => { setThreadRespostaId(thread.id); composerRef.current?.focus(); }}>{t("Responder nesta thread")}</Button>}
+                </Group>
+                {aberta && replies.map((reply) => {
+                  const replyIndex = messages.indexOf(reply);
+                  return <Paper key={reply.id ?? replyIndex} p="sm" ml="md" withBorder radius="md" className={`chat-message chat-message--${reply.role}`}>
+                    <Group justify="space-between" gap={6} mb={6}><Group gap={6}><>{avatarVisual(reply, 24)}<Text size="xs" c="dimmed">{reply.name || (reply.role === "user" ? t("Você") : t("Agork"))}</Text></></Group><ActionIcon variant="subtle" color="red" size="sm" aria-label={t("Excluir mensagem")} onClick={() => setMessages((current) => current.filter((_, messageIndex) => messageIndex !== replyIndex))}><IconTrash size={14} /></ActionIcon></Group>
+                    {reply.role === "assistant" ? <TextoFormatado text={reply.text} temProjeto={Boolean(projetoAtual)} /> : <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>{textoVisivelDaMensagem(reply.text)}</Text>}
+                    {reply.images?.filter((image) => image.root === "attachment").map((image) => <MiniaturaAnexo key={image.path} path={image.path} />)}
+                    {!chatOnly && reply.changes?.length ? <ChangesCard changes={reply.changes} onUndo={async () => { await restaurarArquivos(reply.changes!); setMessages((current) => current.map((item, messageIndex) => messageIndex === replyIndex ? { ...item, changes: undefined } : item)); }} /> : null}
+                    {reply.images?.filter((image) => image.root === projetoAtual?.root || image.root === "chat").map((image) => <ImagemDoProjeto key={`${image.root}:${image.path}`} path={image.path} />)}
+                  </Paper>;
+                })}
               </Paper>
               );
             })}
@@ -718,13 +1050,28 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, extraCont
         {running && (
           <Group className="chat-central__activity" gap="xs" role="status" aria-live="polite">
             <Loader size={16} color="blue" />
-            <Text size="sm" c="dimmed">{t("Processando…")}</Text>
+            <Stack gap={0}>
+              <Text size="sm" c="dimmed">{atividadeExecucao?.titulo ?? "Iniciando agente…"}</Text>
+              {atividadeExecucao?.detalhe && <Text size="xs" c="dimmed">{atividadeExecucao.detalhe}</Text>}
+            </Stack>
           </Group>
         )}
         <div ref={fimDoHistorico} aria-hidden="true" />
       </ScrollArea>
 
       <Box className="chat-central__composer-wrap">
+        {threadAberta && (
+          <Group className="chat-thread-reply-bar" justify="space-between" gap="xs" wrap="nowrap">
+            <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
+              {avatarVisual(threadAberta.messages[0], 22)}
+              <Text size="xs" truncate>{t("Thread aberta: {name}", { name: threadAberta.messages[0].name || (threadAberta.messages[0].role === "user" ? t("Você") : t("Agork")) })}</Text>
+            </Group>
+            <Group gap={4} wrap="nowrap">
+              <Button size="compact-xs" variant="light" leftSection={<IconArrowBackUp size={14} />} onClick={() => { setThreadRespostaId(threadAberta.id); composerRef.current?.focus(); }}>{t("Responder nesta thread")}</Button>
+              <ActionIcon size="sm" variant="subtle" aria-label={t("Fechar thread")} onClick={() => { setThreadAbertaId(null); setThreadRespostaId((current) => current === threadAberta.id ? null : current); }}><IconX size={14} /></ActionIcon>
+            </Group>
+          </Group>
+        )}
         {error && <Alert color="red" mb="sm" withCloseButton onClose={() => setError(null)}>{error}</Alert>}
         {pendingPlan !== null && (
           <Paper className="chat-approval" p="sm" radius="lg" withBorder mb="sm">
@@ -766,30 +1113,44 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, extraCont
           {files.length > 0 && (
             <Group gap="xs" mb="xs" wrap="wrap">
               {files.map((file) => (
-                <Button key={file} size="compact-xs" variant="light" leftSection={<IconFile size={13} />} onClick={() => setFiles((current) => current.filter((item) => item !== file))}>
-                  {file.split(/[\\/]/).at(-1)} ×
-                </Button>
+                /\.(?:png|jpe?g|gif|webp|bmp|avif)$/i.test(file)
+                  ? <Box key={file} className="chat-attachment-preview"><MiniaturaAnexo path={file} /><ActionIcon className="chat-attachment-preview__remove" size="xs" color="red" variant="filled" aria-label={t("Remover anexo")} onClick={() => setFiles((current) => current.filter((item) => item !== file))}><IconX size={12} /></ActionIcon></Box>
+                  : <Button key={file} size="compact-xs" variant="light" leftSection={<IconFile size={13} />} onClick={() => setFiles((current) => current.filter((item) => item !== file))}>{file.split(/[\\/]/).at(-1)} ×</Button>
               ))}
             </Group>
           )}
-          <Textarea
-            ref={textarea}
-            className="chat-composer__input"
-            variant="unstyled"
-            autosize
-            minRows={2}
-            maxRows={8}
-            placeholder={chatOnly ? t("Escreva sua mensagem e use @ para escolher um agente…") : projetoAtual ? t("Envie uma mensagem para o Agork…") : t("Abra um projeto para começar")}
-            value={draft}
-            onChange={(event) => setDraft(event.currentTarget.value)}
+          <Box
+            ref={composerRef}
+            className="chat-composer__input chat-composer__editable"
+            contentEditable={Boolean(projetoAtual || chatOnly) && eventsReady}
+            suppressContentEditableWarning
+            role="textbox"
+            aria-multiline="true"
+            data-placeholder={chatOnly ? t("Escreva sua mensagem e use @ para escolher um agente…") : projetoAtual ? t("Envie uma mensagem para o Agork…") : t("Abra um projeto para começar")}
+            onInput={atualizarDraftComposer}
+            onCompositionStart={() => { composicaoTecladoAtiva.current = true; }}
+            onCompositionEnd={() => {
+              composicaoTecladoAtiva.current = false;
+              atualizarDraftComposer();
+            }}
+            onPaste={(event) => void pasteImages(event as unknown as ClipboardEvent<HTMLTextAreaElement>)}
             onKeyDown={(event) => {
+              if (suggestion && suggestionItems.length > 0 && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+                event.preventDefault();
+                setSuggestionIndex((current) => (current + (event.key === "ArrowDown" ? 1 : -1) + suggestionItems.length) % suggestionItems.length);
+                return;
+              }
+              if (suggestion && suggestionItems.length > 0 && event.key === "Enter" && !event.shiftKey) {
+                event.preventDefault();
+                escolherSugestao(suggestionIndex);
+                return;
+              }
               if (event.key === "Enter" && !event.shiftKey && !suggestion) {
                 event.preventDefault();
                 void submit();
               }
               if (event.key === "Escape") setSuggestion(null);
             }}
-            disabled={(!projetoAtual && !chatOnly) || !eventsReady}
           />
 
           {suggestion && token && (
@@ -798,16 +1159,16 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, extraCont
               <ScrollArea mah={220} type="auto">
                 <Stack gap={2}>
                   {suggestion === "file" && agentMatches.length > 0 && <Text px="sm" pt="xs" size="xs" c="dimmed">{t("Agentes")}</Text>}
-                  {suggestion === "file" && agentMatches.slice(0, 8).map((agent) => (
-                    <Button key={agent.id} variant="subtle" color="gray" justify="flex-start" size="compact-sm" leftSection={<IconUser size={15} />} onMouseDown={(event) => event.preventDefault()} onClick={() => { setSelectedAgentId(agent.id); insertReference(agent.name); }}>
+                  {suggestion === "file" && agentMatches.slice(0, 8).map((agent, index) => (
+                    <Button key={agent.id} variant={suggestionIndex === index ? "light" : "subtle"} color="gray" justify="flex-start" size="compact-sm" leftSection={<IconUser size={15} />} onMouseDown={(event) => event.preventDefault()} onMouseEnter={() => setSuggestionIndex(index)} onClick={() => escolherSugestao(index)}>
                       {agent.name}<Text size="xs" c="dimmed" ml="xs">{agent.model}</Text>
                     </Button>
                   ))}
-                  {suggestion === "file" && fileMatches.length > 0 && <Text px="sm" pt="xs" size="xs" c="dimmed">{t("Arquivos do projeto")}</Text>}
-                  {suggestion === "file" ? fileMatches.slice(0, 8).map((file) => (
-                    <Button key={file.path} variant="subtle" color="gray" justify="flex-start" size="compact-sm" leftSection={<IconFile size={15} />} onMouseDown={(event) => event.preventDefault()} onClick={() => insertReference(file.path)}>{file.path}</Button>
-                  )) : skillMatches.slice(0, 8).map((skill) => (
-                    <Button key={skill.name} variant="subtle" color="gray" justify="flex-start" size="compact-sm" leftSection={<IconSlash size={15} />} onMouseDown={(event) => event.preventDefault()} onClick={() => insertReference(skill.name)}>{skill.name}<Text size="xs" c="dimmed" ml="xs">{skill.description}</Text></Button>
+                  {suggestion === "file" && fileMatches.length > 0 && <Text px="sm" pt="xs" size="xs" c="dimmed">{t("Arquivos e diretórios do projeto")}</Text>}
+                  {suggestion === "file" ? fileMatches.slice(0, 8).map((file, index) => (
+                    <Button key={file.path} variant={suggestionIndex === agentMatches.slice(0, 8).length + index ? "light" : "subtle"} color="gray" justify="flex-start" size="compact-sm" leftSection={file.isDir ? <IconFolder size={15} /> : <IconFile size={15} />} onMouseDown={(event) => event.preventDefault()} onMouseEnter={() => setSuggestionIndex(agentMatches.slice(0, 8).length + index)} onClick={() => insertReference(file.path)}>{file.path}{file.isDir && <Text size="xs" c="dimmed" ml="xs">{t("Diretório")}</Text>}</Button>
+                  )) : skillMatches.slice(0, 8).map((skill, index) => (
+                    <Button key={skill.name} variant={suggestionIndex === index ? "light" : "subtle"} color="gray" justify="flex-start" size="compact-sm" leftSection={<IconSlash size={15} />} onMouseDown={(event) => event.preventDefault()} onMouseEnter={() => setSuggestionIndex(index)} onClick={() => insertReference(skill.name)}>{skill.name}<Text size="xs" c="dimmed" ml="xs">{skill.description}</Text></Button>
                   ))}
                   {((suggestion === "file" && fileMatches.length === 0 && agentMatches.length === 0) || (suggestion === "skill" && skillMatches.length === 0)) && <Text px="sm" py="xs" size="sm" c="dimmed">{t("Nenhum resultado encontrado")}</Text>}
                 </Stack>
@@ -817,23 +1178,24 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, extraCont
 
           <Group justify="space-between" mt="xs">
             <Group gap={4}>
-              <ActionIcon variant="subtle" color="gray" aria-label={t("Anexar arquivos")} onClick={() => void attachFiles()} disabled={!projetoAtual || chatOnly}>
+              <ActionIcon variant="subtle" color="gray" aria-label={t("Anexar arquivos")} onClick={() => void attachFiles()} disabled={!chatOnly && !projetoAtual}>
                 <IconPaperclip size={18} />
               </ActionIcon>
               <Menu shadow="md" width={230}>
                 <Menu.Target><ActionIcon variant="subtle" color="gray" aria-label={t("Inserir referência")}><IconPlus size={18} /></ActionIcon></Menu.Target>
                 <Menu.Dropdown>
-                  <Menu.Item leftSection={<IconAt size={16} />} onClick={() => { setDraft((current) => `${current}${current && !current.endsWith(" ") ? " " : ""}@`); textarea.current?.focus(); }}>{t("Referenciar arquivo")}</Menu.Item>
-                  <Menu.Item leftSection={<IconSlash size={16} />} onClick={() => { setDraft((current) => `${current}${current && !current.endsWith(" ") ? " " : ""}/`); textarea.current?.focus(); }}>{t("Usar uma skill")}</Menu.Item>
+                  <Menu.Item leftSection={<IconAt size={16} />} onClick={() => { setDraft((current) => `${current}${current && !current.endsWith(" ") ? " " : ""}@`); composerRef.current?.focus(); }}>{t("Referenciar arquivo")}</Menu.Item>
+                  <Menu.Item leftSection={<IconSlash size={16} />} onClick={() => { setDraft((current) => `${current}${current && !current.endsWith(" ") ? " " : ""}/`); composerRef.current?.focus(); }}>{t("Usar uma skill")}</Menu.Item>
                 </Menu.Dropdown>
               </Menu>
-              <Text size="xs" c="dimmed">{t("@ arquivos · / skills")}</Text>
+              <Text size="xs" c="dimmed">{threadRespostaId ? `${t("Respondendo na thread")} · ${t("@ arquivos · / skills")}` : t("@ arquivos · / skills")}</Text>
             </Group>
-            {running && !draft.trim() && files.length === 0 ? (
+            {running && (
               <ActionIcon color="red" variant="subtle" aria-label={t("Parar")} onClick={() => { filaExecucao.current = []; void cancelarExecucao().catch((e) => setError(textoDoErro(e))); }}>
                 <IconPlayerStop size={18} />
               </ActionIcon>
-            ) : (
+            )}
+            {(!running || draft.trim() || files.length > 0) && (
               <ActionIcon color="blue" variant="filled" aria-label={t("Enviar")} onClick={() => void submit()} disabled={(!draft.trim() && files.length === 0) || !eventsReady}>
                 <IconSend2 size={18} />
               </ActionIcon>

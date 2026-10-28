@@ -26,7 +26,7 @@ use agork_core::{
 };
 use serde_json::Value;
 
-use crate::process::{check_status, find_executable, run_streaming, ProcessResult};
+use crate::process::{check_status, command_for_agent, run_streaming_with_env, ProcessResult, ScopedAntigravityMcpConfig};
 
 /// Nome do executável do Antigravity no PATH.
 const PROGRAMA: &str = "agy";
@@ -44,15 +44,21 @@ impl AgentRunner for AntigravityRunner {
         request: &RunRequest,
         on_event: &mut dyn FnMut(AgentEvent),
     ) -> Result<RunOutcome, RunError> {
-        let programa = find_executable(PROGRAMA, Tool::Antigravity)?;
-        let args = build_args(request);
+        let _mcp_config = if request.mcp_servers.is_empty() {
+            None
+        } else {
+            Some(ScopedAntigravityMcpConfig::install(&request.working_dir, &request.mcp_servers)?)
+        };
+        let mcp_env = _mcp_config.as_ref().map(ScopedAntigravityMcpConfig::environment).unwrap_or_default();
+        let (programa, args) = command_for_agent(PROGRAMA, &build_args(request), Tool::Antigravity)?;
         let mut acumulador = Acumulador::default();
 
-        let resultado = run_streaming(
+        let resultado = run_streaming_with_env(
             &programa,
             &args,
             &request.working_dir,
             &request.cancel,
+            &mcp_env,
             |linha| {
                 for evento in parse_line(linha) {
                     if acumulador.registrar(&evento) {
@@ -76,6 +82,20 @@ pub fn build_args(request: &RunRequest) -> Vec<String> {
         "--mode".to_owned(),
         modo(request.permission).to_owned(),
     ];
+    // Inclui a raiz ativa na lista de diretórios que o Antigravity pode editar.
+    args.push("--add-dir".to_owned());
+    args.push(request.working_dir.display().to_string());
+
+    for marcador in ["Pasta temporária dos anexos:", "Pasta temporária para resultados de imagem:"] {
+        if let Some(diretorio) = request.prompt.lines().find_map(|linha| {
+            let caminho = linha.trim().strip_prefix(marcador)?.trim();
+            let path = std::path::Path::new(caminho);
+            (path.is_absolute() && path.is_dir()).then(|| caminho.to_owned())
+        }) {
+            args.push("--add-dir".to_owned());
+            args.push(diretorio);
+        }
+    }
 
     if !request.model.trim().is_empty() {
         args.push("--model".to_owned());
@@ -399,6 +419,7 @@ mod tests {
             prompt: "Revise o módulo".to_owned(),
             working_dir: PathBuf::from("/tmp/projeto"),
             session_id: sessao.map(str::to_owned),
+            mcp_servers: Vec::new(),
             cancel: Arc::new(AtomicBool::new(false)),
         }
     }
