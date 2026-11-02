@@ -11,6 +11,8 @@ export const projetoAtual = () => invoke<ProjectInfo | null>("current_project");
 export const abrirProjetoPorCaminho = (path: string) =>
   invoke<ProjectInfo>("open_project", { path });
 
+export const criarProjetoGoogleDrive = () => invoke<ProjectInfo>("google_drive_create_project");
+
 export const criarProjetoEm = (parent: string, name: string) =>
   invoke<ProjectInfo>("create_project", { parent, name });
 
@@ -34,5 +36,14 @@ export const lerArquivo = (path: string) => invoke<string>("read_file", { path }
 
 export const gravarArquivo = (path: string, content: string) =>
   invoke<void>("write_file", { path, content });
+
+export const criarArquivoProjeto = (directory: string, name: string) =>
+  invoke<string>("create_project_file", { directory, name });
+
+export const excluirItemProjeto = (path: string) =>
+  invoke<void>("delete_project_item", { path });
+
+export const transferirItemProjeto = (source: string, destination: string, moveItem: boolean) =>
+  invoke<string>("transfer_project_item", { source, destination, moveItem });
 
 export const restaurarArquivos = (changes: FileChange[]) => invoke<void>("restore_files", { changes });

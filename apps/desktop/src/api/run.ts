@@ -4,7 +4,7 @@ import type { RunEvent } from "./types";
 
 // Progresso sai pelo evento run-event; start_run só confirma o início.
 export const iniciarExecucao = (request: string, selectedAgent?: string, chatOnly = false, planMode = false, attachments: string[] = [], threadId?: string, runId?: string) =>
-  invoke<void>("start_run", { request, selectedAgent: selectedAgent ?? null, chatOnly, planMode, attachments, threadId: threadId ?? null, runId: runId ?? null });
+  invoke<void>("start_run", { request, selectedAgent: selectedAgent ?? null, chatOnly, planMode, attachments, threadId: threadId ?? null, runId: runId ?? null, editorMode: false, editorWorkspaceRoot: null });
 
 // Responde à aprovação pendente do plano.
 export const decidirPlano = (approved: boolean, feedback: string) =>

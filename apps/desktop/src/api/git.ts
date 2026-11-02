@@ -58,6 +58,44 @@ export interface GitHubDashboard {
   repository: GitHubRepository;
   issues: GitHubIssue[];
   runs: GitHubRun[];
+  pullRequests: GitHubPullRequest[];
+}
+
+export interface GitHubPullRequest {
+  number: number;
+  title: string;
+  state: string;
+  url: string;
+  updatedAt: string | null;
+  author: { login: string } | null;
+  headRefName: string;
+  baseRefName: string;
+  isDraft: boolean;
+  mergedAt: string | null;
+}
+
+export interface GitBranch {
+  name: string;
+  isRemote: boolean;
+  isCurrent: boolean;
+  upstream: string | null;
+  commit: string;
+  subject: string;
+}
+
+export interface GitCommit {
+  hash: string;
+  shortHash: string;
+  parents: string[];
+  author: string;
+  date: string;
+  subject: string;
+}
+
+export interface GitHistory {
+  branches: GitBranch[];
+  commits: GitCommit[];
+  merges: GitCommit[];
 }
 
 export interface GitChange {
@@ -86,6 +124,7 @@ export const salvarConfiguracaoGit = (config: GitAuthConfig) =>
 export const escolherChaveSsh = () => invoke<string[] | null>("pick_ssh_private_key");
 export const carregarPainelGitHub = () => invoke<GitHubDashboard>("github_dashboard");
 export const carregarStatusDoRepositorio = () => invoke<GitRepositoryStatus>("git_repository_status");
+export const carregarHistoricoRepositorio = () => invoke<GitHistory>("git_repository_history");
 export const criarBranchGit = (name: string) => invoke<GitActionResult>("git_create_branch", { name });
 export const commitarAlteracoesGit = (message: string) => invoke<GitActionResult>("git_commit_changes", { message });
 export const enviarPushGit = () => invoke<GitActionResult>("git_push");

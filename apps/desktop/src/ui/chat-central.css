@@ -77,21 +77,16 @@
   width: 100%;
   max-width: 100%;
   margin: 0;
-  padding: 6px 0 6px 16px;
+  padding: 6px 0;
   border: 0;
-  border-left: 3px solid var(--agork-chat-border, light-dark(#e0e3e8, #30343a));
+  border-left: 0;
   border-radius: 0;
   background: transparent;
   color: var(--agork-chat-text, var(--mantine-color-text));
 }
 
 .chat-message--user {
-  border-left-color: var(--agork-project-accent, var(--mantine-primary-color-filled));
   color: var(--mantine-color-text);
-}
-
-.chat-message--assistant {
-  border-left-color: var(--agork-project-accent, var(--mantine-color-grape-5));
 }
 
 .chat-central--project-theme :where(.mantine-Button-root[data-variant="filled"], .mantine-Button-root[data-variant="light"], .mantine-ActionIcon-root[data-variant="filled"], .mantine-ActionIcon-root[data-variant="light"]) {
@@ -151,14 +146,14 @@
   border: 1px solid var(--agork-chat-border, light-dark(#d9dde4, #3a3e44));
   border-radius: var(--mantine-radius-lg);
   background: var(--agork-chat-composer, light-dark(#fff, #202328));
-  box-shadow: 0 3px 14px light-dark(rgb(20 25 35 / 9%), rgb(0 0 0 / 24%));
+  box-shadow: none;
 }
 
 .chat-composer {
   position: relative;
   border-color: var(--agork-chat-border, light-dark(#d9dde4, #3a3e44));
   background: var(--agork-chat-composer, light-dark(#fff, #202328));
-  box-shadow: 0 8px 28px light-dark(rgb(20 25 35 / 9%), rgb(0 0 0 / 20%));
+  box-shadow: none;
 }
 
 .chat-composer__input textarea,

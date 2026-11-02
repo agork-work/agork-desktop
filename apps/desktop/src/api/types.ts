@@ -36,6 +36,7 @@ export interface Role {
 export interface ProjectInfo {
   name: string;
   root: string;
+  kind?: "local" | "google-drive";
   gitConfig: ProjectGitConfig | null;
   appearance: ProjectAppearance | null;
 }
@@ -126,6 +127,8 @@ export interface FileChange {
 
 export type RunEvent =
   | { kind: "log"; text: string }
+  // Pedaço do texto do modelo enquanto ele é gerado; junta-se ao anterior sem quebra de linha.
+  | { kind: "text-delta"; text: string }
   | { kind: "node-started"; nodeId: string; agentId: string | null }
   | { kind: "node-finished"; nodeId: string }
   | { kind: "agent"; id: string; name: string; avatar: string; model: string; tool: Tool | null; role: string }

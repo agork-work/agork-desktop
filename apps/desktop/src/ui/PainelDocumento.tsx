@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { ActionIcon, Alert, Group, NavLink, ScrollArea, Stack, Text, Textarea, Tooltip } from "@mantine/core";
+import { ActionIcon, Alert, Button, Group, NavLink, ScrollArea, Stack, Text, Textarea, Tooltip } from "@mantine/core";
 import { IconCheck, IconFile } from "@tabler/icons-react";
 import { gravarArquivo, lerArquivo, listarDiretorio } from "../api/project";
+import { VisualizadorMarkdown } from "./ChatCentral";
 import { useT, useTextoDoErro } from "./i18n";
 
 interface Props {
@@ -16,9 +17,12 @@ export function PainelDocumento({ caminho }: Props) {
   const [original, setOriginal] = useState("");
   const [erro, setErro] = useState<string | null>(null);
   const [planos, setPlanos] = useState<string[]>([]);
+  const [editandoMarkdown, setEditandoMarkdown] = useState(false);
+  const markdown = Boolean(caminho && /\.md$/i.test(caminho));
 
   useEffect(() => {
     if (!caminho) return;
+    setEditandoMarkdown(!/\.md$/i.test(caminho));
     lerArquivo(caminho)
       .then((conteudo) => {
         setTexto(conteudo);
@@ -67,20 +71,36 @@ export function PainelDocumento({ caminho }: Props) {
           {caminho}
           {alterado ? " •" : ""}
         </Text>
-        <Tooltip label={t("Salvar")}>
-          <ActionIcon variant="subtle" color="gray" aria-label={t("Salvar")} onClick={salvar} disabled={!alterado}>
-            <IconCheck size={16} />
-          </ActionIcon>
-        </Tooltip>
+        <Group gap="xs" wrap="nowrap">
+          {markdown && (
+            <Group gap={4} wrap="nowrap">
+              <Button size="compact-xs" variant={!editandoMarkdown ? "light" : "subtle"} onClick={() => setEditandoMarkdown(false)}>{t("Preview")}</Button>
+              <Button size="compact-xs" variant={editandoMarkdown ? "light" : "subtle"} onClick={() => setEditandoMarkdown(true)}>{t("Edit")}</Button>
+            </Group>
+          )}
+          {(!markdown || editandoMarkdown || alterado) && (
+            <Tooltip label={t("Salvar")}>
+              <ActionIcon variant="subtle" color="gray" aria-label={t("Salvar")} onClick={() => void salvar()} disabled={!alterado}>
+                <IconCheck size={16} />
+              </ActionIcon>
+            </Tooltip>
+          )}
+        </Group>
       </Group>
       {erro && <Alert color="red" variant="light">{erro}</Alert>}
-      <Textarea
-        value={texto}
-        onChange={(e) => setTexto(e.currentTarget.value)}
-        styles={{ root: { flex: 1, minHeight: 0 }, wrapper: { height: "100%" }, input: { height: "100%", fontFamily: "Menlo, monospace", fontSize: 13 } }}
-        style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}
-        autosize={false}
-      />
+      {markdown && !editandoMarkdown ? (
+        <ScrollArea flex={1} mih={0} type="auto">
+          <VisualizadorMarkdown text={texto} />
+        </ScrollArea>
+      ) : (
+        <Textarea
+          value={texto}
+          onChange={(e) => setTexto(e.currentTarget.value)}
+          styles={{ root: { flex: 1, minHeight: 0 }, wrapper: { height: "100%" }, input: { height: "100%", fontFamily: "Menlo, monospace", fontSize: 13 } }}
+          style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}
+          autosize={false}
+        />
+      )}
     </Stack>
   );
 }

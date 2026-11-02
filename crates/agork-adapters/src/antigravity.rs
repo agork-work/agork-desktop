@@ -1,13 +1,9 @@
 //! Adaptador da ferramenta antigravity, o CLI `agy` (ver o contrato em agork_core::runner).
 //!
-//! # Formato de saída: NÃO VALIDADO
+//! # Formato de saída
 //!
-//! O formato de `agy -p ... --output-format stream-json` não foi documentado nem observado. Só
-//! foram lidos `agy --help`, `agy models` e `agy changelog`, e nenhum prompt real foi executado
-//! para não consumir a cota do usuário. Por isso `parse_line` é um parser tolerante: procura
-//! campos comuns (id de conversa, texto, uso de tokens, erro, limite) e ignora o resto sem pânico.
-//! As fixtures dos testes são SUPOSIÇÕES. O formato real precisa ser validado com uma execução
-//! real do usuário, e então o parser deve ser ajustado a ele.
+//! O stream-json do `agy` usa `event` para identificar `init`, `step_update` e `result`.
+//! Deltas de texto ficam em `step_update.text_delta`; o resultado final contém status e erro.
 //!
 //! # Papel e skills
 //!
@@ -27,8 +23,7 @@ use agork_core::{
 use serde_json::Value;
 
 use crate::process::{
-    check_status, command_for_agent, run_streaming_with_env, ProcessResult,
-    ScopedAntigravityMcpConfig,
+    command_for_agent, run_streaming_with_env, ProcessResult, ScopedAntigravityMcpConfig,
 };
 
 /// Nome do executável do Antigravity no PATH.
@@ -155,9 +150,7 @@ fn montar_prompt(request: &RunRequest) -> String {
     partes.join("\n\n")
 }
 
-/// Interpreta uma linha do stdout do agy. Linhas inválidas ou desconhecidas viram lista vazia.
-///
-/// SUPOSIÇÃO: o formato real não foi validado (ver a documentação do módulo).
+/// Interpreta uma linha NDJSON do stdout do agy. Linhas inválidas ou desconhecidas viram lista vazia.
 pub fn parse_line(line: &str) -> Vec<AgentEvent> {
     let linha = line.trim();
     if linha.is_empty() {
@@ -171,13 +164,13 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
     }
 
     let tipo = valor
-        .get("type")
+        .get("event")
+        .or_else(|| valor.get("type"))
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_ascii_lowercase();
 
-    // Formato observado do agy 1.4.4: sessão, uso e texto ficam dentro de `step_update` ou
-    // `result`. Procura nesses objetos antes de olhar o nível de cima.
+    // A CLI aninha os dados de sessão, uso, texto e erro dentro de `step_update` ou `result`.
     let nucleo = ["step_update", "result"]
         .into_iter()
         .find_map(|chave| valor.get(chave).filter(|objeto| objeto.is_object()))
@@ -192,7 +185,7 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
     // Limite tem prioridade sobre erro, para não reportar a mesma falha duas vezes.
     let limite = encontrar_limite(&valor, &tipo);
     let erro = if limite.is_none() {
-        encontrar_erro(&valor, &tipo)
+        encontrar_erro(nucleo, &tipo).or_else(|| encontrar_erro(&valor, &tipo))
     } else {
         None
     };
@@ -380,7 +373,8 @@ impl Acumulador {
                 self.recebeu_resultado = true;
             }
             AgentEvent::Error(mensagem) => self.erro = Some(mensagem.clone()),
-            AgentEvent::Limit { .. } | AgentEvent::ToolUse { .. } => {}
+            AgentEvent::Limit { message } => self.erro = Some(message.clone()),
+            AgentEvent::ToolUse { .. } | AgentEvent::TextDelta(_) => {}
         }
         true
     }
@@ -394,21 +388,35 @@ impl Acumulador {
     }
 }
 
-/// Decide o resultado final a partir do acumulador e do término do processo.
-///
-/// - Com resultado reconhecido: devolve o `RunOutcome`, mesmo se o processo terminou com erro.
-/// - Sem resultado e com término com erro: `RunError::Failed`.
-/// - Sem resultado e com término limpo: `RunError::Protocol`, porque a saída não foi reconhecida.
-fn finalizar(acumulador: Acumulador, resultado: ProcessResult) -> Result<RunOutcome, RunError> {
+/// Decide o resultado final, priorizando erros do stream e o status de saída do processo.
+fn finalizar(mut acumulador: Acumulador, resultado: ProcessResult) -> Result<RunOutcome, RunError> {
+    if let Some(erro) = acumulador.erro.take() {
+        let stderr = if resultado.stderr.trim().is_empty() {
+            erro
+        } else {
+            format!("{erro}\n{}", resultado.stderr.trim())
+        };
+        return Err(RunError::Failed {
+            code: resultado
+                .status
+                .code()
+                .filter(|code| *code != 0)
+                .or(Some(1)),
+            stderr,
+        });
+    }
     if acumulador.recebeu_resultado {
         return Ok(acumulador.into_outcome());
     }
-    check_status(resultado)?;
-    let motivo = acumulador.erro.unwrap_or_else(|| {
-        "nenhum resultado reconhecido na saída do agy; o formato stream-json precisa ser validado"
-            .to_owned()
-    });
-    Err(RunError::Protocol(motivo))
+    if !resultado.status.success() {
+        return Err(RunError::Failed {
+            code: resultado.status.code(),
+            stderr: resultado.stderr,
+        });
+    }
+    Err(RunError::Protocol(
+        "nenhum resultado reconhecido na saída stream-json do agy".to_owned(),
+    ))
 }
 
 #[cfg(test)]
@@ -419,7 +427,7 @@ mod tests {
 
     use super::*;
 
-    // FIXTURES ABAIXO SÃO SUPOSIÇÕES sobre o formato do stream-json do agy, não observações reais.
+    // Fixtures abaixo validam o protocolo NDJSON do `agy`.
 
     fn pedido(permissao: PermissionMode, sessao: Option<&str>) -> RunRequest {
         RunRequest {
