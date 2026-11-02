@@ -397,18 +397,22 @@ fn finalizar(mut acumulador: Acumulador, resultado: ProcessResult) -> Result<Run
             format!("{erro}\n{}", resultado.stderr.trim())
         };
         return Err(RunError::Failed {
-            code: resultado.status.code().filter(|code| *code != 0).or(Some(1)),
+            code: resultado
+                .status
+                .code()
+                .filter(|code| *code != 0)
+                .or(Some(1)),
             stderr,
         });
+    }
+    if acumulador.recebeu_resultado {
+        return Ok(acumulador.into_outcome());
     }
     if !resultado.status.success() {
         return Err(RunError::Failed {
             code: resultado.status.code(),
             stderr: resultado.stderr,
         });
-    }
-    if acumulador.recebeu_resultado {
-        return Ok(acumulador.into_outcome());
     }
     Err(RunError::Protocol(
         "nenhum resultado reconhecido na saída stream-json do agy".to_owned(),

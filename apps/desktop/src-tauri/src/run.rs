@@ -259,10 +259,9 @@ pub fn iniciar(
                         summary: summary.clone(),
                     },
                 ),
-                EngineEvent::Agent(AgentEvent::TextDelta(text)) => emitir(
-                    &app,
-                    RunEvent::TextDelta { text: text.clone() },
-                ),
+                EngineEvent::Agent(AgentEvent::TextDelta(text)) => {
+                    emitir(&app, RunEvent::TextDelta { text: text.clone() })
+                }
                 _ => {
                     if let Some(evento) = evento_do_historico(&evento) {
                         emitir(&app, evento);

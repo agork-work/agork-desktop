@@ -44,7 +44,10 @@ struct BridgeRequest {
 /// Inicia o servidor em loopback e publica o endereço de sessão para o Agork Editor.
 pub fn start(app: AppHandle) -> Result<(), String> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|error| error.to_string())?;
-    let port = listener.local_addr().map_err(|error| error.to_string())?.port();
+    let port = listener
+        .local_addr()
+        .map_err(|error| error.to_string())?
+        .port();
     let token = uuid::Uuid::new_v4().to_string();
     let manifest_path = manifest_path()?;
     let manifest = BridgeManifest { port, token };
@@ -76,7 +79,9 @@ fn manifest_path() -> Result<PathBuf, String> {
 }
 
 fn write_manifest(path: &PathBuf, manifest: &BridgeManifest) -> Result<(), String> {
-    let parent = path.parent().ok_or_else(|| "caminho da ponte inválido".to_owned())?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| "caminho da ponte inválido".to_owned())?;
     fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     let temporary = parent.join("editor-bridge.json.tmp");
     let serialized = serde_json::to_vec(manifest).map_err(|error| error.to_string())?;
@@ -112,7 +117,9 @@ fn handle_connection(app: AppHandle, token: String, mut stream: TcpStream) {
             }
         }
         Ok(_) => json!({ "ok": false, "error": "pedido vazio ou muito grande" }),
-        Err(error) => json!({ "ok": false, "error": format!("não foi possível ler o pedido: {error}") }),
+        Err(error) => {
+            json!({ "ok": false, "error": format!("não foi possível ler o pedido: {error}") })
+        }
     };
     let mut response = serde_json::to_vec(&response).unwrap_or_else(|_| b"{\"ok\":false}".to_vec());
     response.push(b'\n');
@@ -124,7 +131,9 @@ fn token_matches(expected: &str, actual: &str) -> bool {
         && expected
             .bytes()
             .zip(actual.bytes())
-            .fold(0_u8, |difference, (left, right)| difference | (left ^ right))
+            .fold(0_u8, |difference, (left, right)| {
+                difference | (left ^ right)
+            })
             == 0
 }
 
@@ -136,12 +145,18 @@ fn handle_request(app: &AppHandle, request: BridgeRequest) -> Value {
             Err(error) => json!({ "ok": false, "error": error }),
         },
         "agents" if editor_consent_granted() => list_agents(app),
-        "agents" => json!({ "ok": false, "error": "o Agork Editor ainda não tem autorização para acessar os agentes" }),
+        "agents" => {
+            json!({ "ok": false, "error": "o Agork Editor ainda não tem autorização para acessar os agentes" })
+        }
         "settings" if editor_settings_consent_granted() => editor_settings(app),
         "settings" => request_editor_settings_consent(app),
-        "assist" if !editor_consent_granted() => json!({ "ok": false, "error": "o Agork Editor ainda não tem autorização para acessar os agentes" }),
+        "assist" if !editor_consent_granted() => {
+            json!({ "ok": false, "error": "o Agork Editor ainda não tem autorização para acessar os agentes" })
+        }
         "assist" => match (request.agent_id, request.prompt) {
-            (Some(agent_id), Some(prompt)) => run_assistance(app, agent_id, prompt, request.workspace_root, None),
+            (Some(agent_id), Some(prompt)) => {
+                run_assistance(app, agent_id, prompt, request.workspace_root, None)
+            }
             _ => json!({ "ok": false, "error": "agente ou instrução ausente" }),
         },
         _ => json!({ "ok": false, "error": "ação desconhecida" }),
@@ -158,7 +173,13 @@ fn handle_stream_request(app: &AppHandle, request: BridgeRequest, stream: &TcpSt
     let Ok(writer) = stream.try_clone() else {
         return json!({ "ok": false, "error": "não foi possível iniciar a transmissão da resposta" });
     };
-    run_assistance(app, agent_id, prompt, request.workspace_root, Some(Arc::new(Mutex::new(writer))))
+    run_assistance(
+        app,
+        agent_id,
+        prompt,
+        request.workspace_root,
+        Some(Arc::new(Mutex::new(writer))),
+    )
 }
 
 fn consent_path() -> Result<PathBuf, String> {
@@ -172,14 +193,20 @@ fn settings_consent_path() -> Result<PathBuf, String> {
 }
 
 fn editor_consent_granted() -> bool {
-    consent_path().ok().and_then(|path| fs::read_to_string(path).ok()).is_some_and(|value| value.trim() == "allowed")
+    consent_path()
+        .ok()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .is_some_and(|value| value.trim() == "allowed")
 }
 
 #[tauri::command]
 pub fn editor_bridge_set_consent(allowed: bool) -> Result<(), String> {
     let path = consent_path()?;
-    if let Some(parent) = path.parent() { fs::create_dir_all(parent).map_err(|error| error.to_string())?; }
-    fs::write(&path, if allowed { "allowed" } else { "denied" }).map_err(|error| error.to_string())?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    fs::write(&path, if allowed { "allowed" } else { "denied" })
+        .map_err(|error| error.to_string())?;
     if !allowed {
         if let Ok(settings_path) = settings_consent_path() {
             let _ = fs::write(settings_path, "denied");
@@ -188,7 +215,8 @@ pub fn editor_bridge_set_consent(allowed: bool) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|error| error.to_string())?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .map_err(|error| error.to_string())?;
     }
     Ok(())
 }
@@ -196,20 +224,29 @@ pub fn editor_bridge_set_consent(allowed: bool) -> Result<(), String> {
 #[tauri::command]
 pub fn editor_bridge_set_settings_consent(allowed: bool) -> Result<(), String> {
     let path = settings_consent_path()?;
-    if let Some(parent) = path.parent() { fs::create_dir_all(parent).map_err(|error| error.to_string())?; }
-    fs::write(&path, if allowed { "allowed" } else { "denied" }).map_err(|error| error.to_string())?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    fs::write(&path, if allowed { "allowed" } else { "denied" })
+        .map_err(|error| error.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|error| error.to_string())?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .map_err(|error| error.to_string())?;
     }
     Ok(())
 }
 
 fn request_editor_consent(app: &AppHandle) -> Value {
-    if let Ok(path) = consent_path() { let _ = fs::write(path, "pending"); }
+    if let Ok(path) = consent_path() {
+        let _ = fs::write(path, "pending");
+    }
     let request_id = uuid::Uuid::new_v4().to_string();
-    if app.emit("editor-access-request", json!({ "requestId": request_id })).is_err() {
+    if app
+        .emit("editor-access-request", json!({ "requestId": request_id }))
+        .is_err()
+    {
         return json!({ "ok": false, "error": "não foi possível mostrar o pedido de autorização no Agork" });
     }
     let deadline = std::time::Instant::now() + Duration::from_secs(300);
@@ -219,7 +256,9 @@ fn request_editor_consent(app: &AppHandle) -> Value {
             if let Ok(value) = fs::read_to_string(path) {
                 match value.trim() {
                     "allowed" => return json!({ "ok": true, "authorized": true }),
-                    "denied" => return json!({ "ok": false, "error": "o acesso do Agork Editor foi recusado" }),
+                    "denied" => {
+                        return json!({ "ok": false, "error": "o acesso do Agork Editor foi recusado" })
+                    }
                     _ => {}
                 }
             }
@@ -234,17 +273,28 @@ fn request_editor_consent(app: &AppHandle) -> Value {
 }
 
 fn editor_settings_consent_granted() -> bool {
-    settings_consent_path().ok().and_then(|path| fs::read_to_string(path).ok()).is_some_and(|value| value.trim() == "allowed")
+    settings_consent_path()
+        .ok()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .is_some_and(|value| value.trim() == "allowed")
 }
 
 fn request_editor_settings_consent(app: &AppHandle) -> Value {
     let Ok(path) = settings_consent_path() else {
         return json!({ "ok": false, "error": "não foi possível solicitar autorização para as preferências" });
     };
-    if let Some(parent) = path.parent() { let _ = fs::create_dir_all(parent); }
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
     let _ = fs::write(&path, "pending");
     let request_id = uuid::Uuid::new_v4().to_string();
-    if app.emit("editor-settings-access-request", json!({ "requestId": request_id })).is_err() {
+    if app
+        .emit(
+            "editor-settings-access-request",
+            json!({ "requestId": request_id }),
+        )
+        .is_err()
+    {
         return json!({ "ok": false, "error": "não foi possível mostrar o pedido de autorização no Agork" });
     }
     let deadline = std::time::Instant::now() + Duration::from_secs(300);
@@ -253,12 +303,17 @@ fn request_editor_settings_consent(app: &AppHandle) -> Value {
         if let Ok(value) = fs::read_to_string(&path) {
             match value.trim() {
                 "allowed" => return editor_settings(app),
-                "denied" => return json!({ "ok": false, "error": "a importação das preferências do Agork foi recusada" }),
+                "denied" => {
+                    return json!({ "ok": false, "error": "a importação das preferências do Agork foi recusada" })
+                }
                 _ => {}
             }
         }
         if std::time::Instant::now() >= next_reminder {
-            let _ = app.emit("editor-settings-access-request", json!({ "requestId": request_id }));
+            let _ = app.emit(
+                "editor-settings-access-request",
+                json!({ "requestId": request_id }),
+            );
             next_reminder = std::time::Instant::now() + Duration::from_secs(2);
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -313,7 +368,13 @@ fn editor_settings(app: &AppHandle) -> Value {
     })
 }
 
-fn run_assistance(app: &AppHandle, agent_id: String, prompt: String, workspace_root: Option<String>, stream_writer: Option<Arc<Mutex<TcpStream>>>) -> Value {
+fn run_assistance(
+    app: &AppHandle,
+    agent_id: String,
+    prompt: String,
+    workspace_root: Option<String>,
+    stream_writer: Option<Arc<Mutex<TcpStream>>>,
+) -> Value {
     if prompt.trim().is_empty() {
         return json!({ "ok": false, "error": "a instrução está vazia" });
     }
@@ -322,14 +383,18 @@ fn run_assistance(app: &AppHandle, agent_id: String, prompt: String, workspace_r
     let accumulated = response_text.clone();
     let writer = stream_writer.clone();
     let listener = app.listen(EVENTO_EXECUCAO, move |event| {
-        let Ok(value) = serde_json::from_str::<Value>(event.payload()) else { return; };
+        let Ok(value) = serde_json::from_str::<Value>(event.payload()) else {
+            return;
+        };
         match value.get("kind").and_then(Value::as_str) {
             Some("log") => {
                 if let Some(text) = value.get("text").and_then(Value::as_str) {
                     let mut streamed = String::new();
                     if let Ok(mut output) = accumulated.lock() {
                         for character in text.chars() {
-                            if output.len() + character.len_utf8() > LIMITE_RESPOSTA { break; }
+                            if output.len() + character.len_utf8() > LIMITE_RESPOSTA {
+                                break;
+                            }
                             output.push(character);
                             streamed.push(character);
                         }
@@ -337,7 +402,10 @@ fn run_assistance(app: &AppHandle, agent_id: String, prompt: String, workspace_r
                     if !streamed.is_empty() {
                         if let Some(writer) = &writer {
                             if let Ok(mut writer) = writer.lock() {
-                                let mut chunk = serde_json::to_vec(&json!({ "type": "chunk", "text": streamed })).unwrap_or_default();
+                                let mut chunk = serde_json::to_vec(
+                                    &json!({ "type": "chunk", "text": streamed }),
+                                )
+                                .unwrap_or_default();
                                 chunk.push(b'\n');
                                 let _ = writer.write_all(&chunk);
                             }
@@ -345,14 +413,23 @@ fn run_assistance(app: &AppHandle, agent_id: String, prompt: String, workspace_r
                     }
                 }
             }
-            Some("done") => { let _ = sender.send(value); }
+            Some("done") => {
+                let _ = sender.send(value);
+            }
             _ => {}
         }
     });
 
     let state = app.state::<AppState>();
     let started = commands::start_run(
-        app.clone(), state, prompt, Some(agent_id), true, true, Vec::new(), None,
+        app.clone(),
+        state,
+        prompt,
+        Some(agent_id),
+        true,
+        true,
+        Vec::new(),
+        None,
         Some(uuid::Uuid::new_v4().to_string()),
         true,
         workspace_root,
@@ -364,10 +441,15 @@ fn run_assistance(app: &AppHandle, agent_id: String, prompt: String, workspace_r
 
     let result = match receiver.recv_timeout(Duration::from_secs(600)) {
         Ok(event) if event.get("status").and_then(Value::as_str) == Some("completed") => {
-            let text = response_text.lock().map(|value| value.clone()).unwrap_or_default();
+            let text = response_text
+                .lock()
+                .map(|value| value.clone())
+                .unwrap_or_default();
             json!({ "ok": true, "text": text })
         }
-        Ok(event) => json!({ "ok": false, "error": event.get("text").and_then(Value::as_str).unwrap_or("a execução do agente não foi concluída") }),
+        Ok(event) => {
+            json!({ "ok": false, "error": event.get("text").and_then(Value::as_str).unwrap_or("a execução do agente não foi concluída") })
+        }
         Err(_) => json!({ "ok": false, "error": "o agente excedeu o tempo limite de 10 minutos" }),
     };
     app.unlisten(listener);

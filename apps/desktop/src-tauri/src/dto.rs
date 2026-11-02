@@ -102,7 +102,9 @@ pub struct ProjectInfoDto {
     pub appearance: Option<ProjectAppearance>,
 }
 
-fn tipo_projeto_local() -> String { "local".to_owned() }
+fn tipo_projeto_local() -> String {
+    "local".to_owned()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

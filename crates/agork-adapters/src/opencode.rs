@@ -167,7 +167,9 @@ mod tests {
         let args = build_args(&request("openai/gpt-6.1-sol#medium"));
         let variant = args.iter().position(|arg| arg == "--variant").unwrap();
         assert_eq!(args[variant + 1], "high");
-        assert!(args.windows(2).any(|pair| pair == ["--model", "openai/gpt-6.1-sol"]));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["--model", "openai/gpt-6.1-sol"]));
     }
 }
 

@@ -328,7 +328,9 @@ fn analisar_evento_parcial(valor: &Value, analise: &mut Analise) {
                 .and_then(Value::as_str)
                 .filter(|texto| !texto.is_empty())
             {
-                analise.eventos.push(AgentEvent::TextDelta(texto.to_string()));
+                analise
+                    .eventos
+                    .push(AgentEvent::TextDelta(texto.to_string()));
             }
         }
         _ => {}

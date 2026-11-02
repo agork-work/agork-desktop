@@ -91,7 +91,10 @@ pub fn save_chat_history(history: serde_json::Value) -> Result<(), ErroApp> {
 pub fn open_external_url(url: String) -> Result<(), ErroApp> {
     let parsed = reqwest::Url::parse(&url).map_err(erro_interno)?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-        return Err(ErroApp::new("url.invalid", "somente links HTTP e HTTPS podem ser abertos"));
+        return Err(ErroApp::new(
+            "url.invalid",
+            "somente links HTTP e HTTPS podem ser abertos",
+        ));
     }
     #[cfg(target_os = "macos")]
     let result = Command::new("open").arg(parsed.as_str()).spawn();
@@ -125,7 +128,13 @@ pub fn cache_editor_preferences(
     preferences: serde_json::Value,
 ) -> Result<(), ErroApp> {
     let mut snapshot = serde_json::Map::new();
-    for key in ["theme", "appFont", "appFontSize", "terminalFont", "terminalFontSize"] {
+    for key in [
+        "theme",
+        "appFont",
+        "appFontSize",
+        "terminalFont",
+        "terminalFontSize",
+    ] {
         if let Some(value) = preferences.get(key) {
             snapshot.insert(key.to_owned(), value.clone());
         }
@@ -1060,9 +1069,16 @@ fn carregar_historico_git(root: &Path) -> Result<GitHistoryDto, ErroApp> {
                 return None;
             }
             let is_remote = reference.starts_with("refs/remotes/");
-            let prefix = if is_remote { "refs/remotes/" } else { "refs/heads/" };
+            let prefix = if is_remote {
+                "refs/remotes/"
+            } else {
+                "refs/heads/"
+            };
             Some(GitBranchDto {
-                name: reference.strip_prefix(prefix).unwrap_or(reference).to_owned(),
+                name: reference
+                    .strip_prefix(prefix)
+                    .unwrap_or(reference)
+                    .to_owned(),
                 is_remote,
                 is_current: current == "*",
                 upstream: (!upstream.is_empty()).then(|| upstream.to_owned()),
@@ -1072,18 +1088,43 @@ fn carregar_historico_git(root: &Path) -> Result<GitHistoryDto, ErroApp> {
         })
         .collect();
 
-    let has_head = executar_git(root, &["rev-parse", "--verify", "HEAD"])?.status.success();
+    let has_head = executar_git(root, &["rev-parse", "--verify", "HEAD"])?
+        .status
+        .success();
     let commits = if has_head {
-        carregar_commits(root, &["log", "--all", "-n", "80", "--format=%H%x00%h%x00%P%x00%an%x00%aI%x00%s"])?
+        carregar_commits(
+            root,
+            &[
+                "log",
+                "--all",
+                "-n",
+                "80",
+                "--format=%H%x00%h%x00%P%x00%an%x00%aI%x00%s",
+            ],
+        )?
     } else {
         Vec::new()
     };
     let merges = if has_head {
-        carregar_commits(root, &["log", "--all", "--merges", "-n", "30", "--format=%H%x00%h%x00%P%x00%an%x00%aI%x00%s"])?
+        carregar_commits(
+            root,
+            &[
+                "log",
+                "--all",
+                "--merges",
+                "-n",
+                "30",
+                "--format=%H%x00%h%x00%P%x00%an%x00%aI%x00%s",
+            ],
+        )?
     } else {
         Vec::new()
     };
-    Ok(GitHistoryDto { branches, commits, merges })
+    Ok(GitHistoryDto {
+        branches,
+        commits,
+        merges,
+    })
 }
 
 fn carregar_commits(root: &Path, args: &[&str]) -> Result<Vec<GitCommitDto>, ErroApp> {
@@ -1098,7 +1139,12 @@ fn carregar_commits(root: &Path, args: &[&str]) -> Result<Vec<GitCommitDto>, Err
             Some(GitCommitDto {
                 hash: fields.next()?.to_owned(),
                 short_hash: fields.next()?.to_owned(),
-                parents: fields.next().unwrap_or_default().split_whitespace().map(str::to_owned).collect(),
+                parents: fields
+                    .next()
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect(),
                 author: fields.next()?.to_owned(),
                 date: fields.next()?.to_owned(),
                 subject: fields.next()?.to_owned(),
@@ -1275,9 +1321,7 @@ pub async fn git_repository_status(
 }
 
 #[tauri::command]
-pub async fn git_repository_history(
-    state: State<'_, AppState>,
-) -> Result<GitHistoryDto, ErroApp> {
+pub async fn git_repository_history(state: State<'_, AppState>) -> Result<GitHistoryDto, ErroApp> {
     let root = raiz_git_do_projeto(&state)?;
     tauri::async_runtime::spawn_blocking(move || carregar_historico_git(&root))
         .await
@@ -2359,11 +2403,20 @@ fn registrar_recente(state: &AppState, info: &ProjectInfoDto) -> Result<(), Erro
 #[tauri::command]
 pub fn list_projects(state: State<'_, AppState>) -> Result<Vec<ProjectInfoDto>, ErroApp> {
     let store = bloquear(&state.store)?;
-    let google_drive_enabled = store.setting("plugins.google_drive.enabled").map_err(erro_interno)?
+    let google_drive_enabled = store
+        .setting("plugins.google_drive.enabled")
+        .map_err(erro_interno)?
         .is_some_and(|value| value == "true");
-    Ok(ler_recentes(&store)?.into_iter().filter(|item| {
-        if item.kind == "google-drive" { google_drive_enabled } else { Path::new(&item.root).is_dir() }
-    }).collect())
+    Ok(ler_recentes(&store)?
+        .into_iter()
+        .filter(|item| {
+            if item.kind == "google-drive" {
+                google_drive_enabled
+            } else {
+                Path::new(&item.root).is_dir()
+            }
+        })
+        .collect())
 }
 
 /// Remove um projeto da lista de recentes sem apagar os arquivos do disco.
@@ -2800,8 +2853,14 @@ pub fn write_file(
 }
 
 #[tauri::command]
-pub fn create_project_file(state: State<'_, AppState>, directory: String, name: String) -> Result<String, ErroApp> {
-    com_projeto(&state, |projeto| files::criar_arquivo(projeto, &directory, &name))
+pub fn create_project_file(
+    state: State<'_, AppState>,
+    directory: String,
+    name: String,
+) -> Result<String, ErroApp> {
+    com_projeto(&state, |projeto| {
+        files::criar_arquivo(projeto, &directory, &name)
+    })
 }
 
 #[tauri::command]
@@ -2810,8 +2869,15 @@ pub fn delete_project_item(state: State<'_, AppState>, path: String) -> Result<(
 }
 
 #[tauri::command]
-pub fn transfer_project_item(state: State<'_, AppState>, source: String, destination: String, move_item: bool) -> Result<String, ErroApp> {
-    com_projeto(&state, |projeto| files::transferir_item(projeto, &source, &destination, move_item))
+pub fn transfer_project_item(
+    state: State<'_, AppState>,
+    source: String,
+    destination: String,
+    move_item: bool,
+) -> Result<String, ErroApp> {
+    com_projeto(&state, |projeto| {
+        files::transferir_item(projeto, &source, &destination, move_item)
+    })
 }
 
 #[tauri::command]
@@ -3113,9 +3179,14 @@ pub fn start_run(
         ));
     }
     let raiz = if let Some(workspace_root) = editor_workspace_root {
-        let caminho = PathBuf::from(workspace_root).canonicalize().map_err(erro_interno)?;
+        let caminho = PathBuf::from(workspace_root)
+            .canonicalize()
+            .map_err(erro_interno)?;
         if !caminho.is_dir() {
-            return Err(ErroApp::new("editor.workspace_invalid", "a pasta do projeto do Editor não está disponível"));
+            return Err(ErroApp::new(
+                "editor.workspace_invalid",
+                "a pasta do projeto do Editor não está disponível",
+            ));
         }
         caminho
     } else if chat_only && editor_mode {
@@ -3123,7 +3194,11 @@ pub fn start_run(
         // nunca herde silenciosamente o projeto atualmente aberto no Agork.
         let agente = selected_agent
             .as_deref()
-            .map(|id| id.chars().filter(|char| char.is_ascii_alphanumeric() || *char == '-').collect::<String>())
+            .map(|id| {
+                id.chars()
+                    .filter(|char| char.is_ascii_alphanumeric() || *char == '-')
+                    .collect::<String>()
+            })
             .filter(|id| !id.is_empty())
             .unwrap_or_else(|| "sem-agente".to_owned());
         pasta_de_arquivos_de_chat()

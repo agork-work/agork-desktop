@@ -372,17 +372,30 @@ pub fn criar_arquivo(projeto: &Project, pasta: &str, nome: &str) -> Result<Strin
     if nome.is_empty()
         || nome.contains(['/', '\\', '\0'])
         || nome_path.components().count() != 1
-        || !matches!(nome_path.components().next(), Some(std::path::Component::Normal(_)))
+        || !matches!(
+            nome_path.components().next(),
+            Some(std::path::Component::Normal(_))
+        )
     {
-        return Err(ErroApp::new("files.invalid_name", "informe um nome de arquivo válido"));
+        return Err(ErroApp::new(
+            "files.invalid_name",
+            "informe um nome de arquivo válido",
+        ));
     }
     let pasta_absoluta = resolver(projeto, pasta)?;
     let pasta_canonica = pasta_absoluta.canonicalize().map_err(erro_de_arquivo)?;
     if !pasta_canonica.starts_with(&projeto.root) || !pasta_canonica.is_dir() {
-        return Err(ErroApp::new("files.invalid_path", "a pasta de destino não é válida"));
+        return Err(ErroApp::new(
+            "files.invalid_path",
+            "a pasta de destino não é válida",
+        ));
     }
     let caminho = pasta_canonica.join(nome_path);
-    fs::OpenOptions::new().write(true).create_new(true).open(&caminho).map_err(erro_de_arquivo)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&caminho)
+        .map_err(erro_de_arquivo)?;
     Ok(projeto.display_path(&caminho))
 }
 
@@ -390,10 +403,15 @@ pub fn criar_arquivo(projeto: &Project, pasta: &str, nome: &str) -> Result<Strin
 pub fn excluir_item(projeto: &Project, caminho: &str) -> Result<(), ErroApp> {
     let absoluto = projeto.resolve(caminho).map_err(erro_texto_projeto)?;
     let metadados = fs::symlink_metadata(&absoluto).map_err(erro_de_arquivo)?;
-    let pai = absoluto.parent().ok_or_else(|| ErroApp::new("files.invalid_path", "caminho inválido"))?;
+    let pai = absoluto
+        .parent()
+        .ok_or_else(|| ErroApp::new("files.invalid_path", "caminho inválido"))?;
     let pai_canonico = pai.canonicalize().map_err(erro_de_arquivo)?;
     if !pai_canonico.starts_with(&projeto.root) {
-        return Err(ErroApp::new("files.invalid_path", "o caminho sai da pasta do projeto"));
+        return Err(ErroApp::new(
+            "files.invalid_path",
+            "o caminho sai da pasta do projeto",
+        ));
     }
     if metadados.file_type().is_symlink() || !metadados.is_dir() {
         fs::remove_file(absoluto).map_err(erro_de_arquivo)
@@ -403,25 +421,47 @@ pub fn excluir_item(projeto: &Project, caminho: &str) -> Result<(), ErroApp> {
 }
 
 /// Copia ou move um item para uma pasta existente do projeto, sem sobrescrever arquivos.
-pub fn transferir_item(projeto: &Project, origem: &str, destino: &str, mover: bool) -> Result<String, ErroApp> {
+pub fn transferir_item(
+    projeto: &Project,
+    origem: &str,
+    destino: &str,
+    mover: bool,
+) -> Result<String, ErroApp> {
     let origem_absoluta = projeto.resolve(origem).map_err(erro_texto_projeto)?;
     let destino_absoluto = resolver(projeto, destino)?;
     let origem_metadata = fs::symlink_metadata(&origem_absoluta).map_err(erro_de_arquivo)?;
     if origem_metadata.file_type().is_symlink() {
-        return Err(ErroApp::new("files.symlink_unsupported", "não é possível copiar ou recortar links simbólicos"));
+        return Err(ErroApp::new(
+            "files.symlink_unsupported",
+            "não é possível copiar ou recortar links simbólicos",
+        ));
     }
     let origem_canonica = origem_absoluta.canonicalize().map_err(erro_de_arquivo)?;
     let destino_canonico = destino_absoluto.canonicalize().map_err(erro_de_arquivo)?;
-    if !origem_canonica.starts_with(&projeto.root) || !destino_canonico.starts_with(&projeto.root) || !destino_canonico.is_dir() {
-        return Err(ErroApp::new("files.invalid_path", "origem ou destino fora do projeto"));
+    if !origem_canonica.starts_with(&projeto.root)
+        || !destino_canonico.starts_with(&projeto.root)
+        || !destino_canonico.is_dir()
+    {
+        return Err(ErroApp::new(
+            "files.invalid_path",
+            "origem ou destino fora do projeto",
+        ));
     }
     if origem_metadata.is_dir() && destino_canonico.starts_with(&origem_canonica) {
-        return Err(ErroApp::new("files.destination_inside_source", "não é possível mover uma pasta para dentro dela mesma"));
+        return Err(ErroApp::new(
+            "files.destination_inside_source",
+            "não é possível mover uma pasta para dentro dela mesma",
+        ));
     }
-    let nome = origem_canonica.file_name().ok_or_else(|| ErroApp::new("files.invalid_path", "caminho de origem inválido"))?;
+    let nome = origem_canonica
+        .file_name()
+        .ok_or_else(|| ErroApp::new("files.invalid_path", "caminho de origem inválido"))?;
     let caminho_final = destino_canonico.join(nome);
     if caminho_final.exists() {
-        return Err(ErroApp::new("files.already_exists", "já existe um item com esse nome no destino"));
+        return Err(ErroApp::new(
+            "files.already_exists",
+            "já existe um item com esse nome no destino",
+        ));
     }
     if mover {
         fs::rename(&origem_canonica, &caminho_final).map_err(erro_de_arquivo)?;
