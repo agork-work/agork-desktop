@@ -36,6 +36,10 @@ pub enum RunEvent {
     Log {
         text: String,
     },
+    /// Pedaço do texto do modelo enquanto ele é gerado; o frontend junta sem quebra de linha.
+    TextDelta {
+        text: String,
+    },
     NodeStarted {
         node_id: String,
         agent_id: Option<String>,
@@ -254,6 +258,10 @@ pub fn iniciar(
                         name: name.clone(),
                         summary: summary.clone(),
                     },
+                ),
+                EngineEvent::Agent(AgentEvent::TextDelta(text)) => emitir(
+                    &app,
+                    RunEvent::TextDelta { text: text.clone() },
                 ),
                 _ => {
                     if let Some(evento) = evento_do_historico(&evento) {

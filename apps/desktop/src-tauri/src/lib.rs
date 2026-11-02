@@ -4,8 +4,10 @@
 
 pub mod commands;
 pub mod dto;
+pub mod editor_bridge;
 pub mod erro;
 pub mod files;
+pub mod google_docs;
 pub mod run;
 pub mod state;
 pub mod terminal;

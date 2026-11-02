@@ -86,6 +86,24 @@ pub fn save_chat_history(history: serde_json::Value) -> Result<(), ErroApp> {
     fs::rename(&temporary, &path).map_err(erro_interno)
 }
 
+/// Abre links web do chat no navegador padrão, limitando a entrada a HTTP/HTTPS.
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), ErroApp> {
+    let parsed = reqwest::Url::parse(&url).map_err(erro_interno)?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(ErroApp::new("url.invalid", "somente links HTTP e HTTPS podem ser abertos"));
+    }
+    #[cfg(target_os = "macos")]
+    let result = Command::new("open").arg(parsed.as_str()).spawn();
+    #[cfg(target_os = "linux")]
+    let result = Command::new("xdg-open").arg(parsed.as_str()).spawn();
+    #[cfg(target_os = "windows")]
+    let result = Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", parsed.as_str()])
+        .spawn();
+    result.map(|_| ()).map_err(erro_interno)
+}
+
 #[tauri::command]
 pub fn get_profile(state: State<'_, AppState>) -> Result<ProfileDto, ErroApp> {
     let store = bloquear(&state.store)?;
@@ -98,6 +116,24 @@ pub fn get_profile(state: State<'_, AppState>) -> Result<ProfileDto, ErroApp> {
         .map_err(erro_interno)?
         .unwrap_or_default();
     Ok(profile)
+}
+
+/// Mantém uma cópia mínima das preferências visuais para a integração local do Editor.
+#[tauri::command]
+pub fn cache_editor_preferences(
+    state: State<'_, AppState>,
+    preferences: serde_json::Value,
+) -> Result<(), ErroApp> {
+    let mut snapshot = serde_json::Map::new();
+    for key in ["theme", "appFont", "appFontSize", "terminalFont", "terminalFontSize"] {
+        if let Some(value) = preferences.get(key) {
+            snapshot.insert(key.to_owned(), value.clone());
+        }
+    }
+    let serialized = serde_json::to_string(&snapshot).map_err(erro_interno)?;
+    bloquear(&state.store)?
+        .set_setting("editor.preferences", &serialized)
+        .map_err(erro_interno)
 }
 
 /// Exibe o setup somente quando o banco e as skills globais ainda não têm configuração.
@@ -829,6 +865,52 @@ pub struct GitHubDashboardDto {
     pub repository: GitHubRepositoryDto,
     pub issues: Vec<GitHubIssueDto>,
     pub runs: Vec<GitHubRunDto>,
+    pub pull_requests: Vec<GitHubPullRequestDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubPullRequestDto {
+    pub number: u64,
+    pub title: String,
+    pub state: String,
+    pub url: String,
+    pub updated_at: Option<String>,
+    pub author: Option<GitHubAuthorDto>,
+    pub head_ref_name: String,
+    pub base_ref_name: String,
+    pub is_draft: bool,
+    pub merged_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitBranchDto {
+    pub name: String,
+    pub is_remote: bool,
+    pub is_current: bool,
+    pub upstream: Option<String>,
+    pub commit: String,
+    pub subject: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCommitDto {
+    pub hash: String,
+    pub short_hash: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub date: String,
+    pub subject: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHistoryDto {
+    pub branches: Vec<GitBranchDto>,
+    pub commits: Vec<GitCommitDto>,
+    pub merges: Vec<GitCommitDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -930,11 +1012,99 @@ fn carregar_painel_github(root: &Path) -> Result<GitHubDashboardDto, ErroApp> {
             "databaseId,displayTitle,event,status,conclusion,createdAt,updatedAt,url,headBranch,workflowName",
         ],
     )?;
+    let pull_requests: Vec<GitHubPullRequestDto> = gh_json(
+        &gh,
+        &repo_root,
+        &[
+            "pr",
+            "list",
+            "--state",
+            "all",
+            "--limit",
+            "30",
+            "--json",
+            "number,title,state,url,updatedAt,author,headRefName,baseRefName,isDraft,mergedAt",
+        ],
+    )?;
     Ok(GitHubDashboardDto {
         repository,
         issues,
         runs,
+        pull_requests,
     })
+}
+
+fn carregar_historico_git(root: &Path) -> Result<GitHistoryDto, ErroApp> {
+    let branches_output = executar_git(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(refname)%00%(HEAD)%00%(upstream:short)%00%(objectname)%00%(subject)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )?;
+    if !branches_output.status.success() {
+        return Err(erro_git(&branches_output));
+    }
+    let branches = String::from_utf8_lossy(&branches_output.stdout)
+        .lines()
+        .filter_map(|record| {
+            let mut fields = record.split('\0');
+            let reference = fields.next()?;
+            let current = fields.next()?;
+            let upstream = fields.next().unwrap_or_default();
+            let commit = fields.next().unwrap_or_default();
+            let subject = fields.next().unwrap_or_default();
+            if reference.ends_with("/HEAD") {
+                return None;
+            }
+            let is_remote = reference.starts_with("refs/remotes/");
+            let prefix = if is_remote { "refs/remotes/" } else { "refs/heads/" };
+            Some(GitBranchDto {
+                name: reference.strip_prefix(prefix).unwrap_or(reference).to_owned(),
+                is_remote,
+                is_current: current == "*",
+                upstream: (!upstream.is_empty()).then(|| upstream.to_owned()),
+                commit: commit.to_owned(),
+                subject: subject.to_owned(),
+            })
+        })
+        .collect();
+
+    let has_head = executar_git(root, &["rev-parse", "--verify", "HEAD"])?.status.success();
+    let commits = if has_head {
+        carregar_commits(root, &["log", "--all", "-n", "80", "--format=%H%x00%h%x00%P%x00%an%x00%aI%x00%s"])?
+    } else {
+        Vec::new()
+    };
+    let merges = if has_head {
+        carregar_commits(root, &["log", "--all", "--merges", "-n", "30", "--format=%H%x00%h%x00%P%x00%an%x00%aI%x00%s"])?
+    } else {
+        Vec::new()
+    };
+    Ok(GitHistoryDto { branches, commits, merges })
+}
+
+fn carregar_commits(root: &Path, args: &[&str]) -> Result<Vec<GitCommitDto>, ErroApp> {
+    let output = executar_git(root, args)?;
+    if !output.status.success() {
+        return Err(erro_git(&output));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|record| {
+            let mut fields = record.split('\0');
+            Some(GitCommitDto {
+                hash: fields.next()?.to_owned(),
+                short_hash: fields.next()?.to_owned(),
+                parents: fields.next().unwrap_or_default().split_whitespace().map(str::to_owned).collect(),
+                author: fields.next()?.to_owned(),
+                date: fields.next()?.to_owned(),
+                subject: fields.next()?.to_owned(),
+            })
+        })
+        .collect())
 }
 
 fn raiz_git_do_projeto(state: &AppState) -> Result<PathBuf, ErroApp> {
@@ -1100,6 +1270,16 @@ pub async fn git_repository_status(
 ) -> Result<GitRepositoryStatusDto, ErroApp> {
     let root = raiz_git_do_projeto(&state)?;
     tauri::async_runtime::spawn_blocking(move || git_status_no_bloqueante(&root))
+        .await
+        .map_err(erro_interno)?
+}
+
+#[tauri::command]
+pub async fn git_repository_history(
+    state: State<'_, AppState>,
+) -> Result<GitHistoryDto, ErroApp> {
+    let root = raiz_git_do_projeto(&state)?;
+    tauri::async_runtime::spawn_blocking(move || carregar_historico_git(&root))
         .await
         .map_err(erro_interno)?
 }
@@ -1820,6 +2000,7 @@ fn info_do_projeto(projeto: &Project) -> ProjectInfoDto {
     ProjectInfoDto {
         name: projeto.name.clone(),
         root: projeto.root.display().to_string(),
+        kind: "local".to_owned(),
         git_config: projeto.git_config.clone(),
         appearance: projeto.appearance.clone(),
     }
@@ -2178,10 +2359,11 @@ fn registrar_recente(state: &AppState, info: &ProjectInfoDto) -> Result<(), Erro
 #[tauri::command]
 pub fn list_projects(state: State<'_, AppState>) -> Result<Vec<ProjectInfoDto>, ErroApp> {
     let store = bloquear(&state.store)?;
-    Ok(ler_recentes(&store)?
-        .into_iter()
-        .filter(|item| Path::new(&item.root).is_dir())
-        .collect())
+    let google_drive_enabled = store.setting("plugins.google_drive.enabled").map_err(erro_interno)?
+        .is_some_and(|value| value == "true");
+    Ok(ler_recentes(&store)?.into_iter().filter(|item| {
+        if item.kind == "google-drive" { google_drive_enabled } else { Path::new(&item.root).is_dir() }
+    }).collect())
 }
 
 /// Remove um projeto da lista de recentes sem apagar os arquivos do disco.
@@ -2618,6 +2800,21 @@ pub fn write_file(
 }
 
 #[tauri::command]
+pub fn create_project_file(state: State<'_, AppState>, directory: String, name: String) -> Result<String, ErroApp> {
+    com_projeto(&state, |projeto| files::criar_arquivo(projeto, &directory, &name))
+}
+
+#[tauri::command]
+pub fn delete_project_item(state: State<'_, AppState>, path: String) -> Result<(), ErroApp> {
+    com_projeto(&state, |projeto| files::excluir_item(projeto, &path))
+}
+
+#[tauri::command]
+pub fn transfer_project_item(state: State<'_, AppState>, source: String, destination: String, move_item: bool) -> Result<String, ErroApp> {
+    com_projeto(&state, |projeto| files::transferir_item(projeto, &source, &destination, move_item))
+}
+
+#[tauri::command]
 pub fn restore_files(
     state: State<'_, AppState>,
     changes: Vec<crate::run::FileChange>,
@@ -2888,6 +3085,8 @@ pub fn start_run(
     attachments: Vec<String>,
     thread_id: Option<String>,
     run_id: Option<String>,
+    editor_mode: bool,
+    editor_workspace_root: Option<String>,
 ) -> Result<(), ErroApp> {
     let mut pedido = request.trim().to_string();
     if pedido.is_empty() {
@@ -2913,7 +3112,25 @@ pub fn start_run(
             "marque um agente com @ para iniciar um novo chat",
         ));
     }
-    let raiz = if chat_only {
+    let raiz = if let Some(workspace_root) = editor_workspace_root {
+        let caminho = PathBuf::from(workspace_root).canonicalize().map_err(erro_interno)?;
+        if !caminho.is_dir() {
+            return Err(ErroApp::new("editor.workspace_invalid", "a pasta do projeto do Editor não está disponível"));
+        }
+        caminho
+    } else if chat_only && editor_mode {
+        // Sem projeto selecionado no Editor, mantenha a conversa numa pasta isolada;
+        // nunca herde silenciosamente o projeto atualmente aberto no Agork.
+        let agente = selected_agent
+            .as_deref()
+            .map(|id| id.chars().filter(|char| char.is_ascii_alphanumeric() || *char == '-').collect::<String>())
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| "sem-agente".to_owned());
+        pasta_de_arquivos_de_chat()
+            .ok_or_else(|| ErroApp::new("home.missing", "HOME não está definido"))?
+            .join("agork-editor")
+            .join(agente)
+    } else if chat_only {
         // Use project instructions when a project is open; standalone chats keep a persistent
         // editable workspace and AGENTS.md for the selected agent.
         let projeto = {
@@ -3027,16 +3244,24 @@ pub fn start_run(
             (agentes, workflow)
         }
     };
+    // O Editor pede planos estruturados e aplica mudanças somente depois da confirmação
+    // explícita do usuário. Não permita que a CLI escreva diretamente no projeto.
+    if editor_mode {
+        for agente in &mut agentes {
+            agente.permission = PermissionMode::Plan;
+        }
+    }
     let mcp_servers = {
         let store = bloquear(&state.store)?;
         ler_mcp_servers(&store)?
             .into_iter()
             .filter(|server| {
-                server.enabled_globally
-                    || server
-                        .project_roots
-                        .iter()
-                        .any(|root| root == &raiz.display().to_string())
+                !editor_mode
+                    && (server.enabled_globally
+                        || server
+                            .project_roots
+                            .iter()
+                            .any(|root| root == &raiz.display().to_string()))
             })
             .collect::<Vec<_>>()
     };
@@ -3090,7 +3315,7 @@ pub fn start_run(
     }
 
     fs::create_dir_all(&raiz).map_err(erro_interno)?;
-    if chat_only {
+    if chat_only && !editor_mode {
         agork_core::skills::ensure_default_agents_md(&raiz).map_err(erro_interno)?;
     }
     let id_thread = thread_id

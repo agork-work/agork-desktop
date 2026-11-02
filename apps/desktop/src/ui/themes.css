@@ -209,6 +209,97 @@ body {
   background-color: var(--mantine-color-body);
 }
 
+/* O chat fica sempre em primeiro plano; painéis e threads ocupam a coluna ao lado. */
+.app-content-frame--panel-left,
+.app-content-frame--panel-right {
+  display: flex;
+  align-items: stretch;
+  overflow: hidden;
+  box-sizing: border-box;
+  padding: calc(var(--app-shell-header-offset, 48px) + var(--mantine-spacing-md)) var(--mantine-spacing-md) var(--mantine-spacing-md);
+}
+.workspace-main { flex: 1 1 auto; width: 100%; min-width: 0; }
+.workspace-main--split { flex: 1 1 0; width: auto !important; padding: 0 !important; }
+.workspace-side-panel { position: relative; z-index: 1; flex: 0 0 auto; min-width: 280px; max-width: 100%; height: 100%; }
+.workspace-main > .chat-central {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.workspace-side-panel > .mantine-Paper-root {
+  overflow: hidden;
+  border: 0;
+  border-radius: 0;
+  background: var(--mantine-color-body);
+  box-shadow: none;
+}
+.workspace-side-panel .mantine-Paper-root {
+  border: 0 !important;
+  border-radius: 0;
+  background: var(--mantine-color-body);
+  box-shadow: none;
+}
+/* O compositor do chat embutido na thread mantém o mesmo tratamento do chat principal. */
+.workspace-side-panel .chat-central .chat-composer {
+  border: 1px solid var(--agork-chat-border, var(--mantine-color-default-border)) !important;
+  border-radius: var(--mantine-radius-lg);
+  background: var(--agork-chat-composer, var(--mantine-color-default)) !important;
+}
+.workspace-side-panel .chat-central .chat-message {
+  border: 0 !important;
+  border-radius: 0;
+  background: transparent !important;
+}
+.workspace-side-panel .chat-central .chat-changes {
+  border: 1px solid var(--agork-chat-border, var(--mantine-color-default-border)) !important;
+  border-radius: var(--mantine-radius-md);
+  background: light-dark(#f5f5f4, #282827) !important;
+}
+.workspace-side-panel .chat-central .chat-approval {
+  border: 1px solid var(--agork-chat-border, var(--mantine-color-default-border)) !important;
+  border-radius: var(--mantine-radius-lg);
+  background: var(--agork-chat-message, var(--mantine-color-default)) !important;
+}
+.workspace-side-panel .chat-central .chat-suggestions {
+  border: 1px solid var(--mantine-color-default-border) !important;
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-default) !important;
+}
+.app-content-frame--panel-left .workspace-side-panel { order: 0; }
+.app-content-frame--panel-left .workspace-main { order: 1; }
+.app-content-frame--panel-right .workspace-main { order: 0; }
+.app-content-frame--panel-right .workspace-side-panel { order: 1; }
+.app-content-frame--panel-left .workspace-side-panel::before,
+.app-content-frame--panel-right .workspace-side-panel::before {
+  position: absolute;
+  z-index: 3;
+  top: calc(-1 * var(--mantine-spacing-md));
+  bottom: calc(-1 * var(--mantine-spacing-md));
+  width: 1px;
+  background: var(--mantine-color-default-border);
+  content: "";
+  pointer-events: none;
+}
+.app-content-frame--panel-left .workspace-side-panel::before { right: 0; }
+.app-content-frame--panel-right .workspace-side-panel::before { left: 0; }
+.workspace-side-panel .panel-resize-handle { position: absolute; top: 0; bottom: 0; z-index: 2; }
+.app-content-frame--panel-left .workspace-side-panel .panel-resize-handle { right: -4px !important; }
+.app-content-frame--panel-right .workspace-side-panel .panel-resize-handle { left: -4px !important; }
+.app-content-frame--maximized .workspace-side-panel { position: absolute; inset: var(--app-shell-header-offset, 48px) 0 0; width: auto !important; max-width: none; min-width: 0; height: auto; flex: none; }
+.app-content-frame--maximized .workspace-main { display: none; }
+.app-content-frame--maximized { padding: 0; }
+.app-content-frame--maximized .workspace-side-panel::before { display: none; }
+@media (max-width: 760px) {
+  .app-content-frame--panel-left, .app-content-frame--panel-right { flex-direction: column; }
+  .workspace-main--split { flex: 1 1 0; width: 100% !important; min-height: 0; }
+  .workspace-side-panel { flex: 1 1 0; width: 100% !important; min-height: 0; }
+}
+
 .mantine-Modal-content,
 .mantine-Menu-dropdown,
 .mantine-Popover-dropdown,

@@ -19,7 +19,9 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::load_chat_history,
             commands::save_chat_history,
+            commands::open_external_url,
             commands::get_profile,
+            commands::cache_editor_preferences,
             commands::list_system_fonts,
             commands::initial_setup_pending,
             commands::set_profile,
@@ -38,6 +40,7 @@ fn main() {
             commands::pick_ssh_private_key,
             commands::github_dashboard,
             commands::git_repository_status,
+            commands::git_repository_history,
             commands::git_create_branch,
             commands::git_commit_changes,
             commands::git_push,
@@ -63,6 +66,14 @@ fn main() {
             commands::save_project_appearance,
             commands::list_mcp_servers,
             commands::save_mcp_servers,
+            agork_desktop::google_docs::google_docs_status,
+            agork_desktop::google_docs::google_docs_set_enabled,
+            agork_desktop::google_docs::google_docs_set_client_id,
+            agork_desktop::google_docs::google_docs_connect,
+            agork_desktop::google_docs::google_docs_disconnect,
+            agork_desktop::google_docs::google_drive_create_project,
+            agork_desktop::google_docs::google_docs_list,
+            agork_desktop::google_docs::google_docs_read,
             commands::pick_folder,
             commands::pick_files,
             commands::save_pasted_image,
@@ -77,6 +88,9 @@ fn main() {
             commands::install_skills_from_repo,
             commands::read_file,
             commands::write_file,
+            commands::create_project_file,
+            commands::delete_project_item,
+            commands::transfer_project_item,
             commands::restore_files,
             commands::save_plan,
             commands::workflow_preview,
@@ -90,6 +104,8 @@ fn main() {
             commands::terminal_write,
             commands::terminal_resize,
             commands::terminal_stop,
+            agork_desktop::editor_bridge::editor_bridge_set_consent,
+            agork_desktop::editor_bridge::editor_bridge_set_settings_consent,
         ])
         .build(tauri::generate_context!());
 
@@ -100,5 +116,8 @@ fn main() {
             std::process::exit(1);
         }
     };
+    if let Err(erro) = agork_desktop::editor_bridge::start(aplicativo.handle().clone()) {
+        eprintln!("agork: integração com o Editor indisponível: {erro}");
+    }
     aplicativo.run(|_, _| {});
 }

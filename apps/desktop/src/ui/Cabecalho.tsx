@@ -5,8 +5,6 @@ import {
   IconFileText,
   IconFolders,
   IconGitBranch,
-  IconArrowsMaximize,
-  IconArrowsMinimize,
   IconLayoutSidebarLeftCollapse,
   IconLayoutSidebarLeftExpand,
   IconRoute,
@@ -21,6 +19,7 @@ import {
   IconPalette,
   IconRocket,
   IconWorld,
+  IconBrandGoogleDrive,
 } from "@tabler/icons-react";
 import type { ProjectInfo } from "../api/types";
 import { useT } from "./i18n";
@@ -37,19 +36,19 @@ const projectIcon = {
 } as const;
 
 /** Painéis que abrem pela barra superior. Só um fica aberto por vez. */
-export type PainelId = "terminal" | "documento" | "explorador" | "workflow" | "git";
+export type PainelId = "terminal" | "documento" | "explorador" | "workflow" | "git" | "google-docs" | "thread";
 
 interface Props {
   sidebarAberta: boolean;
   onAlternarSidebar: () => void;
   projetoAtual: ProjectInfo | null;
   projetos: ProjectInfo[];
+  googleDrivePluginEnabled: boolean;
+  modoChatAtivo: boolean;
   onAbrirProjeto: (projeto: ProjectInfo) => void;
   onEditarProjeto: (projeto: ProjectInfo) => void;
   painelAberto: PainelId | null;
   onAlternarPainel: (painel: PainelId) => void;
-  maximizado: boolean;
-  onAlternarMaximizado: () => void;
   onAbrirAtividade: () => void;
 }
 
@@ -60,12 +59,12 @@ export function Cabecalho({
   onAlternarSidebar,
   projetoAtual,
   projetos,
+  googleDrivePluginEnabled,
+  modoChatAtivo,
   onAbrirProjeto,
   onEditarProjeto,
   painelAberto,
   onAlternarPainel,
-  maximizado,
-  onAlternarMaximizado,
   onAbrirAtividade,
 }: Props) {
   const t = useT();
@@ -78,6 +77,7 @@ export function Cabecalho({
     { chave: "explorador", rotulo: t("Explorador de arquivos"), icone: IconFolders },
     { chave: "workflow", rotulo: t("Workflow"), icone: IconRoute },
     { chave: "git", rotulo: t("Git"), icone: IconGitBranch },
+    { chave: "google-docs", rotulo: "Google Docs", icone: IconBrandGoogleDrive },
   ];
 
   return (
@@ -120,13 +120,13 @@ export function Cabecalho({
                 {projeto.name}
               </Menu.Item>
             ))}
-            {projetoAtual && <Menu.Item leftSection={<IconSettings size={15} />} onClick={() => onEditarProjeto(projetoAtual)}>{t("Edit project settings")}</Menu.Item>}
+            {projetoAtual && projetoAtual.kind !== "google-drive" && <Menu.Item leftSection={<IconSettings size={15} />} onClick={() => onEditarProjeto(projetoAtual)}>{t("Edit project settings")}</Menu.Item>}
           </Menu.Dropdown>
         </Menu>
       </Group>
 
       <Group gap={4} wrap="nowrap">
-        {botoesPainel.map(({ chave, rotulo: nome, icone: Painel }) => (
+        {(modoChatAtivo ? [] : projetoAtual?.kind === "google-drive" ? botoesPainel.filter(({ chave }) => chave === "google-docs" && googleDrivePluginEnabled) : botoesPainel.filter(({ chave }) => chave !== "google-docs" || googleDrivePluginEnabled)).map(({ chave, rotulo: nome, icone: Painel }) => (
           <Fragment key={chave}>
             <Tooltip label={nome}>
               <ActionIcon
@@ -148,19 +148,6 @@ export function Cabecalho({
             )}
           </Fragment>
         ))}
-        {painelAberto && (
-          <Tooltip label={maximizado ? t("Restaurar drawer") : t("Maximizar drawer")}>
-            <ActionIcon
-              variant={maximizado ? "light" : "subtle"}
-              color={maximizado ? "blue" : "gray"}
-              onClick={onAlternarMaximizado}
-              aria-label={maximizado ? t("Restaurar drawer") : t("Maximizar drawer")}
-              aria-pressed={maximizado}
-            >
-              {maximizado ? <IconArrowsMinimize size={18} stroke={1.6} /> : <IconArrowsMaximize size={18} stroke={1.6} />}
-            </ActionIcon>
-          </Tooltip>
-        )}
       </Group>
     </Group>
   );

@@ -42,7 +42,7 @@ interface Role { name: string; skills: string[] } // nome único, sem diferencia
 
 interface ProjectGitConfig { protocol: "ssh" | "https" | null; sshKeyPaths: string[]; sshHost: string | null }
 interface ProjectAppearance { icon: "folder" | "code" | "device" | "globe" | "database" | "palette" | "rocket" | "briefcase"; color: "blue" | "cyan" | "grape" | "green" | "orange" | "pink" | "red" | "teal" | "violet" | "yellow"; chatTheme: boolean }
-interface ProjectInfo { name: string; root: string; gitConfig: ProjectGitConfig | null; appearance: ProjectAppearance | null }
+interface ProjectInfo { name: string; root: string; kind?: "local" | "google-drive"; gitConfig: ProjectGitConfig | null; appearance: ProjectAppearance | null }
 interface McpServerConfig { id: string; name: string; transport: "stdio" | "http"; command: string | null; args: string[]; env: Record<string, string>; headers: Record<string, string>; url: string | null; enabledGlobally: boolean; projectRoots: string[] }
 interface FileEntry { name: string; path: string; isDir: boolean } // path relativo à raiz do projeto
 interface ToolStatus { tool: Tool; installed: boolean }
@@ -93,6 +93,8 @@ interface FileChange { path: string; original: string | null; updated: string | 
 
 type RunEvent =
   | { kind: "log"; text: string }
+  // `text-delta` é o texto do modelo enquanto ele escreve (Claude Code); junta-se ao anterior sem quebra de linha.
+  | { kind: "text-delta"; text: string }
   | { kind: "node-started"; nodeId: string; agentId: string | null }
   | { kind: "node-finished"; nodeId: string }
   | { kind: "agent"; id: string; name: string; avatar: string; model: string; tool: Tool | null; role: string }
@@ -151,6 +153,14 @@ type RunEvent =
 | `current_project` | — | `ProjectInfo \| null` | |
 | `open_project` | `path: string` | `ProjectInfo` | |
 | `create_project` | `parent: string; name: string` | `ProjectInfo` | |
+| `google_docs_status` | — | `GoogleDocsStatus` | status do plugin, conta e Client ID configurado; não inclui tokens |
+| `google_docs_set_enabled` | `enabled: boolean` | `GoogleDocsStatus` | ativa/desativa o plugin; desativado, oculta projetos Drive e bloqueia chamadas de leitura |
+| `google_docs_set_client_id` | `clientId: string` | `GoogleDocsStatus` | grava o Client ID público do app no banco local |
+| `google_docs_connect` | — | `GoogleDocsStatus` | OAuth desktop com navegador do sistema, loopback e PKCE; refresh token no cofre do sistema |
+| `google_docs_disconnect` | — | `GoogleDocsStatus` | remove a credencial Google guardada localmente |
+| `google_drive_create_project` | — | `ProjectInfo` | adiciona a conexão Google Drive como projeto persistente; exige conta conectada |
+| `google_docs_list` | — | `GoogleDocSummary[]` | lista documentos Google acessíveis pelo app |
+| `google_docs_read` | `id: string` | `string` | extrai texto simples de um documento Google; somente leitura |
 | `pick_folder` | — | `string \| null` | abre o seletor nativo de pasta |
 | `list_dir` | `path: string` | `FileEntry[]` | `""` = raiz; pastas primeiro, ordem alfabética; ignora `.git` |
 | `read_file` | `path: string` | `string` | dentro do projeto ou skill global por caminho `@skills/...` |

@@ -66,8 +66,10 @@ pub struct Usage {
 pub enum AgentEvent {
     /// Sessão criada ou retomada; guarde o id para retomar depois.
     SessionStarted(String),
-    /// Texto gerado pelo modelo (pode chegar em partes).
+    /// Texto gerado pelo modelo, já completo (pode chegar em várias partes).
     Text(String),
+    /// Pedaço de texto assim que o modelo o gera. Concatenados, formam o mesmo texto de `Text`.
+    TextDelta(String),
     /// Chamada de ferramenta feita pelo agente (ler arquivo, rodar comando, editar).
     ToolUse { name: String, summary: String },
     /// Uso de tokens parcial ou final.

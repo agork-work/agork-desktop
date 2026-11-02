@@ -54,8 +54,6 @@ impl AgentRunner for ClaudeCodeRunner {
     ) -> Result<RunOutcome, RunError> {
         let (programa, args) = command_for_agent("claude", &build_args(request), Tool::ClaudeCode)?;
         let mut acumulador = Acumulador::default();
-        let mut resposta_final: Option<String> = None;
-
         let processo = run_streaming(
             &programa,
             &args,
@@ -63,12 +61,10 @@ impl AgentRunner for ClaudeCodeRunner {
             &request.cancel,
             |linha| {
                 for evento in acumulador.receber(linha) {
-                    match evento {
-                        // A resposta final também aparece nos eventos `assistant` antes do
-                        // evento `result`; publicá-la aqui duplicava a resposta no histórico.
-                        AgentEvent::Text(texto) => resposta_final = Some(texto),
-                        outro => on_event(outro),
-                    }
+                    // O texto sai em `TextDelta` conforme é gerado. O evento `assistant` repete
+                    // o texto completo e o acumulador o descarta quando os deltas já foram
+                    // entregues. O `result` é consumido como metadado final.
+                    on_event(evento);
                 }
             },
         )?;
@@ -86,12 +82,6 @@ impl AgentRunner for ClaudeCodeRunner {
         let outcome = acumulador.into_outcome().ok_or_else(|| {
             RunError::Protocol("a ferramenta terminou sem o evento final `result`".into())
         })?;
-        // Emite apenas o texto validado como resposta final, já consolidado pelo acumulador.
-        if !outcome.final_text.is_empty() {
-            on_event(AgentEvent::Text(outcome.final_text.clone()));
-        } else if let Some(texto) = resposta_final.filter(|texto| !texto.is_empty()) {
-            on_event(AgentEvent::Text(texto));
-        }
         Ok(outcome)
     }
 }
@@ -106,6 +96,9 @@ pub fn build_args(request: &RunRequest) -> Vec<String> {
         // Exigido pelo claude quando a saída é stream-json (confirmado no --help como
         // sobrescrita do modo verbose; o requisito em si vem da documentação do formato).
         String::from("--verbose"),
+        // Envia o texto em pedaços enquanto o modelo escreve (`stream_event`), em vez de só
+        // quando o bloco inteiro está pronto.
+        String::from("--include-partial-messages"),
     ];
     // Declara explicitamente o workspace como diretório acessível pela ferramenta de arquivos.
     args.push(String::from("--add-dir"));
@@ -191,11 +184,12 @@ fn texto_de_sistema(request: &RunRequest) -> String {
 }
 
 /// Acumula o estado da execução enquanto as linhas chegam: id da sessão, último texto do
-/// assistente e o evento final.
+/// assistente, se o texto já foi entregue em partes e o evento final.
 #[derive(Debug, Default)]
 pub struct Acumulador {
     sessao: Option<String>,
     ultimo_texto: String,
+    transmitiu_texto: bool,
     final_: Option<Final>,
 }
 
@@ -216,17 +210,30 @@ impl Acumulador {
     /// Interpreta uma linha da saída, guarda o estado necessário e devolve os eventos dela.
     pub fn receber(&mut self, linha: &str) -> Vec<AgentEvent> {
         let analise = analisar(linha);
-        for evento in &analise.eventos {
-            match evento {
+        let mut eventos = Vec::with_capacity(analise.eventos.len() + 1);
+        // Um bloco de texto novo depois de outro texto entra com quebra de linha, como os logs.
+        if analise.novo_bloco_texto && self.transmitiu_texto {
+            eventos.push(AgentEvent::TextDelta("\n".into()));
+        }
+        for evento in analise.eventos {
+            match &evento {
                 AgentEvent::SessionStarted(id) => self.sessao = Some(id.clone()),
-                AgentEvent::Text(texto) => self.ultimo_texto = texto.clone(),
+                AgentEvent::Text(texto) => {
+                    self.ultimo_texto = texto.clone();
+                    // Texto já entregue pelos deltas: não é repetido.
+                    if self.transmitiu_texto {
+                        continue;
+                    }
+                }
+                AgentEvent::TextDelta(_) => self.transmitiu_texto = true,
                 _ => {}
             }
+            eventos.push(evento);
         }
         if let Some(final_) = analise.final_ {
             self.final_ = Some(final_);
         }
-        analise.eventos
+        eventos
     }
 
     /// Texto do erro reportado pelo evento final, se a execução falhou.
@@ -263,6 +270,8 @@ impl Acumulador {
 struct Analise {
     eventos: Vec<AgentEvent>,
     final_: Option<Final>,
+    /// `true` quando a linha abre um bloco de texto (`content_block_start`).
+    novo_bloco_texto: bool,
 }
 
 /// Converte uma linha de `stream-json` em eventos normalizados. Não entra em pânico: linhas
@@ -284,11 +293,46 @@ fn analisar(linha: &str) -> Analise {
                     .push(AgentEvent::SessionStarted(sessao.to_string()));
             }
         }
+        Some("stream_event") => analisar_evento_parcial(&valor, &mut analise),
         Some("assistant") => analisar_assistente(&valor, &mut analise.eventos),
         Some("result") => analisar_resultado(&valor, &mut analise),
         _ => {}
     }
     analise
+}
+
+/// Evento parcial (`--include-partial-messages`): o texto chega em `text_delta` enquanto o modelo
+/// escreve, antes do evento `assistant` com o bloco completo.
+fn analisar_evento_parcial(valor: &Value, analise: &mut Analise) {
+    let Some(evento) = valor.get("event") else {
+        return;
+    };
+    match evento.get("type").and_then(Value::as_str) {
+        Some("content_block_start") => {
+            let tipo = evento
+                .get("content_block")
+                .and_then(|bloco| bloco.get("type"))
+                .and_then(Value::as_str);
+            analise.novo_bloco_texto = tipo == Some("text");
+        }
+        Some("content_block_delta") => {
+            let Some(delta) = evento.get("delta") else {
+                return;
+            };
+            if delta.get("type").and_then(Value::as_str) != Some("text_delta") {
+                return;
+            }
+            // Não usa `texto_campo`: um delta pode ser só um espaço entre duas palavras.
+            if let Some(texto) = delta
+                .get("text")
+                .and_then(Value::as_str)
+                .filter(|texto| !texto.is_empty())
+            {
+                analise.eventos.push(AgentEvent::TextDelta(texto.to_string()));
+            }
+        }
+        _ => {}
+    }
 }
 
 fn analisar_assistente(valor: &Value, eventos: &mut Vec<AgentEvent>) {
@@ -511,25 +555,16 @@ mod tests {
     }
 
     #[test]
-    fn runner_emite_apenas_a_resposta_final_e_mantem_eventos_de_ferramenta() {
+    fn runner_emite_texto_incremental_e_mantem_eventos_de_ferramenta() {
         let mut exibidos = Vec::new();
-        let mut texto_intermediario: Option<String> = None;
         let mut acumulador = Acumulador::default();
-        // O caminho do runner retém textos durante o stream e publica o texto consolidado ao
-        // concluir, em vez de publicar cada turno do assistant e depois repetir o `result`.
+        // Os eventos de texto chegam durante o stream; o resultado final fica no outcome.
         for linha in [LINHA_INIT, LINHA_TEXTO, LINHA_TOOL_USE, LINHA_RESULTADO] {
             for evento in acumulador.receber(linha) {
-                match evento {
-                    AgentEvent::Text(texto) => texto_intermediario = Some(texto),
-                    outro => exibidos.push(outro),
-                }
+                exibidos.push(evento);
             }
         }
-        let texto_final = acumulador
-            .into_outcome()
-            .expect("resultado final")
-            .final_text;
-        exibidos.push(AgentEvent::Text(texto_final));
+        let outcome = acumulador.into_outcome().expect("resultado final");
         assert_eq!(
             exibidos
                 .iter()
@@ -537,10 +572,10 @@ mod tests {
                 .count(),
             1
         );
+        assert_eq!(outcome.final_text, "Pronto, os testes passaram.");
         assert!(exibidos
             .iter()
             .any(|evento| matches!(evento, AgentEvent::ToolUse { .. })));
-        assert_eq!(texto_intermediario.as_deref(), Some("Vou rodar os testes."));
     }
 
     #[test]
@@ -598,6 +633,91 @@ mod tests {
         assert!(parse_line(r#"{"type":"assistant"}"#).is_empty());
     }
 
+    const LINHA_INICIO_TEXTO: &str = r#"{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}"#;
+
+    const LINHA_DELTA: &str = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" "}}}"#;
+
+    #[test]
+    fn delta_de_texto_vira_text_delta_mesmo_quando_e_so_espaco() {
+        assert_eq!(
+            parse_line(LINHA_DELTA),
+            vec![AgentEvent::TextDelta(" ".into())]
+        );
+    }
+
+    #[test]
+    fn delta_que_nao_e_texto_e_ignorado() {
+        let thinking = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hmm"}}}"#;
+        assert!(parse_line(thinking).is_empty());
+    }
+
+    #[test]
+    fn texto_completo_nao_repete_o_que_ja_veio_em_deltas() {
+        let mut exibidos = Vec::new();
+        let mut acumulador = Acumulador::default();
+        let linhas = [
+            LINHA_INICIO_TEXTO,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Vou "}}}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"rodar."}}}"#,
+            LINHA_TEXTO,
+            LINHA_RESULTADO,
+        ];
+        for linha in linhas {
+            exibidos.extend(acumulador.receber(linha));
+        }
+        let texto: String = exibidos
+            .iter()
+            .filter_map(|evento| match evento {
+                AgentEvent::TextDelta(parte) => Some(parte.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texto, "Vou rodar.");
+        assert!(!exibidos
+            .iter()
+            .any(|evento| matches!(evento, AgentEvent::Text(_))));
+        let outcome = acumulador.into_outcome().expect("resultado final");
+        assert_eq!(outcome.final_text, "Pronto, os testes passaram.");
+    }
+
+    #[test]
+    fn blocos_de_texto_separados_por_quebra_de_linha() {
+        let mut exibidos = Vec::new();
+        let mut acumulador = Acumulador::default();
+        for linha in [
+            LINHA_INICIO_TEXTO,
+            LINHA_DELTA,
+            LINHA_TOOL_USE,
+            LINHA_INICIO_TEXTO,
+            LINHA_DELTA,
+        ] {
+            exibidos.extend(acumulador.receber(linha));
+        }
+        let partes: Vec<&str> = exibidos
+            .iter()
+            .filter_map(|evento| match evento {
+                AgentEvent::TextDelta(parte) => Some(parte.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(partes, vec![" ", "\n", " "]);
+    }
+
+    #[test]
+    fn sem_deltas_o_texto_completo_continua_sendo_entregue() {
+        let mut acumulador = Acumulador::default();
+        assert_eq!(
+            acumulador.receber(LINHA_TEXTO),
+            vec![
+                AgentEvent::Text("Vou rodar os testes.".into()),
+                AgentEvent::Usage(Usage {
+                    input_tokens: 120,
+                    output_tokens: 14
+                }),
+            ]
+        );
+    }
+
     #[test]
     fn argumentos_sem_sessao_nem_papel() {
         let args = build_args(&pedido(PermissionMode::Plan));
@@ -609,6 +729,7 @@ mod tests {
                 "--output-format",
                 "stream-json",
                 "--verbose",
+                "--include-partial-messages",
                 "--add-dir",
                 "/projeto",
                 "--model",
@@ -638,6 +759,7 @@ mod tests {
                 "--output-format",
                 "stream-json",
                 "--verbose",
+                "--include-partial-messages",
                 "--add-dir",
                 "/projeto",
                 "--model",

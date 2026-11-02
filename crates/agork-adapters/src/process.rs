@@ -304,11 +304,21 @@ pub fn command_for_agent(
 
 /// Inclui o diretório do RTK no PATH dos processos dos agentes. As integrações do OpenCode e
 /// os hooks das outras CLIs chamam `rtk` pelo nome e não conseguem descobri-lo fora do PATH.
-fn path_com_rtk() -> Option<OsString> {
-    let rtk = find_executable("rtk", Tool::Codex).ok()?;
-    let pasta_rtk = rtk.parent()?.to_path_buf();
+fn path_dos_processos() -> Option<OsString> {
     let atual = std::env::var_os("PATH").unwrap_or_default();
-    let mut caminhos = vec![pasta_rtk];
+    let mut caminhos = Vec::new();
+    // O Bili inicia a CLI pelo nome (`claude`, `codex` etc.), então o PATH do
+    // processo do Agork também precisa expor as instalações encontradas fora dele.
+    for nome in ["claude", "codex", "agy", "opencode", "bili", "rtk"] {
+        if let Some(pasta) = find_executable(nome, Tool::Codex)
+            .ok()
+            .and_then(|executavel| executavel.parent().map(Path::to_path_buf))
+        {
+            if !caminhos.contains(&pasta) {
+                caminhos.push(pasta);
+            }
+        }
+    }
     caminhos.extend(std::env::split_paths(&atual));
     std::env::join_paths(caminhos).ok()
 }
@@ -368,7 +378,7 @@ pub fn run_streaming_with_env(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(path) = path_com_rtk() {
+    if let Some(path) = path_dos_processos() {
         command.env("PATH", path);
     }
     for (key, value) in project_git_environment(cwd) {

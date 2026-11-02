@@ -2,21 +2,26 @@ import { useCallback, useEffect, useState } from "react";
 import { Accordion, ActionIcon, Alert, Badge, Box, Button, Group, Loader, Modal, Paper, ScrollArea, SegmentedControl, Stack, Text, TextInput, Textarea, Tooltip } from "@mantine/core";
 import { IconGitBranch, IconExternalLink, IconRefresh, IconTerminal2, IconUpload, IconGitCommit } from "@tabler/icons-react";
 import {
+  carregarHistoricoRepositorio,
   carregarPainelGitHub,
   carregarStatusDoRepositorio,
   commitarAlteracoesGit,
   criarBranchGit,
   enviarPushGit,
   type GitActionResult,
+  type GitBranch,
+  type GitCommit,
   type GitChange,
+  type GitHistory,
   type GitHubDashboard,
   type GitHubIssue,
+  type GitHubPullRequest,
   type GitHubRun,
   type GitRepositoryStatus,
 } from "../api/git";
 import { useT, useTextoDoErro } from "./i18n";
 
-type GitTab = "changes" | "issues" | "pipelines";
+type GitTab = "changes" | "history" | "pullRequests" | "issues" | "pipelines";
 type GitDialog = "branch" | "commit" | "push" | null;
 
 export function PainelGit() {
@@ -24,11 +29,14 @@ export function PainelGit() {
   const textoDoErro = useTextoDoErro();
   const [dashboard, setDashboard] = useState<GitHubDashboard | null>(null);
   const [repositoryStatus, setRepositoryStatus] = useState<GitRepositoryStatus | null>(null);
+  const [history, setHistory] = useState<GitHistory | null>(null);
   const [tab, setTab] = useState<GitTab>("changes");
   const [loading, setLoading] = useState(false);
   const [statusLoading, setStatusLoading] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<GitDialog>(null);
   const [branchName, setBranchName] = useState("");
   const [commitMessage, setCommitMessage] = useState("");
@@ -60,18 +68,32 @@ export function PainelGit() {
     }
   }, [textoDoErro]);
 
+  const refreshHistory = useCallback(async () => {
+    setHistoryLoading(true);
+    setHistoryError(null);
+    try {
+      setHistory(await carregarHistoricoRepositorio());
+    } catch (cause) {
+      setHistoryError(textoDoErro(cause));
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, [textoDoErro]);
+
   const hasActiveRun = dashboard?.runs.some((run) => run.status !== "completed") ?? false;
   useEffect(() => {
     void refresh();
     void refreshStatus();
-  }, [refresh, refreshStatus]);
+    void refreshHistory();
+  }, [refresh, refreshStatus, refreshHistory]);
   useEffect(() => {
     const interval = window.setInterval(() => {
       void refresh();
       void refreshStatus();
+      void refreshHistory();
     }, hasActiveRun ? 15_000 : 60_000);
     return () => window.clearInterval(interval);
-  }, [hasActiveRun, refresh, refreshStatus]);
+  }, [hasActiveRun, refresh, refreshStatus, refreshHistory]);
 
   const runAction = async (action: () => Promise<GitActionResult>) => {
     setActionBusy(true);
@@ -80,6 +102,7 @@ export function PainelGit() {
     try {
       const result = await action();
       setRepositoryStatus(result.status);
+      void refreshHistory();
       setActionMessage(result.message || t("Git operation completed."));
       setDialog(null);
       setBranchName("");
@@ -100,7 +123,7 @@ export function PainelGit() {
           <Text size="xs" c="dimmed">{repositoryStatus ? t("Current branch: {branch}", { branch: repositoryStatus.branch || t("Detached HEAD") }) : t("Local changes, issues and Actions runs")}</Text>
         </Stack>
         <Tooltip label={t("Refresh Git data")}>
-          <ActionIcon variant="subtle" aria-label={t("Refresh Git data")} loading={loading || statusLoading} onClick={() => { void refresh(); void refreshStatus(); }}>
+          <ActionIcon variant="subtle" aria-label={t("Refresh Git data")} loading={loading || statusLoading || historyLoading} onClick={() => { void refresh(); void refreshStatus(); void refreshHistory(); }}>
             <IconRefresh size={16} />
           </ActionIcon>
         </Tooltip>
@@ -114,8 +137,10 @@ export function PainelGit() {
             onChange={(value) => setTab(value as GitTab)}
             data={[
               { label: `${t("Changes")} (${repositoryStatus?.changes.length ?? 0})`, value: "changes" },
+              { label: t("History"), value: "history" },
+              { label: t("PRs"), value: "pullRequests" },
               { label: `${t("Issues")} (${dashboard?.issues.length ?? "–"})`, value: "issues" },
-              { label: `${t("Pipelines")} (${dashboard?.runs.length ?? "–"})`, value: "pipelines" },
+              { label: t("Runs"), value: "pipelines" },
             ]}
           />
           {tab !== "changes" && dashboard && <Tooltip label={t("Open repository on GitHub")}><ActionIcon variant="subtle" aria-label={t("Open repository on GitHub")} onClick={() => executarNoTerminal("gh repo view --web")}><IconExternalLink size={16} /></ActionIcon></Tooltip>}
@@ -160,6 +185,16 @@ export function PainelGit() {
             {dashboard ? dashboard.issues.length ? dashboard.issues.map((issue) => <IssueRow key={issue.number} issue={issue} />) : <Text size="sm" c="dimmed" ta="center" py="xl">{t("No issues found.")}</Text> : null}
           </RemoteList>
         )}
+        {tab === "pullRequests" && (
+          <RemoteList loading={loading} error={error} hasData={dashboard !== null} onRetry={() => void refresh()}>
+            {dashboard ? dashboard.pullRequests.length ? dashboard.pullRequests.map((pullRequest) => <PullRequestRow key={pullRequest.number} pullRequest={pullRequest} />) : <Text size="sm" c="dimmed" ta="center" py="xl">{t("No pull requests found.")}</Text> : null}
+          </RemoteList>
+        )}
+        {tab === "history" && (
+          <RemoteList loading={historyLoading} error={historyError} hasData={history !== null} onRetry={() => void refreshHistory()} helpText={t("Check that Git is installed and the project is a Git repository.")}>
+            {history && <HistoryView history={history} />}
+          </RemoteList>
+        )}
         {tab === "pipelines" && (
           <RemoteList loading={loading} error={error} hasData={dashboard !== null} onRetry={() => void refresh()}>
             {dashboard ? dashboard.runs.length ? dashboard.runs.map((run) => <RunRow key={run.databaseId} run={run} />) : <Text size="sm" c="dimmed" ta="center" py="xl">{t("No workflow runs found.")}</Text> : null}
@@ -195,11 +230,166 @@ export function PainelGit() {
   );
 }
 
-function RemoteList({ loading, error, hasData, onRetry, children }: { loading: boolean; error: string | null; hasData: boolean; onRetry: () => void; children: React.ReactNode }) {
+function HistoryView({ history }: { history: GitHistory }) {
+  const t = useT();
+  return (
+    <Stack gap="sm">
+      <CommitGraph commits={history.commits} branches={history.branches} />
+      <Accordion variant="separated" radius="md">
+        <Accordion.Item value="branches">
+          <Accordion.Control icon={<IconGitBranch size={16} />}>{t("Branches ({count})", { count: history.branches.length })}</Accordion.Control>
+          <Accordion.Panel>
+            <Stack gap="xs">
+              {history.branches.length ? history.branches.map((branch) => <BranchRow key={`${branch.isRemote}:${branch.name}`} branch={branch} />) : <Text size="sm" c="dimmed">{t("No branches found.")}</Text>}
+            </Stack>
+          </Accordion.Panel>
+        </Accordion.Item>
+      </Accordion>
+    </Stack>
+  );
+}
+
+const CORES_DA_ARVORE = ["#1c9bd1", "#7966e8", "#e1509b", "#dc8b32", "#2ca675", "#d65c4a"];
+const ALTURA_LINHA_ARVORE = 44;
+const LARGURA_LANE_ARVORE = 16;
+
+function CommitGraph({ commits, branches }: { commits: GitCommit[]; branches: GitBranch[] }) {
+  const t = useT();
+  const lanes: string[] = [];
+  const positions = new Map<string, { row: number; lane: number }>();
+  const commitHashes = new Set(commits.map((commit) => commit.hash));
+
+  commits.forEach((commit, row) => {
+    let lane = lanes.indexOf(commit.hash);
+    if (lane < 0) {
+      lane = lanes.indexOf("");
+      if (lane < 0) lane = lanes.length;
+      lanes[lane] = commit.hash;
+    }
+    positions.set(commit.hash, { row, lane });
+    const parents = commit.parents.filter((parent) => commitHashes.has(parent));
+    lanes[lane] = parents[0] ?? "";
+    for (const parent of parents.slice(1)) {
+      if (lanes.includes(parent)) continue;
+      let parentLane = lanes.indexOf("");
+      if (parentLane < 0) parentLane = lanes.length;
+      lanes[parentLane] = parent;
+    }
+    while (lanes.at(-1) === "") lanes.pop();
+  });
+
+  const laneCount = Math.max(1, ...[...positions.values()].map(({ lane }) => lane + 1));
+  const graphWidth = laneCount * LARGURA_LANE_ARVORE + 12;
+  const graphHeight = commits.length * ALTURA_LINHA_ARVORE;
+  const refsPorCommit = new Map<string, GitBranch[]>();
+  for (const branch of branches) {
+    const refs = refsPorCommit.get(branch.commit) ?? [];
+    refs.push(branch);
+    refsPorCommit.set(branch.commit, refs);
+  }
+
+  if (!commits.length) return <Text size="sm" c="dimmed" ta="center" py="xl">{t("No commits found.")}</Text>;
+
+  return (
+    <Paper withBorder radius="md" style={{ overflow: "hidden" }}>
+      <Group gap="xs" px="sm" py="xs" style={{ borderBottom: "1px solid var(--mantine-color-default-border)" }}>
+        <IconGitCommit size={16} />
+        <Text size="sm" fw={600}>{t("Commit tree ({count})", { count: commits.length })}</Text>
+        <Text size="xs" c="dimmed">{t("Merge commits appear as nodes with multiple parent lines.")}</Text>
+      </Group>
+      <Box style={{ position: "relative", minWidth: 0 }}>
+        <svg aria-hidden="true" width={graphWidth} height={graphHeight} style={{ position: "absolute", inset: 0, pointerEvents: "none", overflow: "visible" }}>
+          {commits.flatMap((commit) => {
+            const origin = positions.get(commit.hash);
+            if (!origin) return [];
+            return commit.parents.flatMap((parent) => {
+              const target = positions.get(parent);
+              if (!target || target.row <= origin.row) return [];
+              const x1 = 6 + origin.lane * LARGURA_LANE_ARVORE;
+              const x2 = 6 + target.lane * LARGURA_LANE_ARVORE;
+              const y1 = origin.row * ALTURA_LINHA_ARVORE + ALTURA_LINHA_ARVORE / 2;
+              const y2 = target.row * ALTURA_LINHA_ARVORE + ALTURA_LINHA_ARVORE / 2;
+              const joelho = y1 + Math.min(18, (y2 - y1) / 2);
+              const caminho = x1 === x2 ? `M ${x1} ${y1} V ${y2}` : `M ${x1} ${y1} V ${joelho} H ${x2} V ${y2}`;
+              return [<path key={`${commit.hash}-${parent}`} d={caminho} fill="none" stroke={CORES_DA_ARVORE[origin.lane % CORES_DA_ARVORE.length]} strokeWidth="2" opacity="0.9" />];
+            });
+          })}
+        </svg>
+        {commits.map((commit) => {
+          const position = positions.get(commit.hash)!;
+          const color = CORES_DA_ARVORE[position.lane % CORES_DA_ARVORE.length];
+          const refs = refsPorCommit.get(commit.hash) ?? [];
+          return (
+            <Box key={commit.hash} style={{ display: "grid", gridTemplateColumns: `minmax(70px, 92px) ${graphWidth}px minmax(0, 1fr)`, minHeight: ALTURA_LINHA_ARVORE, borderBottom: "1px solid var(--mantine-color-default-border)", background: `linear-gradient(90deg, color-mix(in srgb, ${color} 8%, transparent) 0%, transparent 72%)` }}>
+              <Group gap={3} wrap="nowrap" px={5} style={{ minWidth: 0, overflow: "hidden" }}>
+                {refs.slice(0, 1).map((branch) => <Badge key={`${branch.isRemote}:${branch.name}`} size="xs" variant="light" color={branch.isCurrent ? "blue" : branch.isRemote ? "grape" : "teal"} title={branch.name} style={{ maxWidth: 84, overflow: "hidden", textOverflow: "ellipsis" }}>{branch.name}</Badge>)}
+                {refs.length > 1 && <Badge size="xs" variant="light" color="gray">+{refs.length - 1}</Badge>}
+              </Group>
+              <Box style={{ position: "relative", height: ALTURA_LINHA_ARVORE }}>
+                <span style={{ position: "absolute", left: 6 + position.lane * LARGURA_LANE_ARVORE - 6, top: ALTURA_LINHA_ARVORE / 2 - 6, zIndex: 1, width: 12, height: 12, borderRadius: commit.parents.length > 1 ? 3 : "50%", border: `2px solid ${color}`, background: "var(--mantine-color-body)", boxShadow: `0 0 0 2px var(--mantine-color-body)` }} />
+              </Box>
+              <Stack justify="center" gap={1} pr="xs" style={{ minWidth: 0, overflow: "hidden" }}>
+                <Text size="xs" fw={550} lineClamp={1} title={commit.subject}>{commit.subject}</Text>
+                <Group gap={5} wrap="nowrap">
+                  <Text size="xs" c="dimmed" truncate>{commit.author} · {date(commit.date)}</Text>
+                  <Text size="xs" c="dimmed" ff="monospace">{commit.shortHash}</Text>
+                </Group>
+              </Stack>
+            </Box>
+          );
+        })}
+      </Box>
+    </Paper>
+  );
+}
+
+function BranchRow({ branch }: { branch: GitBranch }) {
+  const t = useT();
+  return (
+    <Paper withBorder radius="md" p="sm">
+      <Group justify="space-between" wrap="nowrap" gap="xs">
+        <Stack gap={3} style={{ minWidth: 0 }}>
+          <Group gap={6} wrap="nowrap">
+            <Text size="sm" fw={550} ff="monospace" truncate>{branch.name}</Text>
+            {branch.isCurrent && <Badge size="xs" variant="light" color="blue">{t("Current")}</Badge>}
+          </Group>
+          <Text size="xs" c="dimmed" lineClamp={1}>{branch.subject || branch.commit.slice(0, 7)}{branch.upstream ? ` · ${t("Tracks {branch}", { branch: branch.upstream })}` : ""}</Text>
+        </Stack>
+        <Badge size="xs" variant="light" color={branch.isRemote ? "gray" : "teal"}>{branch.isRemote ? t("Remote") : t("Local")}</Badge>
+      </Group>
+    </Paper>
+  );
+}
+
+function PullRequestRow({ pullRequest }: { pullRequest: GitHubPullRequest }) {
+  const t = useT();
+  const merged = Boolean(pullRequest.mergedAt) || pullRequest.state.toUpperCase() === "MERGED";
+  const state = merged ? "Merged" : pullRequest.isDraft ? "Draft" : pullRequest.state.toLowerCase() === "open" ? "Open" : "Closed";
+  const color = merged ? "grape" : state === "Open" ? "green" : state === "Draft" ? "yellow" : "gray";
+  return (
+    <Paper withBorder radius="md" p="sm">
+      <Group justify="space-between" align="flex-start" gap="xs" wrap="nowrap">
+        <Stack gap="xs" style={{ minWidth: 0 }}>
+          <Text size="sm" fw={550} lineClamp={2}>#{pullRequest.number} {pullRequest.title}</Text>
+          <Text size="xs" c="dimmed" lineClamp={1}>{pullRequest.headRefName} → {pullRequest.baseRefName}</Text>
+          <Text size="xs" c="dimmed">{pullRequest.author?.login ? `${t("Opened by {name}", { name: pullRequest.author.login })} · ` : ""}{date(pullRequest.updatedAt)}</Text>
+        </Stack>
+        <Stack align="flex-end" gap="xs">
+          <Badge size="sm" variant="light" color={color}>{t(state)}</Badge>
+          <Tooltip label={t("Open pull request on GitHub")}>
+            <ActionIcon size="sm" variant="subtle" aria-label={t("Open pull request on GitHub")} onClick={() => executarNoTerminal(`gh pr view ${pullRequest.number} --web`)}><IconExternalLink size={14} /></ActionIcon>
+          </Tooltip>
+        </Stack>
+      </Group>
+    </Paper>
+  );
+}
+
+function RemoteList({ loading, error, hasData, onRetry, helpText, children }: { loading: boolean; error: string | null; hasData: boolean; onRetry: () => void; helpText?: string; children: React.ReactNode }) {
   const t = useT();
   return (
     <>
-      {error && <Paper withBorder p="sm" radius="md"><Stack gap="xs"><Text size="sm" c="red">{error}</Text><Text size="xs" c="dimmed">{t("Check that gh is installed and authenticated in Settings → Tools → Git.")}</Text><Button size="xs" variant="default" onClick={onRetry} loading={loading}>{t("Try again")}</Button></Stack></Paper>}
+      {error && <Paper withBorder p="sm" radius="md"><Stack gap="xs"><Text size="sm" c="red">{error}</Text><Text size="xs" c="dimmed">{helpText ?? t("Check that gh is installed and authenticated in Settings → Tools → Git.")}</Text><Button size="xs" variant="default" onClick={onRetry} loading={loading}>{t("Try again")}</Button></Stack></Paper>}
       {loading && !hasData && <Group justify="center" py="xl"><Loader size="sm" /><Text size="sm" c="dimmed">{t("Loading GitHub data…")}</Text></Group>}
       {hasData && <ScrollArea type="auto" style={{ flex: 1, minHeight: 0 }}><Stack gap="xs" pr="xs" pb="xs">{children}</Stack></ScrollArea>}
     </>

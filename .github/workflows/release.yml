@@ -105,18 +105,39 @@ jobs:
     needs: [version, macos-arm64, linux-x86_64]
     runs-on: ubuntu-22.04
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
       - uses: actions/download-artifact@v7
         with:
           path: artefatos
           merge-multiple: true
-      - name: Criar notas com links dos instaladores
+      - name: Criar changelog e notas da release
         env:
           VERSION: ${{ needs.version.outputs.version }}
           TAG: ${{ needs.version.outputs.tag }}
           REPOSITORY: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
+          previous_tag="$(git tag --merged "$HEAD_SHA" --list 'v*' --sort=-version:refname | grep -Fxv "$TAG" | head -n 1 || true)"
+          if [ -n "$previous_tag" ]; then
+            changes="$(git log "$previous_tag..$HEAD_SHA" --pretty=format:'- %s (%h)' --reverse)"
+          else
+            changes="$(git log "$HEAD_SHA" --pretty=format:'- %s (%h)' --reverse)"
+          fi
           {
-            echo "Instaladores do Agork $VERSION:"
+            echo "# Agork $VERSION"
+            echo
+            echo "## Mudanças desde a última release"
+            echo
+            if [ -n "$changes" ]; then
+              printf '%s\n' "$changes"
+            else
+              echo "Nenhuma mudança registrada desde a última release."
+            fi
+            echo
+            echo "## Instaladores"
             echo
             for file in artefatos/*; do
               name="$(basename "$file")"
@@ -128,14 +149,16 @@ jobs:
               esac
               echo "- [$label](https://github.com/$REPOSITORY/releases/download/$TAG/$name)"
             done
-          } > release-notes.md
+          } > CHANGELOG.md
       - uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.version.outputs.tag }}
           target_commitish: ${{ github.event.workflow_run.head_sha }}
           name: Agork ${{ needs.version.outputs.tag }}
-          body_path: release-notes.md
-          files: artefatos/*
+          body_path: CHANGELOG.md
+          files: |
+            artefatos/*
+            CHANGELOG.md
           draft: false
           prerelease: false
           make_latest: true

@@ -94,11 +94,15 @@ impl From<&Agent> for AgentDto {
 pub struct ProjectInfoDto {
     pub name: String,
     pub root: String,
+    #[serde(default = "tipo_projeto_local")]
+    pub kind: String,
     #[serde(default)]
     pub git_config: Option<ProjectGitConfig>,
     #[serde(default)]
     pub appearance: Option<ProjectAppearance>,
 }
+
+fn tipo_projeto_local() -> String { "local".to_owned() }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -411,7 +411,7 @@ impl Accumulator {
                     self.usage.output_tokens.saturating_add(uso.output_tokens);
             }
             AgentEvent::Error(mensagem) => self.erros.push(mensagem.clone()),
-            AgentEvent::ToolUse { .. } | AgentEvent::Limit { .. } => {}
+            AgentEvent::TextDelta(_) | AgentEvent::ToolUse { .. } | AgentEvent::Limit { .. } => {}
         }
     }
 

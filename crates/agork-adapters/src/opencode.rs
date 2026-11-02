@@ -98,7 +98,15 @@ pub fn build_args(request: &RunRequest) -> Vec<String> {
     if !request.model.trim().is_empty() {
         args.extend(["--model".into(), request.model.trim().into()]);
     }
-    args.extend(["--variant".into(), request.effort.as_str().into()]);
+    // Variants são específicas por modelo no OpenCode. Enviar `low`/`medium`/`high`
+    // incondicionalmente falha para modelos sem essas variantes; o seletor explícito
+    // usa `provider/model#variant` e só então deve substituir a variante declarada.
+    if let Some((model, _)) = request.model.rsplit_once('#') {
+        if !model.trim().is_empty() {
+            args.extend(["--model".into(), model.trim().into()]);
+            args.extend(["--variant".into(), request.effort.as_str().into()]);
+        }
+    }
     if let Some(session) = request
         .session_id
         .as_deref()
@@ -124,6 +132,43 @@ fn prompt_for(request: &RunRequest) -> String {
     }
     parts.push(request.prompt.clone());
     parts.join("\n\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::{atomic::AtomicBool, Arc};
+
+    fn request(model: &str) -> RunRequest {
+        RunRequest {
+            tool: Tool::OpenCode,
+            model: model.into(),
+            effort: agork_core::ReasoningEffort::High,
+            role: String::new(),
+            skills: Vec::new(),
+            permission: PermissionMode::Plan,
+            prompt: "hello".into(),
+            working_dir: PathBuf::from("/tmp/project"),
+            session_id: None,
+            mcp_servers: Vec::new(),
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    #[test]
+    fn does_not_force_model_variant_for_unqualified_model() {
+        let args = build_args(&request("anthropic/claude-sonnet-5-5"));
+        assert!(!args.iter().any(|arg| arg == "--variant"));
+    }
+
+    #[test]
+    fn applies_effort_to_explicit_model_variant() {
+        let args = build_args(&request("openai/gpt-6.1-sol#medium"));
+        let variant = args.iter().position(|arg| arg == "--variant").unwrap();
+        assert_eq!(args[variant + 1], "high");
+        assert!(args.windows(2).any(|pair| pair == ["--model", "openai/gpt-6.1-sol"]));
+    }
 }
 
 /// As permissões ficam limitadas pelo modo escolhido no Agork; Auto usa o modo explícito do CLI.
@@ -222,7 +267,7 @@ impl StreamResult {
             AgentEvent::Text(text) => self.final_text.push_str(text),
             AgentEvent::Usage(usage) => self.usage = *usage,
             AgentEvent::Error(message) => self.error = Some(message.clone()),
-            AgentEvent::ToolUse { .. } | AgentEvent::Limit { .. } => {}
+            AgentEvent::TextDelta(_) | AgentEvent::ToolUse { .. } | AgentEvent::Limit { .. } => {}
         }
     }
 }

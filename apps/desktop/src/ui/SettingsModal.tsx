@@ -34,6 +34,7 @@ import {
   IconFileImport,
   IconLink,
   IconPlus,
+  IconPuzzle2,
   IconRefresh,
   IconRobot,
   IconRoute,
@@ -54,41 +55,15 @@ import { lerOrdemWorkflow, listarPapeis, salvarOrdemWorkflow, salvarPapeis } fro
 import { criarSkillDraft as criarSkillDraftApi, importarSkillConteudo, instalarSkillsDoRepositorio, listarSkills, type SkillInfo } from "../api/skills";
 import { AgentsSettings } from "./AgentsSettings";
 import { McpServersSettings } from "./McpServersSettings";
+import { GoogleDrivePluginSettings } from "./GoogleDrivePluginSettings";
 import { useDebouncedCallback } from "@mantine/hooks";
 import { useT, useTextoDoErro, type Language } from "./i18n";
 import "./settings-modal.css";
+export { DEFAULT_PREFERENCES } from "./app-preferences";
+import type { AppPreferences, AppTheme, PanelSide, PanelSideKey } from "./app-preferences";
+export type { AppPreferences, AppTheme, PanelSide, PanelSideKey } from "./app-preferences";
 
-export type AppTheme = "default" | "dark" | "light" | "claude-light" | "claude-dark" | "codex-light" | "codex-dark" | "sublime-mariana";
-export type PanelSide = "left" | "right";
-export type PanelSideKey = "terminal" | "documento" | "explorador" | "workflow" | "git";
-
-export interface AppPreferences {
-  language: Language;
-  sidebarSide: PanelSide;
-  sidebarWidth: number;
-  panelWidth: number;
-  panelSides: Record<PanelSideKey, PanelSide>;
-  theme: AppTheme;
-  appFont: string;
-  appFontSize: number;
-  terminalFont: string;
-  terminalFontSize: number;
-}
-
-export const DEFAULT_PREFERENCES: AppPreferences = {
-  language: "pt-BR",
-  sidebarSide: "left",
-  sidebarWidth: 260,
-  panelWidth: 420,
-  panelSides: { terminal: "right", documento: "right", explorador: "right", workflow: "right", git: "right" },
-  theme: "default",
-  appFont: "Fira Sans",
-  appFontSize: 14,
-  terminalFont: "Fira Mono",
-  terminalFontSize: 13,
-};
-
-type SectionId = "general" | "appearance" | "skills" | "agents" | "tools" | "roles" | "workflow" | "clearData";
+type SectionId = "general" | "appearance" | "skills" | "agents" | "tools" | "plugins" | "roles" | "workflow" | "clearData";
 
 interface Props {
   opened: boolean;
@@ -99,6 +74,7 @@ interface Props {
   preferences: AppPreferences;
   onPreferencesChange: (preferences: AppPreferences) => void;
   projects: ProjectInfo[];
+  initialSection?: "plugins";
 }
 
 const sections: { id: SectionId; label: string; icon: typeof IconAdjustments; description: string }[] = [
@@ -107,6 +83,7 @@ const sections: { id: SectionId; label: string; icon: typeof IconAdjustments; de
   { id: "skills", label: "Skills", icon: IconSparkles, description: "Reusable knowledge that agents can call into a task." },
   { id: "agents", label: "Agents", icon: IconRobot, description: "Configure the tools and models available to your agents." },
   { id: "tools", label: "Tools", icon: IconTool, description: "Configure integrations used by the tools in this project." },
+  { id: "plugins", label: "Plugins", icon: IconPuzzle2, description: "Enable optional connections and integrations." },
   { id: "roles", label: "Roles", icon: IconUsersGroup, description: "Define responsibilities and the skills attached to each role." },
   { id: "workflow", label: "Workflow", icon: IconRoute, description: "Set the order in which roles handle a request." },
   { id: "clearData", label: "Clear data", icon: IconDatabaseX, description: "Delete all Agork data stored in your home folder." },
@@ -130,10 +107,11 @@ const agentHarnesses = [
   { tool: "opencode", label: "OpenCode", executable: "opencode" },
 ] as const;
 
-export function SettingsModal({ opened, onClose, onEditSkill, editAgentId, onAgentEditHandled, preferences, onPreferencesChange, projects }: Props) {
+export function SettingsModal({ opened, onClose, onEditSkill, editAgentId, onAgentEditHandled, preferences, onPreferencesChange, projects, initialSection }: Props) {
   const t = useT();
   const textoDoErro = useTextoDoErro();
   const [activeSection, setActiveSection] = useState<SectionId>("general");
+  useEffect(() => { if (opened && initialSection) setActiveSection(initialSection); }, [opened, initialSection]);
   const [activeToolTab, setActiveToolTab] = useState<string | null>("rtk");
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [fontFamilies, setFontFamilies] = useState<string[]>([]);
@@ -960,6 +938,12 @@ export function SettingsModal({ opened, onClose, onEditSkill, editAgentId, onAge
                     <McpServersSettings projects={projects} />
                   </Tabs.Panel>
                 </Tabs>
+              </Stack>
+            )}
+
+            {activeSection === "plugins" && (
+              <Stack gap="lg" className="settings-section">
+                <GoogleDrivePluginSettings />
               </Stack>
             )}
 

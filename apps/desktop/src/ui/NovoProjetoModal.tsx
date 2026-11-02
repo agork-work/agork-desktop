@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { ActionIcon, Alert, Button, Checkbox, ColorSwatch, Group, Modal, Paper, Radio, SegmentedControl, Select, SimpleGrid, Stack, Switch, Text, TextInput, Tooltip } from "@mantine/core";
 import { IconBriefcase, IconCode, IconDatabase, IconDeviceDesktop, IconFolder, IconFolderOpen, IconPalette, IconRocket, IconWorld } from "@tabler/icons-react";
-import { abrirProjetoPorCaminho, criarProjetoEm, escolherPasta, salvarAparenciaProjeto, salvarConfiguracaoGitProjeto } from "../api/project";
+import { abrirProjetoPorCaminho, criarProjetoEm, criarProjetoGoogleDrive, escolherPasta, salvarAparenciaProjeto, salvarConfiguracaoGitProjeto } from "../api/project";
 import { escolherChaveSsh, lerConfiguracaoGit, type SshProfile } from "../api/git";
 import type { ProjectAppearance, ProjectGitConfig, ProjectInfo } from "../api/types";
 import { useT, useTextoDoErro } from "./i18n";
@@ -11,13 +12,17 @@ interface Props {
   onFechar: () => void;
   onCriado: (projeto: ProjectInfo) => void;
   projetoParaEditar?: ProjectInfo | null;
+  googleDrivePluginEnabled: boolean;
 }
 
 // Modal para criar um projeto novo ou abrir uma pasta existente como projeto.
-export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar = null }: Props) {
+export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar = null, googleDrivePluginEnabled }: Props) {
   const t = useT();
   const textoDoErro = useTextoDoErro();
-  const [modo, setModo] = useState<"criar" | "importar">("criar");
+  const [modo, setModo] = useState<"criar" | "importar" | "google-drive">("criar");
+  const [googleClientId, setGoogleClientId] = useState("");
+  const [googleClientIdConfigured, setGoogleClientIdConfigured] = useState(false);
+  const [googleConnected, setGoogleConnected] = useState(false);
   const [nome, setNome] = useState("");
   const [pastaPai, setPastaPai] = useState<string | null>(null);
   const [erro, setErro] = useState<string | null>(null);
@@ -32,6 +37,11 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
 
   useEffect(() => {
     if (!aberto) return;
+    if (!projetoParaEditar) {
+      void invoke<{ clientId: string | null; clientIdConfigured: boolean; connected: boolean }>("google_docs_status")
+        .then((status) => { setGoogleClientId(status.clientId ?? ""); setGoogleClientIdConfigured(status.clientIdConfigured); setGoogleConnected(status.connected); })
+        .catch(() => { setGoogleClientId(""); setGoogleClientIdConfigured(false); setGoogleConnected(false); });
+    }
     setGitConfig(projetoParaEditar?.gitConfig ?? { protocol: null, sshKeyPaths: [], sshHost: null });
     setGitConfigAlterada(false);
     setAppearance(projetoParaEditar?.appearance ?? { icon: "folder", color: "blue", chatTheme: false });
@@ -69,10 +79,21 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
 
   const concluir = async () => {
     if (!editando && modo === "criar" && !nome.trim()) return setErro(t("Digite o nome do projeto"));
-    if (!editando && !pastaPai) return setErro(t(modo === "criar" ? "Escolha a pasta onde o projeto será criado" : "Escolha a pasta do projeto para importar"));
+    if (!editando && modo !== "google-drive" && !pastaPai) return setErro(t(modo === "criar" ? "Escolha a pasta onde o projeto será criado" : "Escolha a pasta do projeto para importar"));
+    if (!editando && modo === "google-drive" && !googleDrivePluginEnabled) return setErro("Ative o plugin Google Drive em Configurações > Plugins para continuar.");
+    if (!editando && modo === "google-drive" && !googleClientIdConfigured && !googleClientId.trim()) return setErro("Informe o OAuth Client ID do Google para computador.");
     setOcupado(true);
     setErro(null);
     try {
+      if (!editando && modo === "google-drive") {
+        if (googleClientId.trim()) await invoke("google_docs_set_client_id", { clientId: googleClientId.trim() });
+        if (!googleConnected) await invoke("google_docs_connect");
+        const projetoDrive = await criarProjetoGoogleDrive();
+        onCriado(projetoDrive);
+        setModo("criar");
+        onFechar();
+        return;
+      }
       const projeto = editando
         ? await abrirProjetoPorCaminho(projetoParaEditar.root)
         : modo === "criar"
@@ -107,13 +128,23 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
         {!editando && <>
         <SegmentedControl
           value={modo}
-          onChange={(value) => { setModo(value as "criar" | "importar"); setPastaPai(null); setErro(null); }}
+          onChange={(value) => { setModo(value as "criar" | "importar" | "google-drive"); setPastaPai(null); setErro(null); }}
           data={[
             { label: t("Criar pasta nova"), value: "criar" },
             { label: t("Importar projeto existente"), value: "importar" },
+            { label: "Google Drive", value: "google-drive" },
           ]}
         />
-        {modo === "criar" ? (
+        {modo === "google-drive" ? (
+          <Stack gap="sm">
+            <Text size="sm" c="dimmed">Conecte uma conta Google Drive como projeto. Nesta versão, o Agork lista documentos Google e lê seu texto sem alterá-los.</Text>
+            {!googleDrivePluginEnabled && <Alert color="yellow" title="Plugin desativado">
+              Ative o plugin antes de adicionar uma conexão.
+              <Button mt="xs" size="compact-sm" onClick={() => window.dispatchEvent(new Event("agork:settings-plugins"))}>Abrir Configurações de plugins</Button>
+            </Alert>}
+            {googleDrivePluginEnabled && !googleClientIdConfigured && <TextInput label="OAuth Client ID para computador" placeholder="123...apps.googleusercontent.com" value={googleClientId} onChange={(event) => setGoogleClientId(event.currentTarget.value)} />}
+          </Stack>
+        ) : modo === "criar" ? (
           <TextInput
             label={t("Nome")}
             placeholder={t("meu-projeto")}
@@ -124,7 +155,7 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
         ) : (
           <Text size="sm" c="dimmed">{t("A pasta será aberta como projeto sem copiar ou alterar os arquivos.")}</Text>
         )}
-        <Group justify="space-between" wrap="nowrap">
+        {modo !== "google-drive" && <Group justify="space-between" wrap="nowrap">
           <Text size="sm" c="dimmed" truncate>
             {pastaPai ?? t("Nenhuma pasta escolhida")}
           </Text>
@@ -133,8 +164,9 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
               <IconFolderOpen size={18} stroke={1.6} />
             </ActionIcon>
           </Tooltip>
-        </Group>
+        </Group>}
         </>}
+        {(!editando && modo === "google-drive") ? null : <>
         <Paper withBorder p="sm" radius="md">
           <Stack gap="sm">
             <Text size="sm" fw={600}>{t("Project appearance")}</Text>
@@ -188,6 +220,7 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
             {(gitConfig.protocol !== null || gitConfig.sshKeyPaths.length > 0 || gitConfig.sshHost !== null) && <Button size="compact-xs" variant="subtle" color="red" onClick={() => { setGitConfigAlterada(true); setGitConfig({ protocol: null, sshKeyPaths: [], sshHost: null }); }}>{t("Remove project Git settings")}</Button>}
           </Stack>
         </Paper>
+        </>}
         {erro && (
           <Alert color="red" variant="light">
             {erro}
@@ -198,7 +231,7 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
             {t("Cancelar")}
           </Button>
           <Button onClick={concluir} loading={ocupado}>
-            {t(editando ? "Save project" : modo === "criar" ? "Criar projeto" : "Importar projeto")}
+            {t(editando ? "Save project" : modo === "criar" ? "Criar projeto" : modo === "google-drive" ? "Conectar Google Drive" : "Importar projeto")}
           </Button>
         </Group>
       </Stack>
