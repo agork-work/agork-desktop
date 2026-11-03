@@ -268,6 +268,7 @@ Instruções para agentes de IA neste projeto.\n\
 ## Modo de desenvolvimento\n\
 \n\
 No modo de desenvolvimento, converse com o usuário e faça alterações somente quando ele solicitar.\n\
+Para tarefas autorizadas no workspace, siga o workflow configurado: o primeiro agente prepara o plano, aguarda a aprovação do usuário e encaminha a tarefa aprovada ao próximo agente, que é responsável por implementar. Não comece a implementação durante o planejamento nem peça ao usuário para repetir a tarefa.\n\
 \n\
 Não aplique regras built-in adicionais. Skills associadas ao agente continuam ativas.\n\
 \n\

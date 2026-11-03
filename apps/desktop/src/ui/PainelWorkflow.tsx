@@ -16,8 +16,8 @@ import {
   type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { Alert, Badge, Button, Group, Modal, NumberInput, Paper, Select, Stack, Text, TextInput, useComputedColorScheme } from "@mantine/core";
-import { IconCheck, IconClipboardCheck, IconTrash } from "@tabler/icons-react";
+import { Alert, Avatar, Button, Group, Modal, NumberInput, Paper, Select, Stack, Text, TextInput, useComputedColorScheme } from "@mantine/core";
+import { IconCheck, IconTrash, IconUser } from "@tabler/icons-react";
 import { ouvirRunEvent } from "../api/run";
 import { lerLayoutCanvas, previewWorkflow, salvarArestasWorkflow, salvarLayoutCanvas } from "../api/workflow";
 import { salvarOrdemWorkflow } from "../api/roles";
@@ -34,6 +34,8 @@ interface DadosNo extends Record<string, unknown> {
   /** O subtítulo é o texto fixo "Sem agente" do backend, não um nome de agente. */
   semAgente: boolean;
   etapa: number | null;
+  avatar: string;
+  modelo: string | null;
   ativa: boolean;
   editandoConexoes: boolean;
 }
@@ -46,26 +48,37 @@ const PASSO_X = 280;
 
 type RegraTransicao = Pick<WorkflowEdge, "from" | "to" | "condition" | "maxLoops" | "whenContains">;
 
-// Alças aparecem no modo de edição; no modo de leitura não interferem nos cartões.
-const alca = { opacity: 0, pointerEvents: "none" as const };
-
 function CartaoEtapa({ data }: NodeProps<NoWorkflow>) {
   const t = useT();
-  const cor = data.ativa ? "var(--mantine-color-green-6)" : data.pendencia ? "var(--mantine-color-orange-6)" : data.aprovacao ? "var(--mantine-color-blue-6)" : undefined;
-  const estiloAlca = data.editandoConexoes
-    ? { width: 12, height: 12, background: "var(--mantine-color-blue-6)", border: "2px solid var(--mantine-color-body)", opacity: 1 }
-    : alca;
+  const estiloAlca = {
+    width: data.editandoConexoes ? 14 : 10,
+    height: data.editandoConexoes ? 14 : 10,
+    background: data.editandoConexoes ? "var(--mantine-color-blue-6)" : "var(--mantine-color-body)",
+    border: `2px solid ${data.editandoConexoes ? "var(--mantine-color-blue-6)" : "var(--mantine-color-gray-6)"}`,
+    borderRadius: "50%",
+    opacity: 1,
+    zIndex: 5,
+    pointerEvents: data.editandoConexoes ? "all" as const : "none" as const,
+    boxShadow: data.editandoConexoes ? "0 0 0 3px var(--mantine-color-blue-light)" : undefined,
+  };
+  const avatarBuiltIn = data.avatar && !data.avatar.startsWith("data:image/")
+    ? ({ robot: "🤖", fox: "🦊", owl: "🦉", cat: "🐱", astronaut: "👩‍🚀", alien: "👽", plant: "🌱", lightning: "⚡️" } as Record<string, string>)[data.avatar]
+    : undefined;
   return (
-    <Paper withBorder radius="md" p="xs" w={190} shadow={data.ativa ? "md" : "xs"} style={cor ? { borderColor: cor, borderWidth: data.ativa ? 2 : 1, boxShadow: data.ativa ? "0 0 0 3px var(--mantine-color-green-light)" : undefined } : undefined}>
+    <Paper className={`workflow-card${data.ativa ? " workflow-card--active" : data.pendencia ? " workflow-card--pending" : data.aprovacao ? " workflow-card--approval" : ""}`} withBorder radius="md" p="sm" w={190} mih={174} shadow={data.ativa ? "md" : "xs"}>
       <Handle id="entrada" type="target" position={Lado.Left} style={estiloAlca} isConnectable={data.editandoConexoes} />
       <Handle id="saida" type="source" position={Lado.Right} style={estiloAlca} isConnectable={data.editandoConexoes} />
-      <Handle id="volta-entrada" type="target" position={Lado.Bottom} style={estiloAlca} isConnectable={data.editandoConexoes} />
-      <Handle id="volta-saida" type="source" position={Lado.Bottom} style={estiloAlca} isConnectable={data.editandoConexoes} />
-      <Group gap={6} wrap="nowrap" mb={2}>
-        {data.aprovacao ? <IconClipboardCheck size={16} /> : <Badge size="xs" variant="light" circle>{data.etapa}</Badge>}
-        <Text size="sm" fw={600} truncate>{data.aprovacao ? t(data.titulo) : data.titulo}</Text>
-      </Group>
-      {data.subtitulo && <Text size="xs" c={data.pendencia ? "orange" : "dimmed"} truncate>{data.semAgente ? t(data.subtitulo) : data.subtitulo}</Text>}
+      <Handle id="volta-entrada" type="target" position={Lado.Bottom} style={{ ...estiloAlca, left: "35%" }} isConnectable={data.editandoConexoes} />
+      <Handle id="volta-saida" type="source" position={Lado.Bottom} style={{ ...estiloAlca, left: "65%" }} isConnectable={data.editandoConexoes} />
+      <Stack align="center" gap={4}>
+        <Avatar size={64} radius="xl" color={data.aprovacao ? "blue" : "grape"} src={data.avatar.startsWith("data:image/") ? data.avatar : undefined}>
+          {data.aprovacao ? avatarBuiltIn ?? <IconUser size={30} /> : avatarBuiltIn ?? data.titulo.trim().slice(0, 1).toUpperCase()}
+        </Avatar>
+        <Text size="sm" fw={700} ta="center" lineClamp={1} w="100%">{data.aprovacao ? data.titulo || t("You") : data.titulo}</Text>
+        <Text size="xs" c="dimmed" ta="center" lineClamp={1} w="100%">
+          {data.aprovacao ? t(data.subtitulo ?? "Plan approval") : data.modelo || (data.semAgente ? t(data.subtitulo ?? "No agent") : data.role ?? "")}
+        </Text>
+      </Stack>
       {/* Pendências de agente chegam juntas ("falta o papel, falta a ferramenta"); traduz cada uma. */}
       {data.pendencia && <Text size="xs" c="orange" lineClamp={2}>{data.pendencia.split(", ").map((item) => t(item)).join(", ")}</Text>}
     </Paper>
@@ -97,11 +110,13 @@ function montarNos(previa: WorkflowPreview, layout: Record<string, Position>, ed
         titulo: no.label,
         role: no.role,
         agentId: no.agentId,
-        subtitulo: no.role ? no.role : null,
+        subtitulo: aprovacao ? no.agentRole : no.role ? no.role : null,
         pendencia: no.issue,
         aprovacao,
         semAgente: !aprovacao && no.agentId === null,
         etapa: aprovacao ? null : etapa,
+        avatar: no.avatar,
+        modelo: no.model,
         ativa: false,
         editandoConexoes,
       },
@@ -243,14 +258,19 @@ export function PainelWorkflow({ versao, onEditAgent }: Props) {
 
   const arestaAtiva = arestas.find((aresta) => aresta.id === arestaSelecionada) ?? null;
   const origemArestaAtiva = previa?.nodes.find((no) => no.id === arestaAtiva?.source);
+  // O motor inicia no primeiro agente mesmo quando ele recebe uma aresta de retorno
+  // (por exemplo, aprovação reprovada). O gatilho `request` pertence a esse nó inicial.
+  const noInicial = previa?.nodes.find((no) => no.kind === "agent");
   const condicoesPossiveis = origemArestaAtiva?.kind === "approval"
     ? ["always", "approved", "rejected"] as WorkflowCondition[]
-    : ["always"] as WorkflowCondition[];
+    : origemArestaAtiva && origemArestaAtiva.id === noInicial?.id
+      ? ["request", "always"] as WorkflowCondition[]
+      : ["always"] as WorkflowCondition[];
   const condicoesDisponiveis = condicoesPossiveis.filter((condition) => !arestas.some((edge) =>
     edge.source === arestaAtiva?.source && edge.id !== arestaAtiva?.id && edge.data?.condition === condition,
   ));
 
-  const rotuloCondicao = (condition: WorkflowCondition) => condition === "approved" ? "Aprovado" : condition === "rejected" ? "Reprovado" : "Sempre";
+  const rotuloCondicao = (condition: WorkflowCondition) => condition === "request" ? "Request" : condition === "approved" ? "Aprovado" : condition === "rejected" ? "Reprovado" : "Sempre";
 
   const persistirArestas = async (proximas: ArestaWorkflow[]) => {
     if (!previa) return;
@@ -281,16 +301,19 @@ export function PainelWorkflow({ versao, onEditAgent }: Props) {
   const aoConectar = async (connection: Connection) => {
     if (!editando || !connection.source || !connection.target || !previa) return;
     const origem = previa.nodes.find((node) => node.id === connection.source);
+    const inicio = previa.nodes.find((node) => node.kind === "agent");
     const possiveis = origem?.kind === "approval"
       ? ["always", "approved", "rejected"] as WorkflowCondition[]
-      : ["always"] as WorkflowCondition[];
+      : origem && origem.id === inicio?.id
+        ? ["request", "always"] as WorkflowCondition[]
+        : ["always"] as WorkflowCondition[];
     const usadas = arestas.filter((edge) => edge.source === connection.source).map((edge) => edge.data?.condition ?? "always");
     const condition = possiveis.find((item) => !usadas.includes(item));
     if (!condition) {
       setErro(t("This step already uses all available transition conditions."));
       return;
     }
-    const color = condition === "rejected" ? "var(--mantine-color-red-6)" : condition === "approved" ? "var(--mantine-color-green-6)" : undefined;
+    const color = condition === "rejected" ? "var(--mantine-color-red-6)" : condition === "approved" ? "var(--mantine-color-green-6)" : condition === "request" ? "var(--mantine-color-blue-6)" : undefined;
     const nova: ArestaWorkflow = {
       id: `${connection.source}->${connection.target}#${Date.now()}`,
       source: connection.source,
@@ -441,7 +464,7 @@ export function PainelWorkflow({ versao, onEditAgent }: Props) {
             </Panel>
             {editando && arestaAtiva && rascunhoAresta && (
               <Panel position="bottom-right">
-                <Paper withBorder shadow="md" p="sm" radius="md" w={300}>
+                <Paper className="workflow-transition-form" withBorder shadow="md" p="sm" radius="md" w={300}>
                   <Stack gap="xs">
                     <Text size="sm" fw={600}>{t("Transition settings")}</Text>
                     <Text size="xs" c="dimmed">{`${previa?.nodes.find((node) => node.id === arestaAtiva.source)?.label ?? ""} → ${previa?.nodes.find((node) => node.id === arestaAtiva.target)?.label ?? ""}`}</Text>

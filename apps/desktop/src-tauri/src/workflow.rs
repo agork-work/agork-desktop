@@ -109,6 +109,7 @@ pub fn previa(
                     role: etapa.and_then(|etapa| etapa.papel.clone()),
                     agent_role: agente.map(|a| a.role.clone()),
                     model: agente.map(|a| a.model.clone()),
+                    avatar: String::new(),
                     issue: etapa.and_then(|etapa| etapa.pendencia.clone()),
                 }
             }
@@ -120,6 +121,7 @@ pub fn previa(
                 role: None,
                 agent_role: None,
                 model: None,
+                avatar: String::new(),
                 issue: None,
             },
         })
@@ -157,6 +159,7 @@ fn nome_do_agente(id: &AgentId, agentes: &[Agent]) -> String {
 fn rotulo_da_condicao(condicao: Condition) -> &'static str {
     match condicao {
         Condition::Always => "Sempre",
+        Condition::Request => "Pedido",
         Condition::Approved => "Aprovado",
         Condition::Rejected => "Reprovado",
     }

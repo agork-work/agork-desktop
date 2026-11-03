@@ -97,5 +97,5 @@ export function PainelTerminal({ commandRequest, onCommandSent }: {
       });
   }, [commandRequest, terminalReady]);
 
-  return <div ref={ref} style={{ position: "absolute", inset: 8 }} />;
+  return <div ref={ref} style={{ position: "absolute", inset: 0, overflow: "hidden", background: "#17191d" }} />;
 }

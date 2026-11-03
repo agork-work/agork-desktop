@@ -231,6 +231,7 @@ pub struct Node {
 #[serde(rename_all = "kebab-case")]
 pub enum Condition {
     Always,
+    Request,
     Approved,
     Rejected,
 }

@@ -143,6 +143,9 @@ pub struct WorkflowNodeDto {
     pub agent_role: Option<String>,
     /// Identificador do modelo escolhido para o agente.
     pub model: Option<String>,
+    /// Avatar do agente ou do perfil associado à aprovação humana.
+    #[serde(default)]
+    pub avatar: String,
     /// O que impede o nó de rodar (ex.: papel sem agente completo).
     pub issue: Option<String>,
 }

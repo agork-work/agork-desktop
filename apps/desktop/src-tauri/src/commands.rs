@@ -39,6 +39,12 @@ use crate::workflow;
 /// Nome do workflow montado pelo `start_run`.
 const NOME_DO_PEDIDO: &str = "pedido";
 
+/// Retorna a versão incluída no bundle instalado.
+#[tauri::command]
+pub fn app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
 // ---------------------------------------------------------------------------------------------
 // Perfil e padrões
 // ---------------------------------------------------------------------------------------------
@@ -1838,9 +1844,22 @@ fn detectar_modelos(tool: Tool) -> Vec<String> {
     let (programa, args): (&str, &[&str]) = match tool {
         Tool::Antigravity => ("agy", &["models"]),
         Tool::OpenCode => ("opencode", &["models"]),
-        Tool::Codex => return detectar_modelos_codex(),
-        // Claude Code não oferece um comando estável de listagem. DeepSeek ainda não tem CLI.
-        Tool::ClaudeCode | Tool::DeepSeek => return Vec::new(),
+        Tool::Codex => {
+            let cache = detectar_modelos_cache_codex();
+            if !cache.is_empty() { return cache; }
+            let catalogo = detectar_modelos_codex();
+            return if catalogo.is_empty() {
+                ["gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.1-luna", "gpt-6-astra"]
+                    .into_iter().map(str::to_owned).collect()
+            } else { catalogo };
+        }
+        // Claude Code não tem comando estável para consultar o catálogo; ofereça aliases e
+        // modelos ativos documentados para que o campo não pareça sem opções.
+        Tool::ClaudeCode => return [
+            "sonnet", "opus", "claude-sonnet-5", "claude-sonnet-4-6",
+            "claude-opus-5", "claude-opus-4-8", "claude-opus-4-6", "claude-haiku-4-5-20251001",
+        ].into_iter().map(str::to_owned).collect(),
+        Tool::DeepSeek => return Vec::new(),
     };
     let Ok(executable) = find_executable(programa, tool) else {
         return Vec::new();
@@ -1877,6 +1896,24 @@ fn detectar_modelos(tool: Tool) -> Vec<String> {
         }
     }
     models
+}
+
+/// Reutiliza o catálogo que o próprio Codex CLI mantém atualizado localmente. Só lê os slugs
+/// dos modelos; outros metadados do cache, como identidade e ETag, nunca são expostos.
+fn detectar_modelos_cache_codex() -> Vec<String> {
+    let home = std::env::var_os("CODEX_HOME").map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".codex")))
+        .or_else(|| std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join(".codex")));
+    let Some(path) = home.map(|home| home.join("models_cache.json")) else { return Vec::new() };
+    let Ok(contents) = fs::read_to_string(path) else { return Vec::new() };
+    let Ok(payload) = serde_json::from_str::<serde_json::Value>(&contents) else { return Vec::new() };
+    let Some(models) = payload.get("models").and_then(serde_json::Value::as_array) else { return Vec::new() };
+    let mut catalogo = models.iter().filter_map(|model| model.get("slug").and_then(serde_json::Value::as_str))
+        .filter(|slug| !matches!(*slug, "gpt-reserve" | "codex-auto-review"))
+        .map(str::to_owned).collect::<Vec<_>>();
+    catalogo.sort();
+    catalogo.dedup();
+    catalogo
 }
 
 fn detectar_modelos_codex() -> Vec<String> {
@@ -2002,8 +2039,9 @@ pub(crate) fn gravar_papeis(store: &Store, roles: &[Role]) -> Result<Vec<Role>, 
 
 #[tauri::command]
 pub fn get_workflow_order(state: State<'_, AppState>) -> Result<Vec<String>, ErroApp> {
+    let chave = chave_do_workflow(&state, CHAVE_ORDEM_WORKFLOW)?;
     let store = bloquear(&state.store)?;
-    ordem_efetiva(&store)
+    ordem_efetiva(&store, &chave)
 }
 
 #[tauri::command]
@@ -2011,29 +2049,50 @@ pub fn set_workflow_order(
     state: State<'_, AppState>,
     order: Vec<String>,
 ) -> Result<Vec<String>, ErroApp> {
+    let chave = chave_do_workflow(&state, CHAVE_ORDEM_WORKFLOW)?;
     let store = bloquear(&state.store)?;
-    store.set_workflow_order(&order).map_err(erro_interno)?;
-    ordem_efetiva(&store)
+    let json = serde_json::to_string(&order).map_err(erro_interno)?;
+    store.set_setting(&chave, &json).map_err(erro_interno)?;
+    ordem_efetiva(&store, &chave)
 }
 
-fn ordem_efetiva(store: &Store) -> Result<Vec<String>, ErroApp> {
+const CHAVE_ORDEM_WORKFLOW: &str = "workflow.order";
+
+fn ordem_efetiva(store: &Store, chave: &str) -> Result<Vec<String>, ErroApp> {
     let papeis = store.roles().map_err(erro_interno)?;
-    let ordem = store.workflow_order().map_err(erro_interno)?;
+    let ordem = match store.setting(chave).map_err(erro_interno)? {
+        Some(json) => serde_json::from_str(&json).map_err(erro_interno)?,
+        None if chave != CHAVE_ORDEM_WORKFLOW => {
+            let legado = store.workflow_order().map_err(erro_interno)?;
+            let json = serde_json::to_string(&legado).map_err(erro_interno)?;
+            store.set_setting(chave, &json).map_err(erro_interno)?;
+            legado
+        }
+        None => store.workflow_order().map_err(erro_interno)?,
+    };
     let agentes = store.list_agents().map_err(erro_interno)?;
     let efetiva = effective_execution_order(&ordem, &agentes, &papeis);
     if efetiva != ordem {
-        store.set_workflow_order(&efetiva).map_err(erro_interno)?;
+        let json = serde_json::to_string(&efetiva).map_err(erro_interno)?;
+        store.set_setting(chave, &json).map_err(erro_interno)?;
     }
     Ok(efetiva)
 }
 
 /// Agentes que atendem um pedido, na ordem configurada, com as skills do papel.
 /// Sem papéis cadastrados, todos os agentes na ordem de cadastro.
+#[cfg(test)]
 pub(crate) fn agentes_do_pedido(store: &Store) -> Result<Vec<Agent>, ErroApp> {
     let agentes = store.list_agents().map_err(erro_interno)?;
     let papeis = store.roles().map_err(erro_interno)?;
     let ordem = store.workflow_order().map_err(erro_interno)?;
     agents_in_order(&agentes, &papeis, &ordem).map_err(ErroApp::from)
+}
+
+fn agentes_do_pedido_com_ordem(store: &Store, ordem: &[String]) -> Result<Vec<Agent>, ErroApp> {
+    let agentes = store.list_agents().map_err(erro_interno)?;
+    let papeis = store.roles().map_err(erro_interno)?;
+    agents_in_order(&agentes, &papeis, ordem).map_err(ErroApp::from)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2938,17 +2997,30 @@ pub fn save_plan(state: State<'_, AppState>, content: String) -> Result<String, 
 
 #[tauri::command]
 pub fn workflow_preview(state: State<'_, AppState>) -> Result<WorkflowPreviewDto, ErroApp> {
+    let chave_arestas = chave_do_workflow(&state, CHAVE_ARESTAS_WORKFLOW)?;
+    let chave_ordem = chave_do_workflow(&state, CHAVE_ORDEM_WORKFLOW)?;
     let store = bloquear(&state.store)?;
     let agentes = store.list_agents().map_err(erro_interno)?;
     let papeis = store.roles().map_err(erro_interno)?;
-    let ordem = store.workflow_order().map_err(erro_interno)?;
-    let customizadas = carregar_arestas_workflow(&store, &agentes, &papeis, &ordem)?;
-    Ok(workflow::previa(
+    let ordem = ordem_efetiva(&store, &chave_ordem)?;
+    let customizadas = carregar_arestas_workflow(&store, &agentes, &papeis, &ordem, &chave_arestas)?;
+    let mut preview = workflow::previa(
         &agentes,
         &papeis,
         &ordem,
         customizadas.as_deref(),
-    ))
+    );
+    let profile = store.profile().map_err(erro_interno)?;
+    for node in &mut preview.nodes {
+        if node.kind == "approval" {
+            node.label = profile.name.clone();
+            node.agent_role = Some("Aprovação do plano".into());
+            node.avatar = store.setting("profile.avatar").map_err(erro_interno)?.unwrap_or_default();
+        } else if let Some(agent_id) = &node.agent_id {
+            node.avatar = store.setting(&format!("agent.avatar.{agent_id}")).map_err(erro_interno)?.unwrap_or_default();
+        }
+    }
+    Ok(preview)
 }
 
 /// Salva as transições editáveis do canvas.
@@ -2957,10 +3029,12 @@ pub fn set_workflow_edges(
     state: State<'_, AppState>,
     edges: Vec<WorkflowEdgeRuleDto>,
 ) -> Result<(), ErroApp> {
+    let chave_arestas = chave_do_workflow(&state, CHAVE_ARESTAS_WORKFLOW)?;
+    let chave_ordem = chave_do_workflow(&state, CHAVE_ORDEM_WORKFLOW)?;
     let store = bloquear(&state.store)?;
     let agentes = store.list_agents().map_err(erro_interno)?;
     let papeis = store.roles().map_err(erro_interno)?;
-    let ordem = store.workflow_order().map_err(erro_interno)?;
+    let ordem = ordem_efetiva(&store, &chave_ordem)?;
     let previa = workflow::previa(&agentes, &papeis, &ordem, None);
     let arestas = edges
         .into_iter()
@@ -2975,7 +3049,7 @@ pub fn set_workflow_edges(
     validar_arestas_workflow(&arestas, &previa)?;
     let json = serde_json::to_string(&arestas).map_err(erro_interno)?;
     store
-        .set_setting(CHAVE_ARESTAS_WORKFLOW, &json)
+        .set_setting(&chave_arestas, &json)
         .map_err(erro_interno)
 }
 
@@ -2986,17 +3060,25 @@ fn carregar_arestas_workflow(
     agentes: &[Agent],
     papeis: &[Role],
     ordem: &[String],
+    chave: &str,
 ) -> Result<Option<Vec<Edge>>, ErroApp> {
-    let Some(json) = store
-        .setting(CHAVE_ARESTAS_WORKFLOW)
-        .map_err(erro_interno)?
-    else {
+    let json = match store.setting(chave).map_err(erro_interno)? {
+        Some(json) => Some(json),
+        None if chave != CHAVE_ARESTAS_WORKFLOW => {
+            store.setting(CHAVE_ARESTAS_WORKFLOW).map_err(erro_interno)?
+        }
+        None => None,
+    };
+    let Some(json) = json else {
         return Ok(None);
     };
     let arestas: Vec<Edge> = serde_json::from_str(&json).map_err(erro_interno)?;
     let previa = workflow::previa(agentes, papeis, ordem, None);
     if validar_arestas_workflow(&arestas, &previa).is_err() {
         return Ok(None);
+    }
+    if chave != CHAVE_ARESTAS_WORKFLOW {
+        store.set_setting(chave, &json).map_err(erro_interno)?;
     }
     Ok(Some(arestas))
 }
@@ -3017,7 +3099,7 @@ fn validar_arestas_workflow(arestas: &[Edge], previa: &WorkflowPreviewDto) -> Re
                 "a transição aponta para um nó inexistente",
             ));
         }
-        if edge.condition != Condition::Always && *origem != "approval" {
+        if matches!(edge.condition, Condition::Approved | Condition::Rejected) && *origem != "approval" {
             return Err(erro_aresta_workflow(
                 "somente a aprovação pode usar as condições aprovado ou reprovado",
             ));
@@ -3096,12 +3178,22 @@ fn arestas_para_runtime(arestas: &[Edge], agentes: &[Agent]) -> Result<Vec<Edge>
 
 const CHAVE_LAYOUT: &str = "workflow.canvas_layout";
 
+/// Mantém arestas e layout isolados por projeto; sem projeto, usa o fluxo global padrão.
+fn chave_do_workflow(state: &AppState, chave: &str) -> Result<String, ErroApp> {
+    let projeto = bloquear(&state.project)?;
+    Ok(projeto.as_ref().map_or_else(
+        || chave.to_string(),
+        |projeto| format!("{chave}:{}", projeto.root.display()),
+    ))
+}
+
 #[tauri::command]
 pub fn get_canvas_layout(
     state: State<'_, AppState>,
 ) -> Result<HashMap<String, PositionDto>, ErroApp> {
+    let chave = chave_do_workflow(&state, CHAVE_LAYOUT)?;
     let store = bloquear(&state.store)?;
-    ler_layout(&store)
+    ler_layout(&store, &chave)
 }
 
 #[tauri::command]
@@ -3109,21 +3201,30 @@ pub fn set_canvas_layout(
     state: State<'_, AppState>,
     layout: HashMap<String, PositionDto>,
 ) -> Result<(), ErroApp> {
+    let chave = chave_do_workflow(&state, CHAVE_LAYOUT)?;
     let store = bloquear(&state.store)?;
-    gravar_layout(&store, &layout)
+    gravar_layout(&store, &layout, &chave)
 }
 
-pub(crate) fn ler_layout(store: &Store) -> Result<HashMap<String, PositionDto>, ErroApp> {
-    match store.setting(CHAVE_LAYOUT).map_err(erro_interno)? {
-        None => Ok(HashMap::new()),
-        Some(json) => serde_json::from_str(&json).map_err(erro_interno),
+pub(crate) fn ler_layout(store: &Store, chave: &str) -> Result<HashMap<String, PositionDto>, ErroApp> {
+    let json = match store.setting(chave).map_err(erro_interno)? {
+        Some(json) => Some(json),
+        None if chave != CHAVE_LAYOUT => store.setting(CHAVE_LAYOUT).map_err(erro_interno)?,
+        None => None,
+    };
+    let Some(json) = json else { return Ok(HashMap::new()) };
+    let layout = serde_json::from_str(&json).map_err(erro_interno)?;
+    if chave != CHAVE_LAYOUT {
+        store.set_setting(chave, &json).map_err(erro_interno)?;
     }
+    Ok(layout)
 }
 
 /// Grava as posições, recusando coordenadas que não são números finitos.
 pub(crate) fn gravar_layout(
     store: &Store,
     layout: &HashMap<String, PositionDto>,
+    chave: &str,
 ) -> Result<(), ErroApp> {
     if let Some((id, _)) = layout
         .iter()
@@ -3136,7 +3237,7 @@ pub(crate) fn gravar_layout(
         .param("id", id));
     }
     let json = serde_json::to_string(layout).map_err(erro_interno)?;
-    store.set_setting(CHAVE_LAYOUT, &json).map_err(erro_interno)
+    store.set_setting(chave, &json).map_err(erro_interno)
 }
 
 #[tauri::command]
@@ -3160,6 +3261,11 @@ pub fn start_run(
             "run.request_empty",
             "escreva o pedido antes de executar",
         ));
+    }
+    if plan_mode && !chat_only {
+        pedido.push_str(
+            "\n\nInstrução para o primeiro agente do workflow: prepare o plano e termine com uma seção `## Tarefas` contendo ações independentes no formato `- [ ] @Nome do agente: Título — descrição detalhada`. Dê a cada tarefa um título curto e uma descrição clara, incluindo contexto técnico suficiente para o agente executá-la. Use os nomes exatos da lista de agentes disponíveis quando atribuir uma tarefa; se não houver responsável claro, omita `@Nome:` para o Agork distribuir entre os agentes seguintes. Cada item deve ser executável por um único agente.",
+        );
     }
     let selected_agent = if chat_only && selected_agent.is_none() {
         let store = bloquear(&state.store)?;
@@ -3251,7 +3357,10 @@ pub fn start_run(
     }
 
     let (mut agentes, workflow) = {
+        let chave_arestas = chave_do_workflow(&state, CHAVE_ARESTAS_WORKFLOW)?;
+        let chave_ordem = chave_do_workflow(&state, CHAVE_ORDEM_WORKFLOW)?;
         let store = bloquear(&state.store)?;
+        let ordem = ordem_efetiva(&store, &chave_ordem)?;
         if chat_only || !plan_mode {
             let mut agente = if let Some(id) = selected_agent {
                 let agent_id = AgentId(id);
@@ -3264,7 +3373,7 @@ pub fn start_run(
                         ErroApp::new("run.agent_gone", "o agente marcado com @ não existe mais")
                     })?
             } else {
-                let candidatos = agentes_do_pedido(&store)?;
+                let candidatos = agentes_do_pedido_com_ordem(&store, &ordem)?;
                 candidatos
                     .iter()
                     .find(|agente| agente.is_complete())
@@ -3309,11 +3418,10 @@ pub fn start_run(
             });
             (vec![agente], workflow)
         } else {
-            let agentes = agentes_do_pedido(&store)?;
+            let agentes = agentes_do_pedido_com_ordem(&store, &ordem)?;
             let mut workflow = sequential_workflow(&agentes, NOME_DO_PEDIDO);
             let papeis = store.roles().map_err(erro_interno)?;
-            let ordem = store.workflow_order().map_err(erro_interno)?;
-            if let Some(arestas) = carregar_arestas_workflow(&store, &agentes, &papeis, &ordem)? {
+            if let Some(arestas) = carregar_arestas_workflow(&store, &agentes, &papeis, &ordem, &chave_arestas)? {
                 workflow.edges = arestas_para_runtime(&arestas, &agentes)?;
             }
             (agentes, workflow)
@@ -3616,6 +3724,7 @@ pub fn start_run(
         workflow,
         agentes,
         raiz,
+        id_thread,
         mcp_servers,
         false,
     ));
@@ -4080,7 +4189,8 @@ mod tests {
     #[test]
     fn layout_do_canvas_e_gravado_e_lido() {
         let store = Store::open_in_memory().expect("abre o banco");
-        assert!(ler_layout(&store).expect("lê").is_empty());
+        let chave = "workflow.canvas_layout:teste";
+        assert!(ler_layout(&store, chave).expect("lê").is_empty());
 
         let layout = HashMap::from([
             (
@@ -4089,8 +4199,8 @@ mod tests {
             ),
             ("aprovacao".to_string(), PositionDto { x: 300.0, y: -40.0 }),
         ]);
-        gravar_layout(&store, &layout).expect("grava");
-        assert_eq!(ler_layout(&store).expect("lê"), layout);
+        gravar_layout(&store, &layout, chave).expect("grava");
+        assert_eq!(ler_layout(&store, chave).expect("lê"), layout);
     }
 
     #[test]
@@ -4103,7 +4213,8 @@ mod tests {
                 y: 0.0,
             },
         )]);
-        assert!(gravar_layout(&store, &layout).is_err());
-        assert!(ler_layout(&store).expect("lê").is_empty());
+        let chave = "workflow.canvas_layout:teste";
+        assert!(gravar_layout(&store, &layout, chave).is_err());
+        assert!(ler_layout(&store, chave).expect("lê").is_empty());
     }
 }

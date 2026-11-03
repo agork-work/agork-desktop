@@ -60,6 +60,19 @@ pub enum EngineEvent {
     NodeFinished(NodeId),
     /// O motor está aguardando decisão humana neste nó.
     WaitingApproval(NodeId),
+    /// Uma tarefa do plano mudou de estado durante a execução.
+    TaskUpdated {
+        batch_id: String,
+        task_id: String,
+        title: String,
+        description: String,
+        context: String,
+        agent_id: String,
+        agent_name: String,
+        status: String,
+        progress: u8,
+        closing_log: Option<String>,
+    },
     /// Execução concluída.
     Finished,
     /// Execução cancelada pelo usuário.
@@ -172,6 +185,39 @@ pub fn sequential_workflow(agents: &[Agent], nome: &str) -> Workflow {
         position: (60.0 + agents.len() as f32 * 220.0, 120.0),
     });
 
+    if agents.len() == 1 {
+        let executor = NodeId("agente-executor".to_string());
+        workflow.nodes.push(Node {
+            id: executor.clone(),
+            kind: NodeKind::Agent {
+                agent: agents[0].id.clone(),
+            },
+            position: (500.0, 120.0),
+        });
+        workflow.edges.push(Edge {
+            from: agente_id(0),
+            to: aprovacao.clone(),
+            condition: Condition::Always,
+            max_loops: None,
+            when_contains: None,
+        });
+        workflow.edges.push(Edge {
+            from: aprovacao.clone(),
+            to: agente_id(0),
+            condition: Condition::Rejected,
+            max_loops: Some(VOLTAS_DO_PLANO),
+            when_contains: None,
+        });
+        workflow.edges.push(Edge {
+            from: aprovacao,
+            to: executor,
+            condition: Condition::Approved,
+            max_loops: None,
+            when_contains: None,
+        });
+        return workflow;
+    }
+
     workflow.edges.push(Edge {
         from: agente_id(0),
         to: aprovacao.clone(),
@@ -253,6 +299,9 @@ pub fn run_workflow(
         last_output: None,
         outputs: Vec::new(),
         feedback: None,
+        handoff_pending: false,
+        tasks: Vec::new(),
+        task_batch_id: None,
         steps: 0,
         warnings: Vec::new(),
     };
@@ -296,6 +345,10 @@ struct Motor<'a> {
     outputs: Vec<(String, String)>,
     /// Comentário de reprovação aguardando o próximo agente.
     feedback: Option<String>,
+    /// A próxima etapa de agente deve executar o plano aprovado.
+    handoff_pending: bool,
+    tasks: Vec<WorkflowTask>,
+    task_batch_id: Option<String>,
     steps: usize,
     warnings: Vec<String>,
 }
@@ -431,10 +484,11 @@ impl Motor<'_> {
 
     /// Executa um nó de agente e guarda a saída e a sessão.
     fn executar_agente(&mut self, node: &NodeId, agent_id: &AgentId) -> Result<(), RunState> {
-        let agents = self.agents;
-        let agente = agents
+        let agente = self
+            .agents
             .iter()
             .find(|candidate| &candidate.id == agent_id)
+            .cloned()
             .ok_or_else(|| {
                 RunState::Failed(EngineError::Invalid(vec![WorkflowIssue::UnknownAgent(
                     agent_id.clone(),
@@ -455,7 +509,26 @@ impl Motor<'_> {
             .cloned()
             .ok_or(RunState::Failed(EngineError::RunnerMissing(tool)))?;
 
+        let assigned_tasks = self
+            .tasks
+            .iter()
+            .filter(|task| task.agent_id.as_str() == agent_id.0.as_str())
+            .cloned()
+            .collect::<Vec<_>>();
+        if self.task_batch_id.is_some() && assigned_tasks.is_empty() && !self.tasks.is_empty() {
+            return Ok(());
+        }
         let comentario = self.feedback.take();
+        let handoff = std::mem::take(&mut self.handoff_pending);
+        let roster = if node.0 == "agente-0" {
+            self.agents
+                .iter()
+                .skip(1)
+                .map(|agent| (agent.name.clone(), agent.role.clone()))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let request = RunRequest {
             tool,
             model: agente.model.clone(),
@@ -467,15 +540,43 @@ impl Motor<'_> {
             ),
             skills: agente.skills.clone(),
             permission: agente.permission,
-            prompt: montar_prompt(self.request_text, &self.outputs, comentario.as_deref()),
+            prompt: montar_prompt(self.request_text, &self.outputs, comentario.as_deref(), handoff, &assigned_tasks, &roster),
             working_dir: self.working_dir.to_path_buf(),
             session_id: self.sessions.get(agent_id).cloned(),
             mcp_servers: self.mcp_servers.to_vec(),
             cancel: Arc::clone(&self.cancel),
         };
 
+        if !assigned_tasks.is_empty() {
+            self.update_tasks(agent_id, "in-progress", None);
+        }
         let on_event = &mut *self.on_event;
-        let resultado = runner.run(&request, &mut |evento| on_event(EngineEvent::Agent(evento)));
+        let mut progresso = 5_u8;
+        let mut progresso_emitido = 0_u8;
+        let resultado = runner.run(&request, &mut |evento| {
+            match &evento {
+                AgentEvent::TextDelta(text) if !text.trim().is_empty() => progresso = (progresso + 1).min(90),
+                AgentEvent::ToolUse { .. } => progresso = (progresso + 8).min(90),
+                _ => {}
+            }
+            if !assigned_tasks.is_empty() && (progresso >= progresso_emitido.saturating_add(5) || progresso == 90) {
+                progresso_emitido = progresso;
+                for task in &assigned_tasks {
+                    on_event(EngineEvent::TaskUpdated {
+                        batch_id: task.batch_id.clone(), task_id: task.id.clone(), title: task.title.clone(),
+                        description: task.description.clone(), context: task.context.clone(), agent_id: task.agent_id.clone(),
+                        agent_name: task.agent_name.clone(), status: "in-progress".into(), progress: progresso,
+                        closing_log: None,
+                    });
+                }
+            }
+            on_event(EngineEvent::Agent(evento));
+        });
+        for task in &mut self.tasks {
+            if task.agent_id.as_str() == agent_id.0.as_str() {
+                task.progress = progresso;
+            }
+        }
 
         match resultado {
             Ok(RunOutcome {
@@ -483,6 +584,15 @@ impl Motor<'_> {
                 final_text,
                 ..
             }) => {
+                if !assigned_tasks.is_empty() {
+                    for task in &mut self.tasks {
+                        if task.agent_id.as_str() == agent_id.0.as_str() {
+                            task.progress = 100;
+                            task.closing_log = Some(final_text.clone());
+                        }
+                    }
+                    self.update_tasks(agent_id, "completed", Some(final_text.clone()));
+                }
                 if let Some(sessao) = session_id {
                     self.sessions.insert(agent_id.clone(), sessao);
                 }
@@ -490,27 +600,115 @@ impl Motor<'_> {
                 self.outputs.push((agente.name.clone(), final_text));
                 Ok(())
             }
-            Err(RunError::Cancelled) => Err(RunState::Cancelled),
-            Err(error) => Err(RunState::Failed(EngineError::Run {
-                node: node.clone(),
-                error,
-            })),
+            Err(RunError::Cancelled) => {
+                if !assigned_tasks.is_empty() {
+                    self.update_tasks(agent_id, "failed", None);
+                }
+                Err(RunState::Cancelled)
+            }
+            Err(error) => {
+                if !assigned_tasks.is_empty() {
+                    self.update_tasks(agent_id, "failed", Some(format!("Falha ao executar a tarefa: {error}")));
+                }
+                Err(RunState::Failed(EngineError::Run {
+                    node: node.clone(),
+                    error,
+                }))
+            }
         }
     }
 
     /// Pede a decisão humana e devolve a condição correspondente para escolher a aresta.
     fn aprovar(&mut self, node: &NodeId) -> Condition {
         (self.on_event)(EngineEvent::WaitingApproval(node.clone()));
-        let plano = self.last_output.as_deref().unwrap_or("");
-        match self.gate.ask(node, plano) {
+        let plano = self.last_output.clone().unwrap_or_default();
+        match self.gate.ask(node, &plano) {
             ApprovalDecision::Approved => {
                 self.feedback = None;
+                self.handoff_pending = true;
+                self.criar_tarefas(&plano);
                 Condition::Approved
             }
             ApprovalDecision::Rejected { feedback } => {
                 self.feedback = Some(feedback);
+                self.tasks.clear();
+                self.task_batch_id = None;
                 Condition::Rejected
             }
+        }
+    }
+
+    fn criar_tarefas(&mut self, plano: &str) {
+        let executores = if self.agents.len() > 1 {
+            self.agents.iter().skip(1).map(|agent| (agent.id.0.clone(), agent.name.clone())).collect::<Vec<_>>()
+        } else {
+            self.agents.iter().map(|agent| (agent.id.0.clone(), agent.name.clone())).collect::<Vec<_>>()
+        };
+        if executores.is_empty() {
+            return;
+        }
+        let tarefas = extrair_tarefas(plano);
+        let batch_id = uuid::Uuid::new_v4().to_string();
+        self.task_batch_id = Some(batch_id.clone());
+        self.tasks = tarefas
+            .into_iter()
+            .enumerate()
+            .map(|(index, (title, description, assignee))| {
+                let executor_index = assignee
+                    .as_deref()
+                    .and_then(|name| executores.iter().position(|(_, candidate)| candidate.eq_ignore_ascii_case(name)))
+                    .unwrap_or(index % executores.len());
+                let (agent_id, agent_name) = &executores[executor_index];
+                WorkflowTask {
+                    id: format!("{}-{index}", batch_id),
+                    batch_id: batch_id.clone(),
+                    title,
+                    description,
+                    context: self.request_text.to_string(),
+                    agent_id: agent_id.as_str().to_string(),
+                    agent_name: agent_name.as_str().to_string(),
+                    status: "pending".into(),
+                    progress: 0,
+                    closing_log: None,
+                }
+            })
+            .collect();
+        self.emit_tasks();
+    }
+
+    fn update_tasks(&mut self, agent_id: &AgentId, status: &str, closing_log: Option<String>) {
+        let mut changed = false;
+        for task in &mut self.tasks {
+            if task.agent_id.as_str() == agent_id.0.as_str() && task.status != status {
+                task.status = status.into();
+                if status == "in-progress" { task.progress = task.progress.max(5); }
+                if status == "completed" { task.progress = 100; }
+                if closing_log.is_some() { task.closing_log = closing_log.clone(); }
+                changed = true;
+            }
+        }
+        if changed {
+            self.emit_tasks();
+        }
+    }
+
+    fn emit_tasks(&mut self) {
+        let Some(batch_id) = self.task_batch_id.clone() else {
+            return;
+        };
+        for task in self.tasks.clone() {
+            (self.on_event)(EngineEvent::TaskUpdated {
+                batch_id: batch_id.clone(),
+                task_id: task.id,
+                title: task.title,
+                description: task.description,
+                context: task.context,
+                agent_id: task.agent_id,
+                agent_name: task.agent_name,
+                status: task.status,
+                progress: task.progress,
+                closing_log: task.closing_log,
+            });
         }
     }
 
@@ -554,10 +752,13 @@ impl Motor<'_> {
             }
         };
         let especificas = condicao.map(escolher).unwrap_or_default();
-        let grupo = if especificas.is_empty() {
-            escolher(Condition::Always)
-        } else {
+        let pedido = escolher(Condition::Request);
+        let grupo = if !especificas.is_empty() {
             especificas
+        } else if self.steps == 1 && !pedido.is_empty() {
+            pedido
+        } else {
+            escolher(Condition::Always)
         };
 
         match grupo.as_slice() {
@@ -579,8 +780,96 @@ fn node_at(workflow: &Workflow, indice: usize) -> Result<&crate::domain::Node, R
 
 /// Monta o prompt do agente: pedido original, saída do agente anterior e comentário de reprovação.
 /// Não inclui histórico completo; cada seção só aparece quando há conteúdo para ela.
-fn montar_prompt(pedido: &str, saidas: &[(String, String)], comentario: Option<&str>) -> String {
+#[derive(Clone)]
+struct WorkflowTask {
+    batch_id: String,
+    id: String,
+    title: String,
+    description: String,
+    context: String,
+    agent_id: String,
+    agent_name: String,
+    status: String,
+    progress: u8,
+    closing_log: Option<String>,
+}
+
+fn extrair_tarefas(plano: &str) -> Vec<(String, String, Option<String>)> {
+    let mut na_secao = false;
+    let mut tarefas = Vec::new();
+    for linha in plano.lines() {
+        let linha_trim = linha.trim();
+        if linha_trim.starts_with('#') {
+            let titulo = linha_trim.trim_start_matches('#').trim().to_lowercase();
+            let nivel = linha_trim.chars().take_while(|char| *char == '#').count();
+            if nivel <= 2 || titulo.contains("tarefas") || titulo.contains("tasks") {
+                na_secao = titulo.contains("tarefas") || titulo.contains("tasks");
+            }
+            continue;
+        }
+        if !na_secao {
+            continue;
+        }
+        let Some((prefixo, restante)) = linha_trim.split_once(' ') else {
+            continue;
+        };
+        if prefixo == "-" || prefixo == "*" || prefixo.ends_with('.') {
+            let restante = restante.trim();
+            let titulo = restante
+                .strip_prefix("[ ]")
+                .or_else(|| restante.strip_prefix("[x]"))
+                .or_else(|| restante.strip_prefix("[X]"))
+                .unwrap_or(restante)
+                .trim();
+            if !titulo.is_empty() {
+                let (assignee, item) = if let Some(item) = titulo.strip_prefix('@') {
+                    if let Some((name, title)) = item.split_once(':') {
+                        (Some(name.trim().to_string()), title.trim())
+                    } else {
+                        (None, titulo)
+                    }
+                } else {
+                    (None, titulo)
+                };
+                if !item.is_empty() {
+                    let (title, description) = item.split_once(" — ").or_else(|| item.split_once(" - ")).unwrap_or((item, item));
+                    tarefas.push((title.trim().chars().take(100).collect(), description.trim().chars().take(500).collect(), assignee));
+                }
+            }
+        }
+    }
+    if tarefas.is_empty() {
+        tarefas.push(("Executar o plano aprovado".into(), "Executar as etapas correspondentes do plano aprovado.".into(), None));
+    }
+    tarefas
+}
+
+fn montar_prompt(
+    pedido: &str,
+    saidas: &[(String, String)],
+    comentario: Option<&str>,
+    handoff: bool,
+    tarefas: &[WorkflowTask],
+    roster: &[(String, String)],
+) -> String {
     let mut secoes = vec![format!("## Pedido original\n{pedido}")];
+    if handoff {
+        secoes.push(
+            "## Tarefa aprovada para execução\nO plano abaixo foi aprovado pelo usuário. Você é o agente responsável pelo desenvolvimento: execute a tarefa seguindo esse plano, faça as alterações necessárias no workspace e informe o resultado. Não peça ao usuário para repassar a tarefa.".to_string(),
+        );
+    }
+    if !roster.is_empty() {
+        secoes.push(format!(
+            "## Agentes disponíveis para receber tarefas\n{}",
+            roster.iter().map(|(name, role)| format!("- @{name}: {role}")).collect::<Vec<_>>().join("\n")
+        ));
+    }
+    if !tarefas.is_empty() {
+        secoes.push(format!(
+            "## Tarefas atribuídas a você\nExecute estas tarefas, distribuídas pelo workflow, sem assumir tarefas atribuídas aos outros agentes:\n{}",
+            tarefas.iter().map(|tarefa| format!("- [ ] {} — {}", tarefa.title, tarefa.description)).collect::<Vec<_>>().join("\n")
+        ));
+    }
     for (agente, saida) in saidas {
         secoes.push(format!("## Saída de {agente}\n{saida}"));
     }

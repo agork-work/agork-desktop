@@ -62,6 +62,25 @@ pub enum RunEvent {
     Approval {
         plan: String,
     },
+    TaskUpdate {
+        #[serde(rename = "batchId")]
+        batch_id: String,
+        #[serde(rename = "threadId")]
+        thread_id: String,
+        #[serde(rename = "taskId")]
+        task_id: String,
+        title: String,
+        description: String,
+        context: String,
+        #[serde(rename = "agentId")]
+        agent_id: String,
+        #[serde(rename = "agentName")]
+        agent_name: String,
+        status: String,
+        progress: u8,
+        #[serde(rename = "closingLog")]
+        closing_log: Option<String>,
+    },
     /// Aviso do Agork durante a execução (ex.: plano aguardando aprovação).
     Notice {
         code: String,
@@ -185,6 +204,7 @@ pub fn iniciar(
     workflow: Workflow,
     agentes: Vec<Agent>,
     pasta_de_trabalho: PathBuf,
+    thread_id: String,
     mcp_servers: Vec<McpServerConfig>,
     remover_pasta_de_trabalho: bool,
 ) -> RunSession {
@@ -199,6 +219,7 @@ pub fn iniciar(
     };
 
     thread::spawn(move || {
+        let thread_id = thread_id;
         let before = snapshot_files(&pasta_de_trabalho);
         let mapa = adaptadores();
         let mut gate = ChannelGate {
@@ -208,6 +229,33 @@ pub fn iniciar(
         };
         let mut ao_evento = |evento: EngineEvent| {
             match &evento {
+                EngineEvent::TaskUpdated {
+                    batch_id,
+                    task_id,
+                    title,
+                    description,
+                    context,
+                    agent_id,
+                    agent_name,
+                    status,
+                    progress,
+                    closing_log,
+                } => emitir(
+                    &app,
+                    RunEvent::TaskUpdate {
+                        batch_id: batch_id.clone(),
+                        thread_id: thread_id.clone(),
+                        task_id: task_id.clone(),
+                        title: title.clone(),
+                        description: description.clone(),
+                        context: context.clone(),
+                        agent_id: agent_id.clone(),
+                        agent_name: agent_name.clone(),
+                        status: status.clone(),
+                        progress: *progress,
+                        closing_log: closing_log.clone(),
+                    },
+                ),
                 EngineEvent::NodeStarted(id) => {
                     let agent = agente_do_no(id, &agentes);
                     emitir(
@@ -395,6 +443,7 @@ fn agente_do_no<'a>(id: &NodeId, agentes: &'a [Agent]) -> Option<&'a Agent> {
     id.0.strip_prefix("agente-")
         .and_then(|valor| valor.parse::<usize>().ok())
         .and_then(|indice| agentes.get(indice))
+        .or_else(|| (id.0 == "agente-executor").then(|| agentes.first()).flatten())
         .or_else(|| (id.0 == "chat-agent").then(|| agentes.first()).flatten())
 }
 
@@ -422,6 +471,7 @@ fn evento_do_historico(evento: &EngineEvent) -> Option<RunEvent> {
         )),
         EngineEvent::NodeStarted(_)
         | EngineEvent::Agent(_)
+        | EngineEvent::TaskUpdated { .. }
         | EngineEvent::NodeFinished(_)
         | EngineEvent::Finished
         | EngineEvent::Cancelled

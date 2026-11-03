@@ -73,8 +73,8 @@ interface WorkflowPreview {
   edges: {
     from: string;
     to: string;
-    label: string; // "Sempre" | "Aprovado" | "Reprovado"
-    condition: "always" | "approved" | "rejected";
+    label: string; // "Sempre" | "Pedido" | "Aprovado" | "Reprovado"
+    condition: "always" | "request" | "approved" | "rejected";
     maxLoops: number | null; // null = sem limite; entre 1 e 1000 quando definido
     whenContains: string | null; // exige que a saída anterior contenha esse trecho
   }[];
@@ -83,7 +83,7 @@ interface WorkflowPreview {
 interface WorkflowEdgeRule {
   from: string;
   to: string;
-  condition: "always" | "approved" | "rejected";
+  condition: "always" | "request" | "approved" | "rejected";
   maxLoops: number | null;
   whenContains: string | null;
 }
@@ -100,6 +100,7 @@ type RunEvent =
   | { kind: "agent"; id: string; name: string; avatar: string; model: string; tool: Tool | null; role: string }
   | { kind: "tool-use"; name: string; summary: string }
   | { kind: "approval"; plan: string }
+  | { kind: "task-update"; batchId: string; taskId: string; title: string; agentId: string; agentName: string; status: "pending" | "in-progress" | "completed" | "failed" }
   // `log` é só texto do modelo (não se traduz). Avisos do Agork vêm em `notice`, com código,
   // traduzidos pela chave `event.<code>` (tabela em "Erros").
   | { kind: "notice"; code: string; params: Record<string, string>; message: string }
@@ -166,11 +167,13 @@ type RunEvent =
 | `read_file` | `path: string` | `string` | dentro do projeto ou skill global por caminho `@skills/...` |
 | `read_chat_image` | `path: string` | `number[]` | imagem referenciada na resposta do agente, dentro do projeto ou de `~/.gemini/antigravity-cli/brain`; limite de 20 MB |
 | `write_file` | `path: string; content: string` | `void` | dentro do projeto ou skill global por caminho `@skills/...` |
-| `workflow_preview` | — | `WorkflowPreview` | a mesma sequência que o `start_run` rodaria; pendências vêm em `issue` em vez de erro |
-| `set_workflow_edges` | `edges: WorkflowEdgeRule[]` | `void` | substitui as transições do workflow; condições aprovado/reprovado só podem sair da etapa de aprovação; `maxLoops` limita quantas vezes uma transição pode ser usada |
-| `get_canvas_layout` | — | `Record<string, Position>` | posições dos nós do canvas, por id de nó; vazio se nunca gravado |
-| `set_canvas_layout` | `layout: Record<string, Position>` | `void` | grava o mapa inteiro; coordenada não finita é erro |
-| `start_run` | `request: string; selectedAgent?: string; chatOnly?: boolean; planMode?: boolean; attachments?: string[]` | `void` | conversa de desenvolvimento executa um agente por padrão; `planMode` roda o workflow configurado com aprovação e skills dos papéis/agentes. Chat sem projeto exige um agente marcado com `@`, copia anexos para uma pasta temporária e a remove ao fim da execução; progresso sai pelo evento `run-event` |
+| `workflow_preview` | — | `WorkflowPreview` | a mesma sequência e ordem que o `start_run` rodaria; pendências vêm em `issue` em vez de erro; arestas e ordem ficam separadas por projeto (configuração global antiga é copiada como base na primeira abertura) |
+| `set_workflow_edges` | `edges: WorkflowEdgeRule[]` | `void` | substitui as transições do workflow do projeto ativo; `request` inicia o primeiro agente, aprovado/reprovado saem da aprovação; `maxLoops` limita quantas vezes uma transição pode ser usada |
+| `get_workflow_order` | — | `string[]` | ordem das etapas do workflow ativo; separada por projeto |
+| `set_workflow_order` | `order: string[]` | `string[]` | atualiza a ordem das etapas do projeto ativo |
+| `get_canvas_layout` | — | `Record<string, Position>` | posições do canvas salvas separadamente por projeto; vazio se nunca gravado |
+| `set_canvas_layout` | `layout: Record<string, Position>` | `void` | grava o mapa do projeto ativo; coordenada não finita é erro |
+| `start_run` | `request: string; selectedAgent?: string; chatOnly?: boolean; planMode?: boolean; attachments?: string[]` | `void` | tarefas no workspace seguem o workflow configurado com planejamento, aprovação e execução pelos agentes; conversas independentes sem projeto usam um agente marcado com `@`, copiam anexos para uma pasta temporária e a removem ao fim da execução; progresso sai pelo evento `run-event` |
 | `decide_plan` | `approved: boolean; feedback: string` | `void` | responde à aprovação pendente |
 | `cancel_run` | — | `void` | |
 | `terminal_start` | `cols: number; rows: number` | `void` | abre o shell no projeto (ou na pasta pessoal) |
@@ -182,7 +185,7 @@ type RunEvent =
 
 | Evento | Payload | Quando |
 |---|---|---|
-| `run-event` | `RunEvent` | progresso, aprovação pendente e fim da execução |
+| `run-event` | `RunEvent` | progresso, aprovação, tarefas atribuídas/atualizadas e fim da execução |
 | `terminal-data` | `{ data: string }` | saída do shell, em trechos de texto UTF-8 |
 
 ## Erros

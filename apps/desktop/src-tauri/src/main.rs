@@ -17,6 +17,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(estado)
         .invoke_handler(tauri::generate_handler![
+            commands::app_version,
             commands::load_chat_history,
             commands::save_chat_history,
             commands::open_external_url,

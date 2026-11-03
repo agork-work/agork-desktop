@@ -3,12 +3,13 @@ import { AppShell, Alert, Box, Button, Group, Modal, Text } from "@mantine/core"
 import { useDisclosure } from "@mantine/hooks";
 import { useMantineColorScheme } from "@mantine/core";
 import { invoke } from "@tauri-apps/api/core";
+import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import { abrirProjetoPorCaminho, listarProjetos, projetoAtual as buscarProjetoAtual, removerProjetoRecente } from "./api/project";
 import { verificarRtk, type RtkStatus } from "./api/agents";
 import { salvarPerfil, setupInicialPendente } from "./api/settings";
 import { carregarHistoricoChat, salvarHistoricoChat } from "./api/chat";
-import type { Profile, ProjectInfo } from "./api/types";
+import type { Profile, ProjectInfo, RunEvent, WorkflowTask } from "./api/types";
 import { BarraLateral } from "./ui/BarraLateral";
 import { Cabecalho, type PainelId } from "./ui/Cabecalho";
 import { PainelLateral } from "./ui/PainelLateral";
@@ -22,6 +23,7 @@ const PainelTerminal = lazy(() => import("./ui/PainelTerminal").then((module) =>
 const PainelExplorador = lazy(() => import("./ui/PainelExplorador").then((module) => ({ default: module.PainelExplorador })));
 const PainelDocumento = lazy(() => import("./ui/PainelDocumento").then((module) => ({ default: module.PainelDocumento })));
 const PainelWorkflow = lazy(() => import("./ui/PainelWorkflow").then((module) => ({ default: module.PainelWorkflow })));
+const PainelTarefas = lazy(() => import("./ui/PainelTarefas").then((module) => ({ default: module.PainelTarefas })));
 const PainelGit = lazy(() => import("./ui/PainelGit").then((module) => ({ default: module.PainelGit })));
 const GoogleDocsPanel = lazy(() => import("./ui/GoogleDocsPanel").then((module) => ({ default: module.GoogleDocsPanel })));
 const SkillEditorWorkspace = lazy(() => import("./ui/SkillEditorWorkspace").then((module) => ({ default: module.SkillEditorWorkspace })));
@@ -34,6 +36,18 @@ const MIN_SIDEBAR_WIDTH = 180;
 const MAX_SIDEBAR_WIDTH = 480;
 const MIN_PANEL_WIDTH = 280;
 const MAX_PANEL_WIDTH = 1000;
+const RELEASES_API = "https://api.github.com/repos/gilsonmontanhajr/agork/releases/latest";
+const RELEASES_PAGE = "https://github.com/gilsonmontanhajr/agork/releases/latest";
+
+function compararVersoes(a: string, b: string): number {
+  const partesA = a.replace(/^v/, "").split(".").map(Number);
+  const partesB = b.replace(/^v/, "").split(".").map(Number);
+  for (let i = 0; i < Math.max(partesA.length, partesB.length); i += 1) {
+    const diferenca = (partesA[i] ?? 0) - (partesB[i] ?? 0);
+    if (diferenca !== 0) return diferenca;
+  }
+  return 0;
+}
 
 interface TerminalCommandRequest {
   id: string;
@@ -214,6 +228,60 @@ export default function App() {
   const [setupInicial, setSetupInicial] = useState(false);
   const [pedidoAcessoEditor, setPedidoAcessoEditor] = useState(false);
   const [pedidoAcessoPreferenciasEditor, setPedidoAcessoPreferenciasEditor] = useState(false);
+  const [updateVersion, setUpdateVersion] = useState<string | null>(null);
+  const [quadroTarefas, setQuadroTarefas] = useState<{ batchId: string | null; tasks: WorkflowTask[] }>({ batchId: null, tasks: [] });
+
+  useEffect(() => {
+    let cancelado = false;
+    let parar: (() => void) | undefined;
+    listen<RunEvent>("run-event", ({ payload }) => {
+      if (payload.kind !== "task-update") return;
+      setQuadroTarefas((atual) => {
+        const base = atual.batchId === payload.batchId ? atual.tasks : [];
+        const tarefa: WorkflowTask = {
+          batchId: payload.batchId,
+          threadId: payload.threadId,
+          id: payload.taskId,
+          title: payload.title,
+          description: payload.description,
+          context: payload.context,
+          agentId: payload.agentId,
+          agentName: payload.agentName,
+          status: payload.status,
+          progress: payload.progress,
+          closingLog: payload.closingLog,
+        };
+        const existente = base.findIndex((item) => item.id === tarefa.id);
+        const tasks = existente < 0 ? [...base, tarefa] : base.map((item, index) => index === existente ? tarefa : item);
+        return { batchId: payload.batchId, tasks };
+      });
+    }).then((unlisten) => { if (cancelado) unlisten(); else parar = unlisten; }).catch(() => {});
+    return () => { cancelado = true; parar?.(); };
+  }, []);
+
+  useEffect(() => {
+    let cancelado = false;
+    const verificar = async () => {
+      try {
+        const [instalada, response] = await Promise.all([
+          getVersion(),
+          fetch(RELEASES_API, { headers: { Accept: "application/vnd.github+json" } }),
+        ]);
+        if (!response.ok) return;
+        const release = await response.json() as { tag_name?: unknown; draft?: unknown; prerelease?: unknown };
+        if (cancelado || release.draft || release.prerelease || typeof release.tag_name !== "string") return;
+        const remota = release.tag_name.replace(/^v/, "");
+        // Releases são versionadas por execução (0.1.N); releases de outra linha não são compatíveis.
+        if (!/^\d+\.\d+\.\d+$/.test(remota) || remota.split(".").slice(0, 2).join(".") !== instalada.split(".").slice(0, 2).join(".")) return;
+        setUpdateVersion(compararVersoes(remota, instalada) > 0 ? remota : null);
+      } catch {
+        // Falhas de rede não devem afetar o uso do app.
+      }
+    };
+    void verificar();
+    const interval = window.setInterval(() => void verificar(), 6 * 60 * 60 * 1000);
+    return () => { cancelado = true; window.clearInterval(interval); };
+  }, []);
 
   useEffect(() => {
     let cancelado = false;
@@ -396,11 +464,12 @@ export default function App() {
     documento: "Documento",
     explorador: "Explorador de arquivos",
     workflow: "Workflow",
+    tasks: "Task list",
     git: "Git",
     "google-docs": "Google Docs",
     thread: "Thread",
   };
-  const ladoPainel = painelAberto && painelAberto !== "thread" ? preferencias.panelSides[painelAberto] : "right";
+  const ladoPainel = painelAberto && painelAberto !== "thread" && painelAberto !== "tasks" ? preferencias.panelSides[painelAberto] : "right";
 
   const painel = !skillEditor && painelAberto && (
     <Box className={`workspace-side-panel${maximizado ? " workspace-side-panel--maximized" : ""}`} style={{ width: maximizado ? undefined : `min(${preferencias.panelWidth}px, 100%)` }}>
@@ -417,6 +486,7 @@ export default function App() {
         )}
         {painelAberto === "documento" && <PainelDocumento caminho={arquivoAberto} />}
         {painelAberto === "workflow" && <PainelWorkflow versao={versaoConfiguracoes} onEditAgent={editarAgenteWorkflow} />}
+        {painelAberto === "tasks" && <PainelTarefas tasks={quadroTarefas.tasks} />}
         {painelAberto === "git" && <PainelGit />}
         {painelAberto === "google-docs" && <GoogleDocsPanel />}
         {painelAberto === "thread" && threadSelecionadaId && (() => {
@@ -675,6 +745,9 @@ export default function App() {
           painelAberto={painelAberto}
           onAlternarPainel={alternarPainel}
           onAbrirAtividade={() => window.dispatchEvent(new Event("agork:activity-open"))}
+          updateVersion={updateVersion}
+          updateUrl={updateVersion ? RELEASES_PAGE : null}
+          taskCount={quadroTarefas.tasks.filter((task) => task.status === "pending" || task.status === "in-progress").length}
         />
       </AppShell.Header>
 

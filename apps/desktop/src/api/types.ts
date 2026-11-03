@@ -92,6 +92,7 @@ export interface WorkflowNode {
   role: string | null;
   agentRole: string | null;
   model: string | null;
+  avatar: string;
   issue: string | null; // o que impede o nó de rodar
 }
 
@@ -109,11 +110,25 @@ export interface WorkflowEdge {
   whenContains: string | null;
 }
 
-export type WorkflowCondition = "always" | "approved" | "rejected";
+export type WorkflowCondition = "always" | "request" | "approved" | "rejected";
 
 export interface WorkflowPreview {
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
+}
+
+export interface WorkflowTask {
+  batchId: string;
+  threadId: string;
+  id: string;
+  title: string;
+  description: string;
+  context: string;
+  agentId: string;
+  agentName: string;
+  status: "pending" | "in-progress" | "completed" | "failed";
+  progress: number;
+  closingLog: string | null;
 }
 
 export interface FileChange {
@@ -134,6 +149,7 @@ export type RunEvent =
   | { kind: "agent"; id: string; name: string; avatar: string; model: string; tool: Tool | null; role: string }
   | { kind: "tool-use"; name: string; summary: string }
   | { kind: "approval"; plan: string }
+  | { kind: "task-update"; batchId: string; threadId: string; taskId: string; title: string; description: string; context: string; agentId: string; agentName: string; status: WorkflowTask["status"]; progress: number; closingLog: string | null }
   // Aviso do Agork, traduzido pela chave `event.<code>` (ver CONTRATO.md).
   | { kind: "notice"; code: string; params: Record<string, string>; message: string }
   // `error` segue o formato dos erros dos comandos; `text` é o resumo em português (reserva).

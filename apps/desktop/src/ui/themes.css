@@ -244,6 +244,28 @@ body {
   background: var(--mantine-color-body);
   box-shadow: none;
 }
+.workspace-side-panel .react-flow__node .workflow-card {
+  border: 2px solid var(--mantine-color-gray-5) !important;
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-body) !important;
+  box-shadow: var(--mantine-shadow-sm);
+}
+.workspace-side-panel .react-flow__node .workflow-card--active {
+  border-color: var(--mantine-color-green-6) !important;
+  box-shadow: 0 0 0 3px var(--mantine-color-green-light);
+}
+.workspace-side-panel .react-flow__node .workflow-card--pending {
+  border-color: var(--mantine-color-orange-5) !important;
+}
+.workspace-side-panel .react-flow__node .workflow-card--approval {
+  border-color: var(--mantine-color-blue-5) !important;
+}
+.workspace-side-panel .react-flow__panel .workflow-transition-form {
+  border: 1px solid var(--mantine-color-gray-5) !important;
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-body) !important;
+  box-shadow: var(--mantine-shadow-md);
+}
 /* O compositor do chat embutido na thread mantém o mesmo tratamento do chat principal. */
 .workspace-side-panel .chat-central .chat-composer {
   border: 1px solid var(--agork-chat-border, var(--mantine-color-default-border)) !important;

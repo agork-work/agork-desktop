@@ -373,7 +373,7 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
                 description={modelsLoading
                   ? t("Loading available models…")
                   : modelOptions.length > 0
-                    ? t("Detected models for {tool}; you can also enter another model.", { tool: connector === "openrouter" ? "OpenRouter" : toolLabel(draft.tool) })
+                    ? t("Suggested models for {tool}; you can also enter another model.", { tool: connector === "openrouter" ? "OpenRouter" : toolLabel(draft.tool) })
                     : draft.tool
                       ? t("No model catalog is available for this tool; enter a model ID.")
                       : t("Choose a tool to look for available models.")}

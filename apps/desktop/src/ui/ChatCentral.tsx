@@ -420,6 +420,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
   const agentesAtuais = useRef(agents);
   agentesAtuais.current = agents;
   const agenteExecucaoAtual = useRef<string | null>(null);
+  const mensagemAgenteAtual = useRef<string | null>(null);
   const chatOnlyAtual = useRef(chatOnly);
   chatOnlyAtual.current = chatOnly;
   const extraContextAtual = useRef(extraContext);
@@ -537,9 +538,12 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
     // Texto do modelo e avisos do Agork entram na última mensagem do assistente.
     const acrescentar = (texto: string, separador = "\n") =>
       atualizarMensagensAtuais.current((current) => {
-        const last = current.at(-1);
-        if (last?.role === "assistant" && last.threadId === threadEmExecucao.current && last.agentId === (agentesAtuais.current.find((agent) => agent.name === agenteExecucaoAtual.current)?.id ?? last.agentId)) {
-          return [...current.slice(0, -1), { ...last, text: `${last.text}${last.text ? separador : ""}${texto}` }];
+        const activeId = mensagemAgenteAtual.current;
+        const activeIndex = activeId ? current.findIndex((message) => message.id === activeId) : -1;
+        if (activeIndex >= 0) {
+          return current.map((message, index) => index === activeIndex
+            ? { ...message, text: `${message.text}${message.text ? separador : ""}${texto}` }
+            : message);
         }
         return [...current, { id: crypto.randomUUID(), threadId: threadEmExecucao.current ?? undefined, role: "assistant", text: texto, name: "Agork" }];
       });
@@ -555,7 +559,9 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
       } else if (event.kind === "agent") {
         agenteExecucaoAtual.current = event.name;
         setAtividadeExecucao({ titulo: `${event.name} está trabalhando` });
-        atualizarMensagensAtuais.current((current) => [...current, { id: crypto.randomUUID(), threadId: threadEmExecucao.current ?? undefined, role: "assistant", text: "", agentId: event.id, name: event.name, avatar: avatarGuardavel(event.avatar), model: event.model, tool: event.tool, agentRole: event.role }]);
+        const messageId = crypto.randomUUID();
+        mensagemAgenteAtual.current = messageId;
+        atualizarMensagensAtuais.current((current) => [...current, { id: messageId, threadId: threadEmExecucao.current ?? undefined, role: "assistant", text: "", agentId: event.id, name: event.name, avatar: avatarGuardavel(event.avatar), model: event.model, tool: event.tool, agentRole: event.role }]);
       } else if (event.kind === "tool-use") {
         const agenteAtivo = agenteExecucaoAtual.current;
         setAtividadeExecucao({ titulo: agenteAtivo ? `${agenteAtivo} está usando ${event.name}` : `Executando ${event.name}`, detalhe: event.summary || undefined });
@@ -573,7 +579,12 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
         }
         setPendingPlan(event.plan);
         setFeedback("");
+      } else if (event.kind === "task-update") {
+        // A lista de tarefas acompanha este evento no nível do app.
       } else if (event.kind === "node-started" || event.kind === "node-finished") {
+        if (event.kind === "node-started") {
+          mensagemAgenteAtual.current = null;
+        }
         const nomeEtapa = event.nodeId.replace(/^(?:papel|agente):/, "");
         const agentId = event.kind === "node-started" ? event.agentId : null;
         const nomeAgenteEtapa = agentId ? agentesAtuais.current.find((agent) => agent.id === agentId)?.name : undefined;
@@ -586,6 +597,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
         setPendingPlan(null);
         setAtividadeExecucao(null);
         agenteExecucaoAtual.current = null;
+        mensagemAgenteAtual.current = null;
         if (event.status === "completed" && imagensAntesDaExecucao.current) {
           const { root, paths: anteriores, chatOnly: chatDireto, threadId: threadFinalizado, runId } = imagensAntesDaExecucao.current;
           imagensAntesDaExecucao.current = null;
@@ -926,7 +938,9 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
     setDeciding(true);
     try {
       await decidirPlano(approved, comment);
-      setMessages((current) => [...current, { role: "user", text: approved ? t("Plano aprovado.") : `${t("Plano reprovado:")}\n${comment}`, avatar: avatarGuardavel(profile.avatar), name: profile.name }]);
+      const threadId = threadEmExecucao.current;
+      const texto = approved ? t("Plano aprovado.") : `${t("Plano reprovado:")}\n${comment}`;
+      setMessages((current) => [...current, { id: crypto.randomUUID(), threadId: threadId ?? undefined, role: "user", text: texto, avatar: avatarGuardavel(profile.avatar), name: profile.name }]);
       setPendingPlan(null);
       setFeedback("");
       setError(null);
@@ -937,7 +951,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
     }
   };
 
-  const submit = async (override?: { text: string; threadId: string; attachments?: string[] }) => {
+  const submit = async (override?: { text: string; threadId: string; attachments?: string[]; selectedAgentId?: string; direct?: boolean }) => {
     const draftAtual = override?.text ?? draftRef.current;
     if (threadViewId && !override) {
       if (!draftAtual.trim() && files.length === 0) return;
@@ -955,7 +969,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
     }
     const mentionedAgent = agents.find((agent) => new RegExp(`(?:^|\\s)@${agent.name.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&")}(?=$|\\s|[,!?;:.])`, "i").test(text));
     const referencedAgentIds = agentesDoDraft(draftAtual);
-    const targetAgentId = referencedAgentIds.at(-1) ?? mentionedAgent?.id ?? selectedAgentId ?? (chatOnly ? activeChatAgentId ?? (agents.length === 1 ? agents[0].id : undefined) : undefined) ?? undefined;
+    const targetAgentId = override?.selectedAgentId ?? referencedAgentIds.at(-1) ?? mentionedAgent?.id ?? selectedAgentId ?? (chatOnly ? activeChatAgentId ?? (agents.length === 1 ? agents[0].id : undefined) : undefined) ?? undefined;
     if (chatOnly && !targetAgentId) {
       setError(t("Use @ para marcar o agente com quem deseja conversar."));
       return;
@@ -966,9 +980,9 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
     }
     const anexos = override ? [...(override.attachments ?? [])] : [...files];
     const request = [text, anexos.length ? `\n\n${t("Arquivos anexados:")}\n${anexos.map((file) => `- ${file}`).join("\n")}` : ""].join("").trim();
-    // O chat de desenvolvimento sempre responde como conversa. Planos aprováveis
-    // pertencem ao workflow, não ao envio de mensagens do chat.
-    const usarPlano = false;
+    // Conversas independentes são diretas; tarefas no workspace seguem o workflow:
+    // planejamento, aprovação humana e execução pelo próximo agente configurado.
+    const usarPlano = override?.direct ? false : !chatOnly;
     const threadId = parentThreadId ?? crypto.randomUUID();
     const runId = crypto.randomUUID();
     const contextoThread = parentThreadId ? messages.filter((message) => message.id === threadId || message.threadId === threadId) : [];
@@ -1007,10 +1021,10 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
   useEffect(() => {
     if (compact) return;
     const enviarNaThread = (event: Event) => {
-      const { threadId, text, attachments } = (event as CustomEvent<{ threadId: string; text: string; attachments?: string[] }>).detail ?? {};
+      const { threadId, text, attachments, selectedAgentId, direct } = (event as CustomEvent<{ threadId: string; text: string; attachments?: string[]; selectedAgentId?: string; direct?: boolean }>).detail ?? {};
       if (!threadId || (!text?.trim() && !attachments?.length)) return;
       setThreadAbertaId(threadId);
-      void submit({ threadId, text, attachments });
+      void submit({ threadId, text, attachments, selectedAgentId, direct });
     };
     window.addEventListener("agork:thread-send", enviarNaThread);
     return () => window.removeEventListener("agork:thread-send", enviarNaThread);

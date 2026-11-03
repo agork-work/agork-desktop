@@ -1,4 +1,4 @@
-import { ActionIcon, Button, Group, Menu, Text, Tooltip } from "@mantine/core";
+import { ActionIcon, Anchor, Button, Group, Indicator, Menu, Text, Tooltip } from "@mantine/core";
 import { Fragment } from "react";
 import {
   IconChevronDown,
@@ -10,6 +10,7 @@ import {
   IconRoute,
   IconTerminal2,
   IconInfoCircle,
+  IconClipboardList,
   IconSettings,
   IconBriefcase,
   IconCode,
@@ -36,7 +37,7 @@ const projectIcon = {
 } as const;
 
 /** Painéis que abrem pela barra superior. Só um fica aberto por vez. */
-export type PainelId = "terminal" | "documento" | "explorador" | "workflow" | "git" | "google-docs" | "thread";
+export type PainelId = "terminal" | "documento" | "explorador" | "workflow" | "tasks" | "git" | "google-docs" | "thread";
 
 interface Props {
   sidebarAberta: boolean;
@@ -50,6 +51,9 @@ interface Props {
   painelAberto: PainelId | null;
   onAlternarPainel: (painel: PainelId) => void;
   onAbrirAtividade: () => void;
+  updateVersion: string | null;
+  updateUrl: string | null;
+  taskCount: number;
 }
 
 // Barra superior: recolher/expandir a sidebar e o breadcrumb à esquerda; à direita, os ícones
@@ -66,6 +70,9 @@ export function Cabecalho({
   painelAberto,
   onAlternarPainel,
   onAbrirAtividade,
+  updateVersion,
+  updateUrl,
+  taskCount,
 }: Props) {
   const t = useT();
   const rotulo = sidebarAberta ? t("Recolher sidebar") : t("Expandir sidebar");
@@ -76,6 +83,7 @@ export function Cabecalho({
     { chave: "documento", rotulo: t("Documento"), icone: IconFileText },
     { chave: "explorador", rotulo: t("Explorador de arquivos"), icone: IconFolders },
     { chave: "workflow", rotulo: t("Workflow"), icone: IconRoute },
+    { chave: "tasks", rotulo: t("Task list"), icone: IconClipboardList },
     { chave: "git", rotulo: t("Git"), icone: IconGitBranch },
     { chave: "google-docs", rotulo: "Google Docs", icone: IconBrandGoogleDrive },
   ];
@@ -126,6 +134,11 @@ export function Cabecalho({
       </Group>
 
       <Group gap={4} wrap="nowrap">
+        {updateVersion && updateUrl && (
+          <Anchor href={updateUrl} target="_blank" rel="noreferrer" size="xs" fw={600} c="blue">
+            {t("Update available: {version}", { version: updateVersion })}
+          </Anchor>
+        )}
         {(modoChatAtivo ? [] : projetoAtual?.kind === "google-drive" ? botoesPainel.filter(({ chave }) => chave === "google-docs" && googleDrivePluginEnabled) : botoesPainel.filter(({ chave }) => chave !== "google-docs" || googleDrivePluginEnabled)).map(({ chave, rotulo: nome, icone: Painel }) => (
           <Fragment key={chave}>
             <Tooltip label={nome}>
@@ -136,7 +149,19 @@ export function Cabecalho({
                 aria-label={nome}
                 aria-pressed={painelAberto === chave}
               >
-                <Painel size={18} stroke={1.6} />
+                {chave === "tasks" && taskCount > 0 ? (
+                  <Indicator
+                    position="top-end"
+                    offset={-4}
+                    size={14}
+                    color="blue"
+                    withBorder
+                    label={taskCount > 99 ? "99+" : taskCount}
+                    aria-label={t("{count} active tasks", { count: taskCount })}
+                  >
+                    <Painel size={18} stroke={1.6} />
+                  </Indicator>
+                ) : <Painel size={18} stroke={1.6} />}
               </ActionIcon>
             </Tooltip>
             {chave === "terminal" && (
