@@ -104,16 +104,12 @@ mod tests {
         let mut workflow = Workflow::new("Desenvolvimento");
         workflow.nodes.push(Node {
             id: NodeId("dev".into()),
-            kind: NodeKind::Agent {
-                agent: AgentId("agente-dev".into()),
-            },
+            kind: NodeKind::agent(AgentId("agente-dev".into())),
             position: (12.5, -4.0),
         });
         workflow.nodes.push(Node {
             id: NodeId("revisao".into()),
-            kind: NodeKind::Agent {
-                agent: AgentId("agente-revisor".into()),
-            },
+            kind: NodeKind::agent(AgentId("agente-revisor".into())),
             position: (240.0, 0.25),
         });
         workflow.nodes.push(Node {

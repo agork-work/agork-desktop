@@ -11,8 +11,6 @@ export const projetoAtual = () => invoke<ProjectInfo | null>("current_project");
 export const abrirProjetoPorCaminho = (path: string) =>
   invoke<ProjectInfo>("open_project", { path });
 
-export const criarProjetoGoogleDrive = () => invoke<ProjectInfo>("google_drive_create_project");
-
 export const criarProjetoEm = (parent: string, name: string) =>
   invoke<ProjectInfo>("create_project", { parent, name });
 

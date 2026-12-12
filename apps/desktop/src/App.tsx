@@ -1,33 +1,48 @@
 import { lazy, Suspense, useEffect, useRef, useState, type Dispatch, type KeyboardEvent, type PointerEvent, type SetStateAction } from "react";
-import { AppShell, Alert, Box, Button, Group, Modal, Text } from "@mantine/core";
+import { AppShell, Alert, Box } from "@mantine/core";
+import { Spotlight, type SpotlightActionGroupData } from "@mantine/spotlight";
+import { IconFolder, IconMessage, IconPuzzle, IconSearch } from "@tabler/icons-react";
 import { useDisclosure } from "@mantine/hooks";
 import { useMantineColorScheme } from "@mantine/core";
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import { abrirProjetoPorCaminho, listarProjetos, projetoAtual as buscarProjetoAtual, removerProjetoRecente } from "./api/project";
+import { carregarStatusDoRepositorio } from "./api/git";
 import { verificarRtk, type RtkStatus } from "./api/agents";
 import { salvarPerfil, setupInicialPendente } from "./api/settings";
+import { decidirPlano } from "./api/run";
 import { carregarHistoricoChat, salvarHistoricoChat } from "./api/chat";
+import { listarSkills, type SkillInfo } from "./api/skills";
+import {
+  excluirContainerDocker,
+  iniciarContainerDocker,
+  listarStacksDocker,
+  pararContainerDocker,
+  type DockerStack,
+} from "./api/docker";
 import type { Profile, ProjectInfo, RunEvent, WorkflowTask } from "./api/types";
-import { BarraLateral } from "./ui/BarraLateral";
+import { BarraLateral, type ProjectThreadItem } from "./ui/BarraLateral";
 import { Cabecalho, type PainelId } from "./ui/Cabecalho";
+import { ICON_RAIL_WIDTH, IconRail } from "./ui/IconRail";
+import { SplitWorkspaceView } from "./ui/SplitWorkspaceView";
 import { PainelLateral } from "./ui/PainelLateral";
 import type { SkillSelection } from "./ui/SkillEditorWorkspace";
+import type { DockerSelection } from "./ui/DockerWorkspace";
 import { carregarMensagensProjeto, salvarMensagensProjeto, semImagensEmbutidas, type ChatMessage, type ChatSession } from "./ui/chat-types";
 import { DEFAULT_PREFERENCES, type AppPreferences, type AppTheme } from "./ui/app-preferences";
 import { I18nProvider, TextoDoErro, useT, type Language } from "./ui/i18n";
 import "./ui/chat-central.css";
 
 const PainelTerminal = lazy(() => import("./ui/PainelTerminal").then((module) => ({ default: module.PainelTerminal })));
-const PainelExplorador = lazy(() => import("./ui/PainelExplorador").then((module) => ({ default: module.PainelExplorador })));
-const PainelDocumento = lazy(() => import("./ui/PainelDocumento").then((module) => ({ default: module.PainelDocumento })));
 const PainelWorkflow = lazy(() => import("./ui/PainelWorkflow").then((module) => ({ default: module.PainelWorkflow })));
 const PainelTarefas = lazy(() => import("./ui/PainelTarefas").then((module) => ({ default: module.PainelTarefas })));
 const PainelGit = lazy(() => import("./ui/PainelGit").then((module) => ({ default: module.PainelGit })));
-const GoogleDocsPanel = lazy(() => import("./ui/GoogleDocsPanel").then((module) => ({ default: module.GoogleDocsPanel })));
 const SkillEditorWorkspace = lazy(() => import("./ui/SkillEditorWorkspace").then((module) => ({ default: module.SkillEditorWorkspace })));
+const SkillsMarketplaceWorkspace = lazy(() => import("./ui/SkillsMarketplaceWorkspace").then((module) => ({ default: module.SkillsMarketplaceWorkspace })));
+const DockerWorkspace = lazy(() => import("./ui/DockerWorkspace").then((module) => ({ default: module.DockerWorkspace })));
 const NovoProjetoModal = lazy(() => import("./ui/NovoProjetoModal").then((module) => ({ default: module.NovoProjetoModal })));
+const NovaSkillModal = lazy(() => import("./ui/NovaSkillModal").then((module) => ({ default: module.NovaSkillModal })));
 const InitialSetupWizard = lazy(() => import("./ui/InitialSetupWizard").then((module) => ({ default: module.InitialSetupWizard })));
 const SettingsModal = lazy(() => import("./ui/SettingsModal").then((module) => ({ default: module.SettingsModal })));
 const ChatCentral = lazy(() => import("./ui/ChatCentral").then((module) => ({ default: module.ChatCentral })));
@@ -35,7 +50,7 @@ const ChatCentral = lazy(() => import("./ui/ChatCentral").then((module) => ({ de
 const MIN_SIDEBAR_WIDTH = 180;
 const MAX_SIDEBAR_WIDTH = 480;
 const MIN_PANEL_WIDTH = 280;
-const MAX_PANEL_WIDTH = 1000;
+const MAX_PANEL_WIDTH = 1600;
 const RELEASES_API = "https://api.github.com/repos/gilsonmontanhajr/agork/releases/latest";
 const RELEASES_PAGE = "https://github.com/gilsonmontanhajr/agork/releases/latest";
 
@@ -70,7 +85,7 @@ function SidebarResizeHandle({
   };
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-    onResize(side === "left" ? event.clientX : window.innerWidth - event.clientX);
+    onResize(side === "left" ? event.clientX - ICON_RAIL_WIDTH : window.innerWidth - event.clientX);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
@@ -111,8 +126,9 @@ function PanelResizeHandle({ side, width, onResize }: { side: "left" | "right"; 
     const frame = event.currentTarget.closest(".app-content-frame");
     if (!frame) return;
     const bounds = frame.getBoundingClientRect();
+    const maxAllowed = Math.max(MIN_PANEL_WIDTH, Math.min(MAX_PANEL_WIDTH, bounds.width - 280));
     const requested = side === "left" ? event.clientX - bounds.left : bounds.right - event.clientX;
-    onResize(Math.max(MIN_PANEL_WIDTH, Math.min(MAX_PANEL_WIDTH, bounds.width, requested)));
+    onResize(Math.max(MIN_PANEL_WIDTH, Math.min(maxAllowed, requested)));
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
@@ -148,14 +164,25 @@ export default function App() {
   const [novoAberto, { open: abrirNovo, close: fecharNovo }] = useDisclosure(false);
   const [projetoParaEditar, setProjetoParaEditar] = useState<ProjectInfo | null>(null);
   const [settingsAberto, { open: abrirSettings, close: fecharSettingsModal }] = useDisclosure(false);
-  const [settingsInitialSection, setSettingsInitialSection] = useState<"plugins" | undefined>();
-  const [googleDrivePluginEnabled, setGoogleDrivePluginEnabled] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === ",") {
+        event.preventDefault();
+        abrirSettings();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [abrirSettings]);
+  const [settingsInitialSection, setSettingsInitialSection] = useState<"mcp" | "tools" | "vault" | undefined>();
   // Agentes, papéis e ordem mudam nas configurações; o canvas recarrega quando ela fecha.
   const [versaoConfiguracoes, setVersaoConfiguracoes] = useState(0);
   const fecharSettings = () => {
     fecharSettingsModal();
     setSettingsInitialSection(undefined);
     setVersaoConfiguracoes((versao) => versao + 1);
+    window.dispatchEvent(new Event("agork:agents-updated"));
   };
   const editarAgenteWorkflow = (agentId: string) => {
     setAgenteWorkflowParaEditar(agentId);
@@ -163,13 +190,128 @@ export default function App() {
   };
   const editarSkill = (skill: SkillSelection) => {
     fecharSettings();
+    setSkillsAtivo(true);
     setSkillEditor(skill);
     setPainelAberto(null);
     setMaximizado(false);
   };
+  const [skillsAtivo, setSkillsAtivo] = useState(false);
+  const [containersAtivo, setContainersAtivo] = useState(false);
+  const [workflowAtivo, setWorkflowAtivo] = useState(false);
+  const [dockerStacks, setDockerStacks] = useState<DockerStack[]>([]);
+  const [dockerSelection, setDockerSelection] = useState<DockerSelection | null>(null);
+
+  const carregarDockerStacks = async () => {
+    try {
+      const stacks = await listarStacksDocker();
+      setDockerStacks(stacks);
+      if (stacks.length > 0 && !dockerSelection) {
+        setDockerSelection({ kind: "stack", stackName: stacks[0].name, section: "containers" });
+      }
+    } catch (err) {
+      setErro(err);
+    }
+  };
+
+  const abrirContainers = async () => {
+    if (containersAtivo) {
+      setContainersAtivo(false);
+      return;
+    }
+    setSkillsAtivo(false);
+    setSkillEditor(null);
+    setContainersAtivo(true);
+    setPainelAberto(null);
+    setMaximizado(false);
+    await carregarDockerStacks();
+  };
+
+  const executarAcaoContainer = async (action: "start" | "stop" | "remove", id: string) => {
+    try {
+      if (action === "start") await iniciarContainerDocker(id);
+      else if (action === "stop") await pararContainerDocker(id);
+      else await excluirContainerDocker(id);
+      await carregarDockerStacks();
+    } catch (err) {
+      setErro(err);
+    }
+  };
+
+  const abrirSkills = async () => {
+    setContainersAtivo(false);
+    setWorkflowAtivo(false);
+    if (skillsAtivo) {
+      setSkillsAtivo(false);
+      setSkillEditor(null);
+      return;
+    }
+    setSkillEditor(null);
+    setPainelAberto(null);
+    setMaximizado(false);
+    setSkillsAtivo(true);
+  };
   const [projetos, setProjetos] = useState<ProjectInfo[]>([]);
   const [projetoAtual, setProjetoAtual] = useState<ProjectInfo | null>(null);
-  const [chatOnly, setChatOnly] = useState(false);
+  const [branchAtual, setBranchAtual] = useState<string | null>(null);
+  const [chatOnly, setChatOnly] = useState(true);
+  const [navHistory, setNavHistory] = useState<
+    { mode: "chat" | "project" | "workflow" | "skills" | "containers"; projectRoot?: string | null }[]
+  >([{ mode: "chat", projectRoot: null }]);
+  const [navIndex, setNavIndex] = useState(0);
+  const navegandoHistorico = useRef(false);
+
+  const currentNavMode: "chat" | "project" | "workflow" | "skills" | "containers" = workflowAtivo
+    ? "workflow"
+    : skillsAtivo
+      ? "skills"
+      : containersAtivo
+        ? "containers"
+        : chatOnly
+          ? "chat"
+          : "project";
+
+  useEffect(() => {
+    if (navegandoHistorico.current) {
+      navegandoHistorico.current = false;
+      return;
+    }
+    const entry = { mode: currentNavMode, projectRoot: projetoAtual?.root ?? null };
+    setNavHistory((prev) => {
+      const current = prev[navIndex];
+      if (current && current.mode === entry.mode && (entry.mode !== "project" || current.projectRoot === entry.projectRoot)) {
+        return prev;
+      }
+      const next = [...prev.slice(0, navIndex + 1), entry].slice(-40);
+      setNavIndex(next.length - 1);
+      return next;
+    });
+  }, [currentNavMode, projetoAtual?.root]);
+
+  const aplicarNavEntry = (entry: { mode: "chat" | "project" | "workflow" | "skills" | "containers"; projectRoot?: string | null }) => {
+    navegandoHistorico.current = true;
+    setWorkflowAtivo(entry.mode === "workflow");
+    setSkillsAtivo(entry.mode === "skills");
+    setContainersAtivo(entry.mode === "containers");
+    setChatOnly(entry.mode === "chat");
+    if (entry.mode === "project" && entry.projectRoot) {
+      const found = projetos.find((p) => p.root === entry.projectRoot);
+      if (found) setProjetoAtual(found);
+    }
+  };
+
+  const voltarNavegacao = () => {
+    if (navIndex <= 0) return;
+    const nextIdx = navIndex - 1;
+    setNavIndex(nextIdx);
+    aplicarNavEntry(navHistory[nextIdx]);
+  };
+
+  const avancarNavegacao = () => {
+    if (navIndex >= navHistory.length - 1) return;
+    const nextIdx = navIndex + 1;
+    setNavIndex(nextIdx);
+    aplicarNavEntry(navHistory[nextIdx]);
+  };
   const [chats, setChats] = useState<ChatSession[]>(() => {
     try {
       const stored = JSON.parse(localStorage.getItem("agork.chats") ?? "[]") as ChatSession[];
@@ -189,7 +331,6 @@ export default function App() {
   const [mensagensChat, setMensagensChat] = useState<ChatMessage[]>(() => chats[0]?.messages ?? []);
   const [mensagensProjeto, setMensagensProjeto] = useState<ChatMessage[]>([]);
   const [historicoProjetoCarregado, setHistoricoProjetoCarregado] = useState<string | null>(null);
-  const [busca, setBusca] = useState("");
   // Guardado cru: o App fica fora do provedor de idioma, então traduz ao mostrar (TextoDoErro).
   const [erro, setErro] = useState<unknown>(null);
   const [preferencias, setPreferencias] = useState<AppPreferences>(() => {
@@ -204,11 +345,8 @@ export default function App() {
         panelWidth: Math.max(MIN_PANEL_WIDTH, Math.min(MAX_PANEL_WIDTH, Number(stored.panelWidth) || DEFAULT_PREFERENCES.panelWidth)),
         panelSides: {
           terminal: legacySide ?? DEFAULT_PREFERENCES.panelSides.terminal,
-          documento: legacySide ?? DEFAULT_PREFERENCES.panelSides.documento,
-          explorador: legacySide ?? DEFAULT_PREFERENCES.panelSides.explorador,
           workflow: legacySide ?? DEFAULT_PREFERENCES.panelSides.workflow,
           git: DEFAULT_PREFERENCES.panelSides.git,
-          "google-docs": DEFAULT_PREFERENCES.panelSides["google-docs"],
           ...stored.panelSides,
         },
       };
@@ -220,24 +358,110 @@ export default function App() {
   const [painelAberto, setPainelAberto] = useState<PainelId | null>(null);
   const [maximizado, setMaximizado] = useState(false);
   const [threadSelecionadaId, setThreadSelecionadaId] = useState<string | null>(null);
+  const [threadsPorProjeto, setThreadsPorProjeto] = useState<Record<string, ProjectThreadItem[]>>({});
+  const [threadStatusPorId, setThreadStatusPorId] = useState<Record<string, "running" | "completed">>({});
   const [skillEditor, setSkillEditor] = useState<SkillSelection | null>(null);
+  const [skillsLista, setSkillsLista] = useState<SkillInfo[]>([]);
+  const [novaSkillAberto, setNovaSkillAberto] = useState(false);
   const [agenteWorkflowParaEditar, setAgenteWorkflowParaEditar] = useState<string | null>(null);
-  const [arquivoAberto, setArquivoAberto] = useState<string | null>(null);
   const [terminalCommandRequest, setTerminalCommandRequest] = useState<TerminalCommandRequest | null>(null);
   const [rtkStatus, setRtkStatus] = useState<RtkStatus | null>(null);
   const [setupInicial, setSetupInicial] = useState(false);
-  const [pedidoAcessoEditor, setPedidoAcessoEditor] = useState(false);
-  const [pedidoAcessoPreferenciasEditor, setPedidoAcessoPreferenciasEditor] = useState(false);
   const [updateVersion, setUpdateVersion] = useState<string | null>(null);
   const [quadroTarefas, setQuadroTarefas] = useState<{ batchId: string | null; tasks: WorkflowTask[] }>({ batchId: null, tasks: [] });
+  const tarefasProjetoCarregado = useRef<string | null>(null);
+  const [tarefasAguardandoLiberacao, setTarefasAguardandoLiberacao] = useState(false);
+  const [_planoPendente, setPlanoPendente] = useState<string | null>(null);
+  const [approvalIdPendente, setApprovalIdPendente] = useState<string | null>(null);
+  const [_tarefaSelecionadaId, setTarefaSelecionadaId] = useState<string | null>(null);
+  const tarefasAnunciadas = useRef(new Set<string>());
+
+  useEffect(() => {
+    const root = projetoAtual?.root ?? null;
+    if (!root) {
+      tarefasProjetoCarregado.current = null;
+      setQuadroTarefas({ batchId: null, tasks: [] });
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(`agork.tasks:${root}`);
+      const parsed = raw ? JSON.parse(raw) as { batchId?: string | null; tasks?: WorkflowTask[] } : null;
+      setQuadroTarefas({
+        batchId: parsed?.batchId ?? null,
+        tasks: Array.isArray(parsed?.tasks) ? parsed.tasks : [],
+      });
+    } catch {
+      setQuadroTarefas({ batchId: null, tasks: [] });
+    }
+    tarefasProjetoCarregado.current = root;
+  }, [projetoAtual?.root]);
+
+  useEffect(() => {
+    const root = projetoAtual?.root ?? null;
+    if (!root || tarefasProjetoCarregado.current !== root) return;
+    try {
+      localStorage.setItem(`agork.tasks:${root}`, JSON.stringify(quadroTarefas));
+    } catch {
+      // ignora erro de cota do storage
+    }
+  }, [quadroTarefas, projetoAtual?.root]);
 
   useEffect(() => {
     let cancelado = false;
     let parar: (() => void) | undefined;
     listen<RunEvent>("run-event", ({ payload }) => {
+      if (payload.kind === "approval") {
+        const ehEntrevista = payload.plan.trimStart().startsWith("[PERGUNTAS]");
+        window.dispatchEvent(new CustomEvent("agork:approval-state", {
+          detail: { plan: payload.plan, stepApproval: Boolean(payload.stepApproval), approvalId: payload.approvalId },
+        }));
+        setApprovalIdPendente(payload.approvalId);
+        if (payload.stepApproval || ehEntrevista) return;
+        setPlanoPendente(payload.plan);
+        setTarefaSelecionadaId(null);
+        invoke<string>("save_plan", { content: payload.plan }).catch(() => {});
+        return;
+      }
+      if (payload.kind === "tasks-awaiting-release") {
+        setTarefasAguardandoLiberacao(true);
+        setApprovalIdPendente(payload.approvalId);
+        setPainelAberto("tasks");
+        return;
+      }
+      if (payload.kind === "done") {
+        setTarefasAguardandoLiberacao(false);
+        setPlanoPendente(null);
+        setApprovalIdPendente(null);
+        window.dispatchEvent(new CustomEvent("agork:approval-state", { detail: null }));
+        return;
+      }
       if (payload.kind !== "task-update") return;
+      if (payload.status === "in-progress" && !tarefasAnunciadas.current.has(payload.taskId)) {
+        tarefasAnunciadas.current.add(payload.taskId);
+        window.dispatchEvent(new CustomEvent("agork:thread-agent-started", {
+          detail: {
+            threadId: payload.threadId,
+            taskId: payload.taskId,
+            agentId: payload.agentId,
+            agentName: payload.agentName,
+            title: payload.title,
+          },
+        }));
+      }
+      if (payload.status === "completed") {
+        window.dispatchEvent(new CustomEvent("agork:thread-agent-finished", {
+          detail: {
+            threadId: payload.threadId,
+            taskId: payload.taskId,
+            agentId: payload.agentId,
+            agentName: payload.agentName,
+            title: payload.title,
+            closingLog: payload.closingLog,
+          },
+        }));
+      }
       setQuadroTarefas((atual) => {
-        const base = atual.batchId === payload.batchId ? atual.tasks : [];
+        const base = atual.tasks;
         const tarefa: WorkflowTask = {
           batchId: payload.batchId,
           threadId: payload.threadId,
@@ -251,7 +475,7 @@ export default function App() {
           progress: payload.progress,
           closingLog: payload.closingLog,
         };
-        const existente = base.findIndex((item) => item.id === tarefa.id);
+        const existente = base.findIndex((item) => item.id === tarefa.id && item.batchId === tarefa.batchId);
         const tasks = existente < 0 ? [...base, tarefa] : base.map((item, index) => index === existente ? tarefa : item);
         return { batchId: payload.batchId, tasks };
       });
@@ -282,30 +506,6 @@ export default function App() {
     const interval = window.setInterval(() => void verificar(), 6 * 60 * 60 * 1000);
     return () => { cancelado = true; window.clearInterval(interval); };
   }, []);
-
-  useEffect(() => {
-    let cancelado = false;
-    const parar: (() => void)[] = [];
-    void listen("editor-access-request", () => { if (!cancelado) setPedidoAcessoEditor(true); })
-      .then((unlisten) => { if (cancelado) unlisten(); else parar.push(unlisten); });
-    void listen("editor-settings-access-request", () => { if (!cancelado) setPedidoAcessoPreferenciasEditor(true); })
-      .then((unlisten) => { if (cancelado) unlisten(); else parar.push(unlisten); });
-    return () => { cancelado = true; parar.forEach((unlisten) => unlisten()); };
-  }, []);
-
-  const decidirAcessoEditor = async (permitir: boolean) => {
-    try {
-      await invoke("editor_bridge_set_consent", { allowed: permitir });
-      setPedidoAcessoEditor(false);
-    } catch (error) { setErro(error); }
-  };
-
-  const decidirAcessoPreferenciasEditor = async (permitir: boolean) => {
-    try {
-      await invoke("editor_bridge_set_settings_consent", { allowed: permitir });
-      setPedidoAcessoPreferenciasEditor(false);
-    } catch (error) { setErro(error); }
-  };
 
   useEffect(() => {
     void verificarRtk()
@@ -387,16 +587,18 @@ export default function App() {
 
   useEffect(() => {
     if (!historicoChatCarregado || !chatAtualId) return;
-    const primeiraMensagem = mensagensChat.find((mensagem) => mensagem.role === "user")?.text.trim() ?? "";
+    const primeiraBruta = mensagensChat.find((mensagem) => mensagem.role === "user")?.text.trim() ?? "";
+    const primeiraMensagem = primeiraBruta.replace(/(?:^|\s)@[^\s]+/g, " ").replace(/\s+/g, " ").trim();
     setChats((atual) => atual.map((chat) => chat.id === chatAtualId
-      ? { ...chat, title: primeiraMensagem.slice(0, 52), messages: mensagensChat, updatedAt: Date.now() }
+      ? { ...chat, title: (primeiraMensagem || primeiraBruta).slice(0, 52), messages: mensagensChat, updatedAt: Date.now() }
       : chat));
   }, [mensagensChat, chatAtualId, historicoChatCarregado]);
 
   const alternarPainel = (painel: PainelId) => {
-    // O botão de topo seleciona o painel do split. Clicar no mesmo botão apenas
-    // mantém o painel existente; só o botão Fechar do painel encerra o split.
-    if (painelAberto === painel) return;
+    if (painelAberto === painel) {
+      fecharPainel();
+      return;
+    }
     setPainelAberto(painel);
     setMaximizado(false);
   };
@@ -422,28 +624,35 @@ export default function App() {
       setThreadSelecionadaId(null);
       setPainelAberto((atual) => atual === "thread" ? null : atual);
     };
+    const atualizarStatusThread = (event: Event) => {
+      const { threadId, status } = (event as CustomEvent<{ threadId?: string; status?: "running" | "completed" | "idle" }>).detail ?? {};
+      if (!threadId || !status) return;
+      setThreadStatusPorId((atual) => {
+        if (status === "idle") {
+          const proximo = { ...atual };
+          delete proximo[threadId];
+          return proximo;
+        }
+        return { ...atual, [threadId]: status };
+      });
+    };
+    const limparPlano = (event: Event) => {
+      const detail = (event as CustomEvent<{ plan: string; stepApproval: boolean } | null>).detail;
+      if (detail === null) {
+        setPlanoPendente(null);
+        setApprovalIdPendente(null);
+      }
+    };
+    window.addEventListener("agork:approval-state", limparPlano);
     window.addEventListener("agork:thread-open", abrirThread);
     window.addEventListener("agork:thread-close", fecharThread);
+    window.addEventListener("agork:thread-status", atualizarStatusThread);
     return () => {
+      window.removeEventListener("agork:approval-state", limparPlano);
       window.removeEventListener("agork:thread-open", abrirThread);
       window.removeEventListener("agork:thread-close", fecharThread);
+      window.removeEventListener("agork:thread-status", atualizarStatusThread);
     };
-  }, []);
-
-  const abrirArquivo = (caminho: string) => {
-    setArquivoAberto(caminho);
-    setPainelAberto("documento");
-  };
-
-  useEffect(() => {
-    const abrirPlano = (event: Event) => {
-      const caminho = (event as CustomEvent<string>).detail;
-      if (typeof caminho !== "string") return;
-      setArquivoAberto(caminho);
-      setPainelAberto("documento");
-    };
-    window.addEventListener("agork:plan-open", abrirPlano);
-    return () => window.removeEventListener("agork:plan-open", abrirPlano);
   }, []);
 
   useEffect(() => {
@@ -461,34 +670,80 @@ export default function App() {
 
   const titulosPainel: Record<PainelId, string> = {
     terminal: "Terminal",
-    documento: "Documento",
-    explorador: "Explorador de arquivos",
     workflow: "Workflow",
     tasks: "Task list",
     git: "Git",
-    "google-docs": "Google Docs",
     thread: "Thread",
+    split: "Painel dividido",
   };
-  const ladoPainel = painelAberto && painelAberto !== "thread" && painelAberto !== "tasks" ? preferencias.panelSides[painelAberto] : "right";
+  const ladoPainel = painelAberto && painelAberto !== "thread" && painelAberto !== "tasks" && painelAberto !== "split" ? preferencias.panelSides[painelAberto] : "right";
 
   const painel = !skillEditor && painelAberto && (
-    <Box className={`workspace-side-panel${maximizado ? " workspace-side-panel--maximized" : ""}`} style={{ width: maximizado ? undefined : `min(${preferencias.panelWidth}px, 100%)` }}>
+    <Box className={`workspace-side-panel${maximizado ? " workspace-side-panel--maximized" : ""}${painelAberto === "split" ? " workspace-side-panel--split-tabs" : ""}`} style={{ width: maximizado ? undefined : `min(${preferencias.panelWidth}px, 100%)` }}>
       <PainelLateral
         key={`${painelAberto}:${projetoAtual?.root ?? "sem-projeto"}`}
         titulo={titulosPainel[painelAberto]}
+        ocultarCabecalho={painelAberto === "terminal" || painelAberto === "git" || painelAberto === "split"}
         onFechar={fecharPainel}
         maximizado={maximizado}
         onAlternarMaximizado={alternarMaximizado}
       >
-        {painelAberto === "terminal" && <PainelTerminal commandRequest={terminalCommandRequest} onCommandSent={(id) => setTerminalCommandRequest((current) => current?.id === id ? null : current)} />}
-        {painelAberto === "explorador" && (
-          <PainelExplorador projetoAberto={projetoAtual !== null} onAbrirArquivo={abrirArquivo} />
+        {painelAberto === "split" && (
+          <SplitWorkspaceView
+            renderComponent={(kind) => {
+              if (kind === "terminal") {
+                return <PainelTerminal ocultarBarra commandRequest={terminalCommandRequest} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} onCommandSent={(id) => setTerminalCommandRequest((current) => current?.id === id ? null : current)} />;
+              }
+              if (kind === "workflow") {
+                return <PainelWorkflow versao={versaoConfiguracoes} onEditAgent={editarAgenteWorkflow} />;
+              }
+              if (kind === "tasks") {
+                return (
+                  <PainelTarefas
+                    tasks={quadroTarefas.tasks}
+                    aguardandoLiberacao={tarefasAguardandoLiberacao}
+                    onDeleteTasks={(ids) => {
+                      const remover = new Set(ids);
+                      setQuadroTarefas((atual) => ({ ...atual, tasks: atual.tasks.filter((item) => !remover.has(item.id)) }));
+                      setTarefaSelecionadaId((atual) => (atual && remover.has(atual) ? null : atual));
+                    }}
+                    onSelectTask={(task) => {
+                      setTarefaSelecionadaId(task.id);
+                    }}
+                    onLiberar={async () => {
+                      if (!approvalIdPendente) return;
+                      await decidirPlano(true, "", approvalIdPendente);
+                      setApprovalIdPendente(null);
+                      setTarefasAguardandoLiberacao(false);
+                    }}
+                  />
+                );
+              }
+              if (kind === "git") {
+                return <PainelGit maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} />;
+              }
+              return null;
+            }}
+          />
         )}
-        {painelAberto === "documento" && <PainelDocumento caminho={arquivoAberto} />}
+        {painelAberto === "terminal" && <PainelTerminal commandRequest={terminalCommandRequest} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} onCommandSent={(id) => setTerminalCommandRequest((current) => current?.id === id ? null : current)} />}
         {painelAberto === "workflow" && <PainelWorkflow versao={versaoConfiguracoes} onEditAgent={editarAgenteWorkflow} />}
-        {painelAberto === "tasks" && <PainelTarefas tasks={quadroTarefas.tasks} />}
-        {painelAberto === "git" && <PainelGit />}
-        {painelAberto === "google-docs" && <GoogleDocsPanel />}
+        {painelAberto === "tasks" && <PainelTarefas tasks={quadroTarefas.tasks} aguardandoLiberacao={tarefasAguardandoLiberacao} onDeleteTasks={(ids) => {
+          const remover = new Set(ids);
+          setQuadroTarefas((atual) => ({
+            ...atual,
+            tasks: atual.tasks.filter((item) => !remover.has(item.id)),
+          }));
+          setTarefaSelecionadaId((atual) => (atual && remover.has(atual) ? null : atual));
+        }} onSelectTask={(task) => {
+          setTarefaSelecionadaId(task.id);
+        }} onLiberar={async () => {
+          if (!approvalIdPendente) return;
+          await decidirPlano(true, "", approvalIdPendente);
+          setApprovalIdPendente(null);
+          setTarefasAguardandoLiberacao(false);
+        }} />}
+        {painelAberto === "git" && <PainelGit maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} />}
         {painelAberto === "thread" && threadSelecionadaId && (() => {
           const mensagensAtuais = chatOnly ? mensagensChat : mensagensProjeto;
           const mensagensDaThread = mensagensAtuais.filter((message) => message.id === threadSelecionadaId || message.threadId === threadSelecionadaId);
@@ -501,7 +756,7 @@ export default function App() {
               return [...outrasMensagens, ...threadAtualizada];
             });
           };
-          return <ChatCentral key={`thread:${threadSelecionadaId}`} compact threadViewId={threadSelecionadaId} projetoAtual={chatOnly ? null : projetoAtual} chatOnly={chatOnly} messages={mensagensDaThread} setMessages={atualizarThread} />;
+          return <ChatCentral key={`thread:${threadSelecionadaId}`} compact threadViewId={threadSelecionadaId} externalRunning={threadStatusPorId[threadSelecionadaId] === "running"} projetoAtual={chatOnly ? null : projetoAtual} chatOnly={chatOnly} messages={mensagensDaThread} setMessages={atualizarThread} />;
         })()}
       </PainelLateral>
       {!maximizado && (
@@ -529,7 +784,7 @@ export default function App() {
   }, [preferencias, setColorScheme]);
 
   useEffect(() => {
-    if (!chatOnly || !painelAberto) return;
+    if (!chatOnly || !painelAberto || painelAberto === "thread") return;
     setPainelAberto(null);
     setMaximizado(false);
   }, [chatOnly, painelAberto]);
@@ -574,11 +829,57 @@ export default function App() {
   useEffect(() => {
     const root = projetoAtual?.root;
     if (!root || projetoAtual?.kind === "google-drive" || historicoProjetoCarregado !== root) return;
+    setThreadsPorProjeto((atual) => ({
+      ...atual,
+      [root]: mensagensProjeto
+        .filter((msg) => msg.role === "user" && !msg.threadId && msg.id && msg.text.trim())
+        .map((msg) => ({
+          id: msg.id!,
+          title: msg.text.trim().split(/\r?\n/, 1)[0].slice(0, 80),
+          status:
+            mensagensProjeto.some((reply) => reply.threadId === msg.id && reply.role === "assistant")
+              ? ("completed" as const)
+              : undefined,
+        }))
+        .reverse(),
+    }));
     salvarMensagensProjeto(root, mensagensProjeto).catch((failure) => {
       console.error("agork: não foi possível salvar o histórico do projeto", failure);
       setErro({ code: "history.save_failed", params: {}, message: "Não foi possível salvar as mensagens do projeto neste dispositivo." });
     });
   }, [mensagensProjeto, projetoAtual?.root, projetoAtual?.kind, historicoProjetoCarregado]);
+
+  useEffect(() => {
+    let ativo = true;
+    void Promise.all(
+      projetos.map(async (projeto) => {
+        if (projeto.kind === "google-drive") return [projeto.root, []] as const;
+        const msgs = await carregarMensagensProjeto(projeto.root).catch(() => []);
+        const threads: ProjectThreadItem[] = msgs
+          .filter((msg) => msg.role === "user" && !msg.threadId && msg.id && msg.text.trim())
+          .map((msg) => ({
+            id: msg.id!,
+            title: msg.text.trim().split(/\r?\n/, 1)[0].slice(0, 80),
+            status:
+              msgs.some((reply) => reply.threadId === msg.id && reply.role === "assistant")
+                ? ("completed" as const)
+                : undefined,
+          }))
+          .reverse();
+        return [projeto.root, threads] as const;
+      }),
+    ).then((pares) => {
+      if (!ativo) return;
+      setThreadsPorProjeto((atual) => {
+        const carregadas = Object.fromEntries(pares);
+        if (projetoAtual?.root && atual[projetoAtual.root]) {
+          carregadas[projetoAtual.root] = atual[projetoAtual.root];
+        }
+        return carregadas;
+      });
+    });
+    return () => { ativo = false; };
+  }, [projetos, projetoAtual?.root]);
 
   const atualizarMensagensProjeto: Dispatch<SetStateAction<ChatMessage[]>> = (update) => {
     if (!projetoAtual || projetoAtual.kind === "google-drive" || historicoProjetoCarregado !== projetoAtual.root) return;
@@ -605,7 +906,11 @@ export default function App() {
 
   const ativarProjeto = async (projeto: ProjectInfo) => {
     setProjetoAtual(projeto);
-    setArquivoAberto(null);
+    setProjetos((atuais) =>
+      atuais.some((p) => p.root === projeto.root)
+        ? atuais.map((p) => (p.root === projeto.root ? projeto : p))
+        : [projeto, ...atuais],
+    );
     setChatOnly(false);
     setErro(null);
     await recarregarProjetos();
@@ -632,6 +937,8 @@ export default function App() {
   };
 
   const mudarModoChat = (ativo: boolean) => {
+    setSkillEditor(null);
+    setContainersAtivo(false);
     setChatOnly(ativo);
     if (!ativo) return;
     if (chatAtualId && chats.some((chat) => chat.id === chatAtualId)) return;
@@ -642,6 +949,16 @@ export default function App() {
     } else {
       criarChat();
     }
+  };
+
+  const abrirThreadDoProjeto = async (projeto: ProjectInfo, threadId: string) => {
+    if (projetoAtual?.root !== projeto.root) {
+      await abrir(projeto);
+    } else {
+      setChatOnly(false);
+    }
+    setThreadSelecionadaId(threadId);
+    setPainelAberto("thread");
   };
 
   const abrirChat = (chat: ChatSession) => {
@@ -672,9 +989,19 @@ export default function App() {
   };
 
   const adicionarItem = () => {
-    if (chatOnly) criarChat();
+    if (skillEditor !== null) setNovaSkillAberto(true);
+    else if (chatOnly) criarChat();
     else abrirNovoProjeto();
   };
+
+  useEffect(() => {
+    const carregarSkills = () => {
+      void listarSkills().then(setSkillsLista).catch(() => setSkillsLista([]));
+    };
+    carregarSkills();
+    window.addEventListener("agork:skills-updated", carregarSkills);
+    return () => window.removeEventListener("agork:skills-updated", carregarSkills);
+  }, [projetoAtual?.root]);
 
   useEffect(() => {
     const criarProjeto = () => abrirNovoProjeto();
@@ -683,51 +1010,104 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const atualizarPluginDrive = (event: Event) => {
-      const enabled = Boolean((event as CustomEvent<boolean>).detail);
-      setGoogleDrivePluginEnabled(enabled);
-      void recarregarProjetos();
-      if (!enabled && painelAberto === "google-docs") setPainelAberto(null);
-      if (!enabled && projetoAtual?.kind === "google-drive") {
-        setProjetoAtual(null);
-        setPainelAberto(null);
-      }
-    };
-    const abrirConfiguracaoPlugins = () => {
+    const abrirConfiguracaoMcp = () => {
       fecharNovo();
       setProjetoParaEditar(null);
-      setSettingsInitialSection("plugins");
+      setSettingsInitialSection("mcp");
       abrirSettings();
     };
-    const fecharConexaoDrive = () => {
-      if (projetoAtual?.kind === "google-drive") setProjetoAtual(null);
-      if (painelAberto === "google-docs") setPainelAberto(null);
+    const abrirConfiguracaoTools = () => {
+      fecharNovo();
+      setProjetoParaEditar(null);
+      setSettingsInitialSection("tools");
+      abrirSettings();
     };
-    window.addEventListener("agork:google-drive-plugin-changed", atualizarPluginDrive);
-    window.addEventListener("agork:settings-plugins", abrirConfiguracaoPlugins);
-    window.addEventListener("agork:google-drive-account-disconnected", fecharConexaoDrive);
-    void invoke<{ enabled: boolean }>("google_docs_status").then((status) => setGoogleDrivePluginEnabled(status.enabled)).catch(() => {});
+    const abrirConfiguracaoVault = () => {
+      fecharNovo();
+      setProjetoParaEditar(null);
+      setSettingsInitialSection("vault");
+      abrirSettings();
+    };
+    window.addEventListener("agork:settings-plugins", abrirConfiguracaoMcp);
+    window.addEventListener("agork:settings-mcp", abrirConfiguracaoMcp);
+    window.addEventListener("agork:settings-tools", abrirConfiguracaoTools);
+    window.addEventListener("agork:settings-vault", abrirConfiguracaoVault);
     return () => {
-      window.removeEventListener("agork:google-drive-plugin-changed", atualizarPluginDrive);
-      window.removeEventListener("agork:settings-plugins", abrirConfiguracaoPlugins);
-      window.removeEventListener("agork:google-drive-account-disconnected", fecharConexaoDrive);
+      window.removeEventListener("agork:settings-plugins", abrirConfiguracaoMcp);
+      window.removeEventListener("agork:settings-mcp", abrirConfiguracaoMcp);
+      window.removeEventListener("agork:settings-tools", abrirConfiguracaoTools);
+      window.removeEventListener("agork:settings-vault", abrirConfiguracaoVault);
     };
-  }, [projetoAtual?.kind, painelAberto]);
+  }, []);
+
+  useEffect(() => {
+    if (!projetoAtual || projetoAtual.kind === "google-drive") {
+      setBranchAtual(null);
+      return;
+    }
+    let canceled = false;
+    carregarStatusDoRepositorio()
+      .then((status) => { if (!canceled) setBranchAtual(status.branch || null); })
+      .catch(() => { if (!canceled) setBranchAtual(null); });
+    return () => { canceled = true; };
+  }, [projetoAtual?.root]);
 
   return (
     <I18nProvider language={preferencias.language}>
+    <IconRail
+      modoChatAtivo={chatOnly}
+      workflowAtivo={workflowAtivo}
+      skillsAtivo={skillsAtivo}
+      containersAtivo={containersAtivo}
+      settingsAtivo={settingsAberto}
+      onMudarModo={(chat) => {
+        if (settingsAberto) fecharSettings();
+        setWorkflowAtivo(false);
+        setSkillsAtivo(false);
+        setSkillEditor(null);
+        mudarModoChat(chat);
+      }}
+      onAbrirWorkflow={() => {
+        if (settingsAberto) fecharSettings();
+        setWorkflowAtivo(true);
+        setSkillsAtivo(false);
+        setContainersAtivo(false);
+        setSkillEditor(null);
+      }}
+      onAbrirSkills={() => {
+        if (settingsAberto) fecharSettings();
+        setWorkflowAtivo(false);
+        void abrirSkills();
+      }}
+      onAbrirContainers={() => {
+        if (settingsAberto) fecharSettings();
+        setWorkflowAtivo(false);
+        void abrirContainers();
+      }}
+      onConfiguracoes={() => {
+        if (settingsAberto) fecharSettings();
+        else abrirSettings();
+      }}
+    />
     <AppShell
+      className="agork-shell-with-rail"
       layout="alt"
-      header={{ height: 48 }}
+      header={{ height: 52 }}
       navbar={{
         width: preferencias.sidebarWidth,
         breakpoint: 0,
-        collapsed: { desktop: !sidebarAberta || preferencias.sidebarSide !== "left", mobile: !sidebarAberta || preferencias.sidebarSide !== "left" },
+        collapsed: {
+          desktop: skillsAtivo || workflowAtivo || !sidebarAberta || preferencias.sidebarSide !== "left",
+          mobile: skillsAtivo || workflowAtivo || !sidebarAberta || preferencias.sidebarSide !== "left",
+        },
       }}
       aside={{
         width: preferencias.sidebarWidth,
         breakpoint: 0,
-        collapsed: { desktop: !sidebarAberta || preferencias.sidebarSide !== "right", mobile: !sidebarAberta || preferencias.sidebarSide !== "right" },
+        collapsed: {
+          desktop: skillsAtivo || !sidebarAberta || preferencias.sidebarSide !== "right",
+          mobile: skillsAtivo || !sidebarAberta || preferencias.sidebarSide !== "right",
+        },
       }}
       data-agork-theme={preferencias.theme}
       style={{ fontFamily: "var(--agork-font-family)", fontSize: "var(--agork-font-size)" }}
@@ -735,10 +1115,16 @@ export default function App() {
       <AppShell.Header>
         <Cabecalho
           sidebarAberta={sidebarAberta}
+          ocultarToggleSidebar={workflowAtivo || skillsAtivo}
+          sidebarSide={preferencias.sidebarSide}
           onAlternarSidebar={alternarSidebar}
+          podeVoltar={navIndex > 0}
+          podeAvancar={navIndex < navHistory.length - 1}
+          onVoltar={voltarNavegacao}
+          onAvancar={avancarNavegacao}
           projetoAtual={projetoAtual}
+          branchAtual={branchAtual}
           projetos={projetos}
-          googleDrivePluginEnabled={googleDrivePluginEnabled}
           modoChatAtivo={chatOnly}
           onAbrirProjeto={(projeto) => void abrir(projeto)}
           onEditarProjeto={editarConfiguracaoProjeto}
@@ -751,22 +1137,47 @@ export default function App() {
         />
       </AppShell.Header>
 
-      <AppShell.Navbar p="md">
+      <AppShell.Navbar pt="md" pb="md" pl={8} pr={0} bg="var(--agork-sidebar-bg)">
         <BarraLateral
           projetos={projetos}
           chats={chats}
           chatAtualId={chatAtualId}
           projetoAtual={projetoAtual}
-          busca={busca}
-          onBusca={setBusca}
+          threadsPorProjeto={threadsPorProjeto}
+          threadStatusPorId={threadStatusPorId}
+          threadSelecionadaId={painelAberto === "thread" ? threadSelecionadaId : null}
+          busca=""
           onMudarModo={mudarModoChat}
           onAdicionar={adicionarItem}
           modoChatAtivo={chatOnly}
-          onAbrirProjeto={abrir}
+          skillsAtivo={skillEditor !== null}
+          skills={skillsLista}
+          skillSelecionadaPath={skillEditor?.path ?? null}
+          onAbrirSkills={() => void abrirSkills()}
+          onAbrirSkill={(skill) => {
+            if (skill.path) editarSkill({ path: skill.path, name: skill.name });
+          }}
+          containersAtivo={containersAtivo}
+          onAbrirContainers={() => void abrirContainers()}
+          dockerStacks={dockerStacks}
+          dockerSelection={dockerSelection}
+          onSelectDocker={(sel) => {
+            setDockerSelection(sel);
+            setContainersAtivo(true);
+          }}
+          onDockerContainerAction={(action, id) => void executarAcaoContainer(action, id)}
+          onAbrirProjeto={(projeto) => {
+            if (painelAberto === "thread") setPainelAberto(null);
+            setThreadSelecionadaId(null);
+            void abrir(projeto);
+          }}
+          onAbrirThread={(projeto, threadId) => void abrirThreadDoProjeto(projeto, threadId)}
           onAbrirChat={abrirChat}
           onExcluirChat={excluirChat}
           onExcluirProjeto={(projeto) => void excluirProjeto(projeto)}
+          onEditarProjeto={editarConfiguracaoProjeto}
           onConfiguracoes={abrirSettings}
+          onMinimizarSidebar={alternarSidebar}
         />
         <SidebarResizeHandle
           side="left"
@@ -776,18 +1187,41 @@ export default function App() {
       </AppShell.Navbar>
 
       {preferencias.sidebarSide === "right" && (
-        <AppShell.Aside p="md">
+        <AppShell.Aside pt="md" pb="md" pl={0} pr={8} bg="var(--agork-sidebar-bg)">
           <BarraLateral
             projetos={projetos}
             chats={chats}
             chatAtualId={chatAtualId}
             projetoAtual={projetoAtual}
-            busca={busca}
-            onBusca={setBusca}
+            threadsPorProjeto={threadsPorProjeto}
+            threadStatusPorId={threadStatusPorId}
+            threadSelecionadaId={painelAberto === "thread" ? threadSelecionadaId : null}
+            busca=""
             onMudarModo={mudarModoChat}
             onAdicionar={adicionarItem}
             modoChatAtivo={chatOnly}
-            onAbrirProjeto={abrir}
+          skillsAtivo={skillEditor !== null}
+          skills={skillsLista}
+          skillSelecionadaPath={skillEditor?.path ?? null}
+          onAbrirSkills={() => void abrirSkills()}
+          onAbrirSkill={(skill) => {
+            if (skill.path) editarSkill({ path: skill.path, name: skill.name });
+          }}
+          containersAtivo={containersAtivo}
+          onAbrirContainers={() => void abrirContainers()}
+          dockerStacks={dockerStacks}
+          dockerSelection={dockerSelection}
+          onSelectDocker={(sel) => {
+            setDockerSelection(sel);
+            setContainersAtivo(true);
+          }}
+          onDockerContainerAction={(action, id) => void executarAcaoContainer(action, id)}
+            onAbrirProjeto={(projeto) => {
+              if (painelAberto === "thread") setPainelAberto(null);
+              setThreadSelecionadaId(null);
+              void abrir(projeto);
+            }}
+            onAbrirThread={(projeto, threadId) => void abrirThreadDoProjeto(projeto, threadId)}
             onAbrirChat={abrirChat}
             onExcluirChat={excluirChat}
             onExcluirProjeto={(projeto) => void excluirProjeto(projeto)}
@@ -803,31 +1237,45 @@ export default function App() {
 
       <AppShell.Main pt={0} pb={0} style={{ position: "relative", height: "100dvh", minHeight: 0, overflow: "hidden" }}>
         <Suspense fallback={null}>
-        <Box className={`app-content-frame${painelAberto && !skillEditor ? ` app-content-frame--panel-${ladoPainel}${maximizado ? " app-content-frame--maximized" : ""}` : ""}`} style={{ position: "relative", width: "100%", height: "100%", minWidth: 0, minHeight: 0 }}>
+        <Box className={`app-content-frame${painelAberto && !skillEditor ? ` app-content-frame--panel-${ladoPainel}${maximizado ? " app-content-frame--maximized" : ""}${painelAberto === "terminal" || painelAberto === "thread" || painelAberto === "git" || painelAberto === "tasks" || painelAberto === "split" ? " app-content-frame--terminal" : ""}` : ""}`} style={{ position: "relative", width: "100%", height: "100%", minWidth: 0, minHeight: 0 }}>
           <Box className={`workspace-main${painelAberto && !skillEditor && !maximizado ? " workspace-main--split" : ""}`} style={{
             minWidth: 0,
             height: "100%",
-            display: "flex",
+            display: maximizado ? "none" : "flex",
             flexDirection: "column",
             boxSizing: "border-box",
             padding: skillEditor
-              ? "calc(var(--app-shell-header-offset, 48px) + var(--mantine-spacing-md)) var(--mantine-spacing-md) var(--mantine-spacing-md) 0"
-              : "calc(var(--app-shell-header-offset, 48px) + var(--mantine-spacing-md)) 0 0",
+              ? "calc(var(--app-shell-header-offset, 52px) + var(--mantine-spacing-md)) var(--mantine-spacing-md) var(--mantine-spacing-md) 0"
+              : "var(--app-shell-header-offset, 52px) 0 0",
           }}>
-              {!maximizado && <>
               {erro !== null && (
                 <Alert color="red" variant="light" withCloseButton onClose={() => setErro(null)} mb="sm">
                   <TextoDoErro erro={erro} />
                 </Alert>
               )}
-              {skillEditor ? (
+              <Box style={{ flex: 1, minHeight: 0, display: workflowAtivo ? "flex" : "none", flexDirection: "column" }}>
+                <PainelWorkflow versao={versaoConfiguracoes} onEditAgent={editarAgenteWorkflow} />
+              </Box>
+              {workflowAtivo ? null : containersAtivo ? (
+                <DockerWorkspace
+                  stacks={dockerStacks}
+                  selection={dockerSelection}
+                  onSelect={setDockerSelection}
+                  onRefresh={carregarDockerStacks}
+                />
+              ) : skillsAtivo ? (
+                <SkillsMarketplaceWorkspace
+                  installedSkills={skillsLista}
+                  editingSkill={skillEditor}
+                  onEditSkill={setSkillEditor}
+                  onOpenNewSkillModal={() => setNovaSkillAberto(true)}
+                />
+              ) : skillEditor ? (
                 <SkillEditorWorkspace
                   key={skillEditor.path}
                   initialSkill={skillEditor}
                   onClose={() => setSkillEditor(null)}
                 />
-              ) : !chatOnly && projetoAtual?.kind === "google-drive" ? (
-                <GoogleDocsPanel key={projetoAtual.root} />
               ) : (
                 <ChatCentral
                   key={chatOnly ? chatAtualId ?? "chat" : projetoAtual?.root ?? "project"}
@@ -835,9 +1283,9 @@ export default function App() {
                   chatOnly={chatOnly}
                   messages={chatOnly ? mensagensChat : mensagensProjeto}
                   setMessages={chatOnly ? setMensagensChat : atualizarMensagensProjeto}
+                  tasks={chatOnly ? undefined : quadroTarefas.tasks}
                 />
               )}
-              </>}
           </Box>
           {painel}
         </Box>
@@ -845,7 +1293,7 @@ export default function App() {
       </AppShell.Main>
 
       <Suspense fallback={null}>
-      <NovoProjetoModal aberto={novoAberto} onFechar={() => { fecharNovo(); setProjetoParaEditar(null); }} onCriado={aoCriar} projetoParaEditar={projetoParaEditar} googleDrivePluginEnabled={googleDrivePluginEnabled} />
+      <NovoProjetoModal aberto={novoAberto} onFechar={() => { fecharNovo(); setProjetoParaEditar(null); }} onCriado={aoCriar} projetoParaEditar={projetoParaEditar} />
       </Suspense>
       <Suspense fallback={null}>
       <InitialSetupWizard
@@ -861,7 +1309,6 @@ export default function App() {
       <SettingsModal
         opened={settingsAberto}
         onClose={fecharSettings}
-        onEditSkill={editarSkill}
         editAgentId={agenteWorkflowParaEditar}
         onAgentEditHandled={() => setAgenteWorkflowParaEditar(null)}
         preferences={preferencias}
@@ -870,15 +1317,121 @@ export default function App() {
         initialSection={settingsInitialSection}
       />
       </Suspense>
-      <Modal opened={pedidoAcessoEditor} onClose={() => void decidirAcessoEditor(false)} title="Acesso do Agork Editor" centered>
-        <Text size="sm" mb="md">O Agork Editor está solicitando acesso à lista de agentes e às preferências básicas do Agork (nome, avatar, tema e fontes) para oferecer assistência por IA e importar sua aparência. Os agentes serão executados em modo de planejamento no projeto selecionado pelo Editor; alterações em arquivos só serão aplicadas depois da aprovação no Editor.</Text>
-        <Group justify="flex-end"><Button variant="default" onClick={() => void decidirAcessoEditor(false)}>Não permitir</Button><Button onClick={() => void decidirAcessoEditor(true)}>Permitir acesso</Button></Group>
-      </Modal>
-      <Modal opened={pedidoAcessoPreferenciasEditor} onClose={() => void decidirAcessoPreferenciasEditor(false)} title="Importar preferências do Agork" centered>
-        <Text size="sm" mb="md">O Agork Editor solicita acesso ao nome, avatar, tema e fontes deste perfil para você importar essas preferências. Essa autorização é separada do acesso aos agentes e pode ser revogada ao desativar o plugin.</Text>
-        <Group justify="flex-end"><Button variant="default" onClick={() => void decidirAcessoPreferenciasEditor(false)}>Não permitir</Button><Button onClick={() => void decidirAcessoPreferenciasEditor(true)}>Permitir importação</Button></Group>
-      </Modal>
+      <Suspense fallback={null}>
+      <NovaSkillModal
+        opened={novaSkillAberto}
+        onClose={() => setNovaSkillAberto(false)}
+        onCreated={editarSkill}
+      />
+      </Suspense>
     </AppShell>
+    <GlobalSpotlight
+      projetos={projetos}
+      threadsPorProjeto={threadsPorProjeto}
+      chats={chats}
+      skills={skillsLista}
+      onAbrirProjeto={(projeto) => {
+        setSkillEditor(null);
+        if (painelAberto === "thread") setPainelAberto(null);
+        setThreadSelecionadaId(null);
+        void abrir(projeto);
+      }}
+      onAbrirThread={(projeto, threadId) => {
+        setSkillEditor(null);
+        void abrirThreadDoProjeto(projeto, threadId);
+      }}
+      onAbrirChat={(chat) => {
+        setSkillEditor(null);
+        abrirChat(chat);
+      }}
+      onAbrirSkill={(skill) => {
+        if (skill.path) editarSkill({ path: skill.path, name: skill.name });
+      }}
+    />
     </I18nProvider>
+  );
+}
+
+function GlobalSpotlight({
+  projetos,
+  threadsPorProjeto,
+  chats,
+  skills,
+  onAbrirProjeto,
+  onAbrirThread,
+  onAbrirChat,
+  onAbrirSkill,
+}: {
+  projetos: ProjectInfo[];
+  threadsPorProjeto: Record<string, ProjectThreadItem[]>;
+  chats: ChatSession[];
+  skills: SkillInfo[];
+  onAbrirProjeto: (projeto: ProjectInfo) => void;
+  onAbrirThread: (projeto: ProjectInfo, threadId: string) => void;
+  onAbrirChat: (chat: ChatSession) => void;
+  onAbrirSkill: (skill: SkillInfo) => void;
+}) {
+  const t = useT();
+  const grupos: SpotlightActionGroupData[] = [];
+  if (projetos.length > 0) {
+    grupos.push({
+      group: t("Projetos"),
+      actions: projetos.map((projeto) => ({
+        id: `project:${projeto.root}`,
+        label: projeto.appearance?.displayName || projeto.name,
+        description: projeto.root,
+        leftSection: <IconFolder size={16} />,
+        onClick: () => onAbrirProjeto(projeto),
+      })),
+    });
+  }
+  const threadActions = projetos.flatMap((projeto) =>
+    (threadsPorProjeto[projeto.root] ?? []).map((thread) => ({
+      id: `thread:${projeto.root}:${thread.id}`,
+      label: thread.title,
+      description: projeto.appearance?.displayName || projeto.name,
+      leftSection: <IconMessage size={16} />,
+      onClick: () => onAbrirThread(projeto, thread.id),
+    })),
+  );
+  if (threadActions.length > 0) {
+    grupos.push({ group: "Threads", actions: threadActions });
+  }
+  if (chats.length > 0) {
+    grupos.push({
+      group: t("Histórico de mensagens"),
+      actions: chats.map((chat) => ({
+        id: `chat:${chat.id}`,
+        label: chat.title || t("Novo chat"),
+        leftSection: <IconMessage size={16} />,
+        onClick: () => onAbrirChat(chat),
+      })),
+    });
+  }
+  const skillsComCaminho = skills.filter((skill) => Boolean(skill.path));
+  if (skillsComCaminho.length > 0) {
+    grupos.push({
+      group: t("Skills"),
+      actions: skillsComCaminho.map((skill) => ({
+        id: `skill:${skill.source}:${skill.path}`,
+        label: skill.name,
+        description: skill.description || (skill.source === "project" ? t("Projeto") : t("Global")),
+        leftSection: <IconPuzzle size={16} stroke={1.5} />,
+        onClick: () => onAbrirSkill(skill),
+      })),
+    });
+  }
+  return (
+    <Spotlight
+      actions={grupos}
+      shortcut={["mod + K", "/"]}
+      nothingFound={t("Nenhum resultado")}
+      scrollable
+      maxHeight={420}
+      searchProps={{
+        leftSection: <IconSearch size={18} stroke={1.6} />,
+        placeholder: t("Buscar"),
+      }}
+    />
   );
 }

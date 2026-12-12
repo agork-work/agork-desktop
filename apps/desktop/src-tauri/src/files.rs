@@ -568,7 +568,7 @@ mod tests {
         fs::write(projeto.root.join("zeta.md"), "").expect("cria arquivo");
         fs::write(projeto.root.join("Alfa.md"), "").expect("cria arquivo");
 
-        // `Project::create` já traz `.agork/` (pasta) e `AGENTS.md` (arquivo).
+        // `Project::create` já traz `.agork/` (pasta).
         let entradas = listar_pasta(&projeto, "").expect("lista a raiz");
         let nomes: Vec<(&str, bool)> = entradas
             .iter()
@@ -579,7 +579,6 @@ mod tests {
             vec![
                 (".agork", true),
                 ("src", true),
-                ("AGENTS.md", false),
                 ("Alfa.md", false),
                 ("zeta.md", false),
             ]

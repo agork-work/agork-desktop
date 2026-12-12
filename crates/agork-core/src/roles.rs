@@ -191,7 +191,8 @@ pub fn effective_execution_order(
     result
 }
 
-fn with_role_skills(mut agent: Agent, roles: &[Role]) -> Agent {
+/// Mescla as skills do papel correspondente no agente sem duplicar entradas.
+pub fn with_role_skills(mut agent: Agent, roles: &[Role]) -> Agent {
     if let Some(role) = roles
         .iter()
         .find(|role| chave(&role.name) == chave(&agent.role))

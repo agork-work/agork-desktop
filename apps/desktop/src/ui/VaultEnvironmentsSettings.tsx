@@ -1,0 +1,790 @@
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  ActionIcon,
+  Alert,
+  Autocomplete,
+  Badge,
+  Button,
+  Divider,
+  Group,
+  MultiSelect,
+  Paper,
+  PasswordInput,
+  Select,
+  Stack,
+  Text,
+  Textarea,
+  TextInput,
+} from "@mantine/core";
+import {
+  IconCheck,
+  IconKey,
+  IconLock,
+  IconLockOpen,
+  IconPlus,
+  IconServer,
+  IconTrash,
+} from "@tabler/icons-react";
+import {
+  awsEksUpdateKubeconfig,
+  awsListProfiles,
+  awsSsoLogin,
+  awsSsoStatus,
+  doListContexts,
+  getProjectEnvironments,
+  kubeListContexts,
+  saveProjectEnvironments,
+  setActiveEnvironment,
+  vaultDeleteSecret,
+  vaultInit,
+  vaultListKeys,
+  vaultLock,
+  vaultSetSecret,
+  vaultStatus,
+  vaultUnlock,
+  type AwsProfileInfo,
+  type AwsSsoStatus,
+  type CloudAccount,
+  type EnvironmentProfile,
+  type EnvironmentSafetyPolicy,
+  type ProjectEnvironments,
+  type VaultStatus,
+} from "../api/vault";
+import { CloudAccountsEditor, providerMeta } from "./CloudAccountsEditor";
+import type { ProjectInfo } from "../api/types";
+
+interface Props {
+  projects: ProjectInfo[];
+}
+
+const COLORS = [
+  { value: "blue", label: "Azul" },
+  { value: "green", label: "Verde" },
+  { value: "teal", label: "Teal" },
+  { value: "orange", label: "Laranja" },
+  { value: "red", label: "Vermelho" },
+  { value: "grape", label: "Roxo" },
+];
+
+const SAFETY_POLICIES: { value: EnvironmentSafetyPolicy; label: string }[] = [
+  { value: "read-only", label: "Somente leitura (read-only)" },
+  { value: "require-approval", label: "Pedir aprovação para escrita" },
+  { value: "allow-writes", label: "Escrita livre" },
+];
+
+function parseKeyValueLines(raw: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim();
+    const val = trimmed.slice(eq + 1).trim();
+    if (key) out[key] = val;
+  }
+  return out;
+}
+
+function formatKeyValueLines(map: Record<string, string>): string {
+  return Object.entries(map)
+    .map(([k, v]) => `${k}=${v}`)
+    .join("\n");
+}
+
+function formatError(err: unknown): string {
+  if (typeof err === "string") return err;
+  if (err && typeof err === "object") {
+    const obj = err as { message?: unknown; code?: unknown };
+    if (typeof obj.message === "string" && obj.message.trim()) return obj.message;
+  }
+  return String(err);
+}
+
+export function VaultEnvironmentsSettings({ projects }: Props) {
+  const [status, setStatus] = useState<VaultStatus>("uninitialized");
+  const [masterPassword, setMasterPassword] = useState("");
+  const [keys, setKeys] = useState<string[]>([]);
+  const [newKey, setNewKey] = useState("");
+  const [newValue, setNewValue] = useState("");
+  const [vaultError, setVaultError] = useState<string | null>(null);
+  const [vaultBusy, setVaultBusy] = useState(false);
+
+  const [selectedProject, setSelectedProject] = useState<string | null>(
+    projects[0]?.root ?? null,
+  );
+  const [envConfig, setEnvConfig] = useState<ProjectEnvironments>({
+    activeId: null,
+    environments: [],
+  });
+  const [envError, setEnvError] = useState<string | null>(null);
+  const [editing, setEditing] = useState<EnvironmentProfile | null>(null);
+  const [envVarsText, setEnvVarsText] = useState("");
+  const [secretBindingsText, setSecretBindingsText] = useState("");
+  const [verifyCommandsText, setVerifyCommandsText] = useState("");
+  const [mcpServers, setMcpServers] = useState<{ id: string; name: string }[]>([]);
+  const [awsProfiles, setAwsProfiles] = useState<AwsProfileInfo[]>([]);
+  const [doContexts, setDoContexts] = useState<string[]>([]);
+  const [kubeContexts, setKubeContexts] = useState<string[]>([]);
+  const [awsLoginBusy, setAwsLoginBusy] = useState<string | null>(null);
+  const [eksBusyId, setEksBusyId] = useState<string | null>(null);
+  const [eksNotice, setEksNotice] = useState<string | null>(null);
+  const [awsSsoStatuses, setAwsSsoStatuses] = useState<Record<string, AwsSsoStatus>>({});
+
+  const refreshVault = async () => {
+    try {
+      const s = await vaultStatus();
+      setStatus(s);
+      if (s === "unlocked") {
+        setKeys(await vaultListKeys());
+      } else {
+        setKeys([]);
+      }
+    } catch (err) {
+      setVaultError(formatError(err));
+    }
+  };
+
+  useEffect(() => {
+    void refreshVault();
+    void invoke<{ id: string; name: string }[]>("list_mcp_servers")
+      .then(setMcpServers)
+      .catch(() => setMcpServers([]));
+    void awsListProfiles()
+      .then(setAwsProfiles)
+      .catch(() => setAwsProfiles([]));
+    void doListContexts()
+      .then(setDoContexts)
+      .catch(() => setDoContexts([]));
+    void kubeListContexts()
+      .then(setKubeContexts)
+      .catch(() => setKubeContexts([]));
+  }, []);
+
+  useEffect(() => {
+    if (!selectedProject && projects.length > 0) {
+      setSelectedProject(projects[0].root);
+    }
+  }, [projects, selectedProject]);
+
+  useEffect(() => {
+    if (!selectedProject) {
+      setEnvConfig({ activeId: null, environments: [] });
+      return;
+    }
+    void getProjectEnvironments(selectedProject)
+      .then((cfg) => {
+        setEnvConfig(cfg);
+        setEnvError(null);
+        const profiles = Array.from(
+          new Set(
+            cfg.environments
+              .map((e) => e.awsProfile)
+              .filter((p): p is string => Boolean(p)),
+          ),
+        );
+        for (const profile of profiles) {
+          void awsSsoStatus(profile)
+            .then((st) =>
+              setAwsSsoStatuses((prev) => ({ ...prev, [profile]: st })),
+            )
+            .catch(() => {});
+        }
+      })
+      .catch((err) => setEnvError(formatError(err)));
+  }, [selectedProject]);
+
+  const handleInitOrUnlock = async () => {
+    if (!masterPassword) return;
+    setVaultBusy(true);
+    setVaultError(null);
+    try {
+      const next =
+        status === "uninitialized"
+          ? await vaultInit(masterPassword)
+          : await vaultUnlock(masterPassword);
+      setStatus(next);
+      setMasterPassword("");
+      if (next === "unlocked") {
+        setKeys(await vaultListKeys());
+      }
+      window.dispatchEvent(new Event("agork:environments-changed"));
+    } catch (err) {
+      setVaultError(formatError(err));
+    } finally {
+      setVaultBusy(false);
+    }
+  };
+
+  const handleLock = async () => {
+    setVaultBusy(true);
+    try {
+      setStatus(await vaultLock());
+      setKeys([]);
+      window.dispatchEvent(new Event("agork:environments-changed"));
+    } finally {
+      setVaultBusy(false);
+    }
+  };
+
+  const handleSaveSecret = async () => {
+    if (!newKey.trim() || !newValue) return;
+    setVaultError(null);
+    try {
+      const nextKeys = await vaultSetSecret(newKey.trim(), newValue);
+      setKeys(nextKeys);
+      setNewKey("");
+      setNewValue("");
+    } catch (err) {
+      setVaultError(formatError(err));
+    }
+  };
+
+  const handleDeleteSecret = async (key: string) => {
+    setVaultError(null);
+    try {
+      setKeys(await vaultDeleteSecret(key));
+    } catch (err) {
+      setVaultError(formatError(err));
+    }
+  };
+
+  const startNewEnvironment = () => {
+    const fresh: EnvironmentProfile = {
+      id: crypto.randomUUID(),
+      name: "",
+      description: "",
+      color: "blue",
+      safetyPolicy: "require-approval",
+      cloudAccounts: [],
+      awsProfile: null,
+      awsRegion: null,
+      eksCluster: null,
+      digitaloceanContext: null,
+      kubeContext: null,
+      envVars: {},
+      secretBindings: {},
+      mcpServerIds: [],
+      verificationCommands: [],
+    };
+    setEditing(fresh);
+    setEnvVarsText("");
+    setSecretBindingsText("");
+    setVerifyCommandsText("");
+    setEnvError(null);
+  };
+
+  const startEditEnvironment = (env: EnvironmentProfile) => {
+    const accounts: CloudAccount[] = [...(env.cloudAccounts ?? [])];
+    if (accounts.length === 0) {
+      if (env.awsProfile || env.awsRegion || env.eksCluster) {
+        accounts.push({
+          id: `aws-${Date.now()}`,
+          label: env.awsProfile ? `AWS (${env.awsProfile})` : "AWS",
+          provider: "aws",
+          authMode: "sso",
+          isDefault: true,
+          profile: env.awsProfile,
+          accountId: null,
+          region: env.awsRegion,
+          cluster: env.eksCluster,
+          kubeContext: env.kubeContext,
+          ssoUrl: null,
+          secretBindings: {},
+        });
+      }
+      if (env.digitaloceanContext) {
+        accounts.push({
+          id: `do-${Date.now()}`,
+          label: `DigitalOcean (${env.digitaloceanContext})`,
+          provider: "digitalocean",
+          authMode: "sso",
+          isDefault: true,
+          profile: env.digitaloceanContext,
+          accountId: null,
+          region: null,
+          cluster: null,
+          kubeContext: env.kubeContext,
+          ssoUrl: null,
+          secretBindings: {},
+        });
+      }
+    }
+    setEditing({ ...env, cloudAccounts: accounts });
+    setEnvVarsText(formatKeyValueLines(env.envVars));
+    setSecretBindingsText(formatKeyValueLines(env.secretBindings));
+    setVerifyCommandsText(env.verificationCommands.join("\n"));
+    setEnvError(null);
+  };
+
+  const saveEditingEnvironment = async () => {
+    if (!editing || !selectedProject) return;
+    setEnvError(null);
+    const updated: EnvironmentProfile = {
+      ...editing,
+      envVars: parseKeyValueLines(envVarsText),
+      secretBindings: parseKeyValueLines(secretBindingsText),
+      verificationCommands: verifyCommandsText
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean),
+    };
+    const exists = envConfig.environments.some((e) => e.id === updated.id);
+    const nextList = exists
+      ? envConfig.environments.map((e) => (e.id === updated.id ? updated : e))
+      : [...envConfig.environments, updated];
+    try {
+      const saved = await saveProjectEnvironments(
+        { activeId: envConfig.activeId, environments: nextList },
+        selectedProject,
+      );
+      setEnvConfig(saved);
+      setEditing(null);
+      window.dispatchEvent(new Event("agork:environments-changed"));
+    } catch (err) {
+      setEnvError(formatError(err));
+    }
+  };
+
+  const deleteEnvironment = async (id: string) => {
+    if (!selectedProject) return;
+    setEnvError(null);
+    const nextList = envConfig.environments.filter((e) => e.id !== id);
+    const nextActive = envConfig.activeId === id ? null : envConfig.activeId;
+    try {
+      const saved = await saveProjectEnvironments(
+        { activeId: nextActive, environments: nextList },
+        selectedProject,
+      );
+      setEnvConfig(saved);
+      window.dispatchEvent(new Event("agork:environments-changed"));
+    } catch (err) {
+      setEnvError(formatError(err));
+    }
+  };
+
+  const activateEnvironment = async (id: string | null) => {
+    if (!selectedProject) return;
+    try {
+      const saved = await setActiveEnvironment(id, selectedProject);
+      setEnvConfig(saved);
+      window.dispatchEvent(new Event("agork:environments-changed"));
+    } catch (err) {
+      setEnvError(formatError(err));
+    }
+  };
+
+  const loginAwsSso = async (profile: string) => {
+    setAwsLoginBusy(profile);
+    setEnvError(null);
+    try {
+      const st = await awsSsoLogin(profile);
+      setAwsSsoStatuses((prev) => ({ ...prev, [profile]: st }));
+      if (!st.active && st.error) {
+        setEnvError(st.error);
+      }
+      window.dispatchEvent(new Event("agork:environments-changed"));
+    } catch (err) {
+      setEnvError(formatError(err));
+    } finally {
+      setAwsLoginBusy(null);
+    }
+  };
+
+  const updateEksKubeconfig = async (env: EnvironmentProfile) => {
+    if (!env.eksCluster) return;
+    setEksBusyId(env.id);
+    setEnvError(null);
+    setEksNotice(null);
+    try {
+      const msg = await awsEksUpdateKubeconfig(
+        env.awsProfile ?? "",
+        env.eksCluster,
+        env.awsRegion,
+      );
+      setEksNotice(msg);
+    } catch (err) {
+      setEnvError(formatError(err));
+    } finally {
+      setEksBusyId(null);
+    }
+  };
+
+  return (
+    <Stack gap="lg">
+      <Paper withBorder p="md" radius="md">
+        <Stack gap="sm">
+          <Group justify="space-between">
+            <Group gap="xs">
+              <IconKey size={18} />
+              <Text fw={600} size="sm">
+                Cofre Local (Vault)
+              </Text>
+            </Group>
+            <Badge
+              color={
+                status === "unlocked"
+                  ? "green"
+                  : status === "locked"
+                    ? "orange"
+                    : "gray"
+              }
+              variant="light"
+            >
+              {status === "unlocked"
+                ? "Destrancado"
+                : status === "locked"
+                  ? "Trancado"
+                  : "Não inicializado"}
+            </Badge>
+          </Group>
+          <Text size="xs" c="dimmed">
+            Armazena segredos em ~/.agork/vault.enc (Argon2id + AES-256-GCM) sem usar o Keychain do
+            sistema. Os valores são injetados apenas nas variáveis de ambiente do processo e
+            mascarados nos logs.
+          </Text>
+          {vaultError && (
+            <Alert color="red" variant="light" withCloseButton onClose={() => setVaultError(null)}>
+              {vaultError}
+            </Alert>
+          )}
+          {status !== "unlocked" ? (
+            <Group align="flex-end">
+              <PasswordInput
+                flex={1}
+                label={status === "uninitialized" ? "Criar senha mestra" : "Senha mestra"}
+                placeholder="Digite a senha do cofre"
+                value={masterPassword}
+                onChange={(e) => setMasterPassword(e.currentTarget.value)}
+                onKeyDown={(e) => e.key === "Enter" && void handleInitOrUnlock()}
+              />
+              <Button
+                leftSection={<IconLockOpen size={16} />}
+                loading={vaultBusy}
+                disabled={!masterPassword}
+                onClick={() => void handleInitOrUnlock()}
+              >
+                {status === "uninitialized" ? "Inicializar Vault" : "Destrancar"}
+              </Button>
+            </Group>
+          ) : (
+            <Stack gap="sm">
+              <Group justify="flex-end">
+                <Button
+                  size="xs"
+                  variant="default"
+                  leftSection={<IconLock size={14} />}
+                  loading={vaultBusy}
+                  onClick={() => void handleLock()}
+                >
+                  Trancar Vault
+                </Button>
+              </Group>
+              <Group align="flex-end">
+                <TextInput
+                  flex={1}
+                  label="Chave do segredo"
+                  placeholder="ex.: CLOUDFLARE_PROD_TOKEN"
+                  value={newKey}
+                  onChange={(e) => setNewKey(e.currentTarget.value)}
+                />
+                <PasswordInput
+                  flex={1}
+                  label="Valor"
+                  placeholder="••••••••"
+                  value={newValue}
+                  onChange={(e) => setNewValue(e.currentTarget.value)}
+                />
+                <Button
+                  leftSection={<IconPlus size={15} />}
+                  disabled={!newKey.trim() || !newValue}
+                  onClick={() => void handleSaveSecret()}
+                >
+                  Salvar
+                </Button>
+              </Group>
+              {keys.length > 0 && (
+                <Stack gap={4}>
+                  {keys.map((key) => (
+                    <Group key={key} justify="space-between" px="xs" py={4} style={{ borderRadius: 6, background: "var(--mantine-color-default-hover)" }}>
+                      <Text size="xs" ff="monospace">
+                        {key}
+                      </Text>
+                      <ActionIcon
+                        size="xs"
+                        color="red"
+                        variant="subtle"
+                        onClick={() => void handleDeleteSecret(key)}
+                        aria-label={`Remover segredo ${key}`}
+                      >
+                        <IconTrash size={13} />
+                      </ActionIcon>
+                    </Group>
+                  ))}
+                </Stack>
+              )}
+            </Stack>
+          )}
+        </Stack>
+      </Paper>
+
+      <Paper withBorder p="md" radius="md">
+        <Stack gap="sm">
+          <Group justify="space-between">
+            <Group gap="xs">
+              <IconServer size={18} />
+              <Text fw={600} size="sm">
+                Ambientes Configuráveis por Projeto
+              </Text>
+            </Group>
+            <Button
+              size="xs"
+              leftSection={<IconPlus size={14} />}
+              disabled={!selectedProject}
+              onClick={startNewEnvironment}
+            >
+              Novo ambiente
+            </Button>
+          </Group>
+          <Select
+            label="Projeto"
+            placeholder="Selecione um projeto"
+            value={selectedProject}
+            onChange={setSelectedProject}
+            data={projects.map((p) => ({
+              value: p.root,
+              label: p.appearance?.displayName || p.name,
+            }))}
+          />
+          {envError && (
+            <Alert color="red" variant="light" withCloseButton onClose={() => setEnvError(null)}>
+              {envError}
+            </Alert>
+          )}
+          {eksNotice && (
+            <Alert color="green" variant="light" withCloseButton onClose={() => setEksNotice(null)}>
+              {eksNotice}
+            </Alert>
+          )}
+
+          {envConfig.environments.length === 0 && !editing && (
+            <Text size="xs" c="dimmed">
+              Nenhum ambiente cadastrado para este projeto. Crie quantos ambientes sua equipe usar
+              (ex.: dev, homolog, qa, prod).
+            </Text>
+          )}
+
+          {envConfig.environments.map((env) => {
+            const isActive = envConfig.activeId === env.id;
+            return (
+              <Paper key={env.id} withBorder p="xs" radius="sm">
+                <Group justify="space-between" wrap="nowrap">
+                  <Stack gap={2} style={{ minWidth: 0 }}>
+                    <Group gap="xs">
+                      <Badge color={env.color} variant={isActive ? "filled" : "light"} size="sm">
+                        {env.name}
+                      </Badge>
+                      <Badge variant="outline" color="gray" size="xs">
+                        {env.safetyPolicy}
+                      </Badge>
+                      {(env.cloudAccounts ?? []).map((acc) => {
+                        const meta = providerMeta(acc.provider);
+                        return (
+                          <Badge key={acc.id} variant="light" color={meta.color} size="xs">
+                            {meta.label}: {acc.label}
+                          </Badge>
+                        );
+                      })}
+                      {(env.cloudAccounts ?? []).length === 0 && env.awsProfile && (
+                        <Badge variant="light" color="yellow" size="xs">
+                          AWS: {env.awsProfile}
+                        </Badge>
+                      )}
+                      {(env.cloudAccounts ?? []).length === 0 && env.digitaloceanContext && (
+                        <Badge variant="light" color="blue" size="xs">
+                          DO: {env.digitaloceanContext}
+                        </Badge>
+                      )}
+                      {env.kubeContext && (
+                        <Badge variant="light" color="teal" size="xs">
+                          K8s: {env.kubeContext}
+                        </Badge>
+                      )}
+                    </Group>
+                    {env.description && (
+                      <Text size="xs" c="dimmed" truncate>
+                        {env.description}
+                      </Text>
+                    )}
+                  </Stack>
+                  <Group gap={6} wrap="nowrap">
+                    {env.awsProfile && (() => {
+                      const st = awsSsoStatuses[env.awsProfile];
+                      const active = st?.active === true;
+                      return (
+                        <Button
+                          size="compact-xs"
+                          variant="light"
+                          color={active ? "green" : "yellow"}
+                          leftSection={active ? <IconCheck size={12} /> : undefined}
+                          loading={awsLoginBusy === env.awsProfile}
+                          title={
+                            active
+                              ? `Sessão ativa${st.account ? ` (Conta ${st.account})` : ""}${st.arn ? ` — ${st.arn}` : ""}. Clique para renovar.`
+                              : st?.error || "Clique para autenticar via AWS SSO"
+                          }
+                          onClick={() => void loginAwsSso(env.awsProfile!)}
+                        >
+                          {active ? "SSO ativo" : "Login SSO"}
+                        </Button>
+                      );
+                    })()}
+                    {env.eksCluster && (
+                      <Button
+                        size="compact-xs"
+                        variant="light"
+                        color="cyan"
+                        loading={eksBusyId === env.id}
+                        onClick={() => void updateEksKubeconfig(env)}
+                      >
+                        Atualizar EKS
+                      </Button>
+                    )}
+                    <Button
+                      size="compact-xs"
+                      variant={isActive ? "light" : "default"}
+                      color={isActive ? "green" : undefined}
+                      leftSection={isActive ? <IconCheck size={12} /> : undefined}
+                      onClick={() => void activateEnvironment(isActive ? null : env.id)}
+                    >
+                      {isActive ? "Ativo" : "Ativar"}
+                    </Button>
+                    <Button
+                      size="compact-xs"
+                      variant="subtle"
+                      onClick={() => startEditEnvironment(env)}
+                    >
+                      Editar
+                    </Button>
+                    <ActionIcon
+                      size="sm"
+                      color="red"
+                      variant="subtle"
+                      onClick={() => void deleteEnvironment(env.id)}
+                      aria-label={`Excluir ambiente ${env.name}`}
+                    >
+                      <IconTrash size={14} />
+                    </ActionIcon>
+                  </Group>
+                </Group>
+              </Paper>
+            );
+          })}
+
+          {editing && (
+            <>
+              <Divider my="xs" />
+              <Stack gap="xs">
+                <Group grow>
+                  <TextInput
+                    label="Nome do ambiente"
+                    placeholder="ex.: homolog, prod-us, sandbox"
+                    value={editing.name}
+                    onChange={(e) => setEditing({ ...editing, name: e.currentTarget.value })}
+                  />
+                  <Select
+                    label="Cor"
+                    value={editing.color}
+                    onChange={(v) => setEditing({ ...editing, color: v ?? "blue" })}
+                    data={COLORS}
+                  />
+                </Group>
+                <Group grow>
+                  <TextInput
+                    label="Descrição"
+                    placeholder="ex.: Cluster EKS produção"
+                    value={editing.description}
+                    onChange={(e) =>
+                      setEditing({ ...editing, description: e.currentTarget.value })
+                    }
+                  />
+                  <Select
+                    label="Política de segurança"
+                    value={editing.safetyPolicy}
+                    onChange={(v) =>
+                      setEditing({
+                        ...editing,
+                        safetyPolicy: (v as EnvironmentSafetyPolicy) ?? "require-approval",
+                      })
+                    }
+                    data={SAFETY_POLICIES}
+                  />
+                </Group>
+                <CloudAccountsEditor
+                  accounts={editing.cloudAccounts ?? []}
+                  onChange={(cloudAccounts) => setEditing({ ...editing, cloudAccounts })}
+                  awsProfiles={awsProfiles}
+                  doContexts={doContexts}
+                  kubeContexts={kubeContexts}
+                  vaultKeys={keys}
+                  onKubeContextsRefresh={() => void kubeListContexts().then(setKubeContexts).catch(() => {})}
+                />
+                <Autocomplete
+                  label="Contexto Kubernetes padrão (~/.kube/config — opcional)"
+                  description="Ativado automaticamente com `kubectl config use-context` ao trocar de ambiente ou rodar agentes."
+                  placeholder="Selecione ou digite o contexto do cluster"
+                  value={editing.kubeContext ?? ""}
+                  onChange={(v) => setEditing({ ...editing, kubeContext: v || null })}
+                  data={kubeContexts}
+                />
+                <Textarea
+                  label="Variáveis de contexto (uma por linha: CHAVE=VALOR)"
+                  placeholder={"AWS_PROFILE=empresa-homolog\nKUBE_CONTEXT=eks-homolog"}
+                  minRows={2}
+                  autosize
+                  value={envVarsText}
+                  onChange={(e) => setEnvVarsText(e.currentTarget.value)}
+                />
+                <Textarea
+                  label="Segredos do Vault (uma por linha: ENV_VAR=chave_no_vault)"
+                  placeholder={"CLOUDFLARE_API_TOKEN=CLOUDFLARE_PROD_TOKEN\nPGPASSWORD=DB_PROD_PASS"}
+                  minRows={2}
+                  autosize
+                  value={secretBindingsText}
+                  onChange={(e) => setSecretBindingsText(e.currentTarget.value)}
+                />
+                <MultiSelect
+                  label="Servidores MCP ativos neste ambiente (opcional)"
+                  description="Deixe vazio para usar os MCPs padrão do projeto/globais."
+                  placeholder="Selecione os MCPs deste ambiente"
+                  data={mcpServers.map((m) => ({ value: m.id, label: m.name }))}
+                  value={editing.mcpServerIds}
+                  onChange={(mcpServerIds) => setEditing({ ...editing, mcpServerIds })}
+                  searchable
+                  clearable
+                />
+                <Textarea
+                  label="Comandos de verificação / dry-run (um por linha, opcional)"
+                  placeholder={"terraform plan\nkubectl diff -f ."}
+                  minRows={2}
+                  autosize
+                  value={verifyCommandsText}
+                  onChange={(e) => setVerifyCommandsText(e.currentTarget.value)}
+                />
+                <Group justify="flex-end">
+                  <Button variant="subtle" onClick={() => setEditing(null)}>
+                    Cancelar
+                  </Button>
+                  <Button disabled={!editing.name.trim()} onClick={() => void saveEditingEnvironment()}>
+                    Salvar ambiente
+                  </Button>
+                </Group>
+              </Stack>
+            </>
+          )}
+        </Stack>
+      </Paper>
+    </Stack>
+  );
+}

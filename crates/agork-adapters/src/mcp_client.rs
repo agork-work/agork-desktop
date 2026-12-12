@@ -1,0 +1,374 @@
+//! Cliente MCP (`stdio` JSON-RPC 2.0) nativo para o `OpenAiCompatibleRunner`.
+//!
+//! Sobe os servidores MCP configurados, descobre ferramentas via `tools/list`,
+//! converte os schemas para o formato `tools` do OpenAI Chat Completions e
+//! encaminha `tools/call` durante o loop do agente.
+
+use std::collections::{BTreeMap, HashMap};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+
+use agork_core::McpServerConfig;
+use serde_json::{json, Value};
+
+struct StdioMcpConnection {
+    server_name: String,
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    stderr: Option<ChildStderr>,
+    next_id: u64,
+}
+
+impl StdioMcpConnection {
+    fn spawn(
+        server: &McpServerConfig,
+        working_dir: &Path,
+        extra_env: &BTreeMap<String, String>,
+    ) -> Result<Self, String> {
+        let program = server
+            .command
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("servidor MCP '{}' sem comando", server.name))?;
+
+        let resolved_program = crate::process::find_executable(program, agork_core::Tool::OpenAiCompatible)
+            .unwrap_or_else(|_| std::path::PathBuf::from(program));
+
+        let mut cmd = Command::new(&resolved_program);
+        cmd.args(&server.args)
+            .current_dir(working_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        if let Some(parent) = resolved_program.parent() {
+            let current_path = std::env::var_os("PATH").unwrap_or_default();
+            let mut paths = vec![parent.to_path_buf()];
+            paths.extend(std::env::split_paths(&current_path));
+            #[cfg(unix)]
+            for sys_dir in ["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin"] {
+                let p = std::path::PathBuf::from(sys_dir);
+                if !paths.contains(&p) {
+                    paths.push(p);
+                }
+            }
+            if let Ok(joined) = std::env::join_paths(paths) {
+                cmd.env("PATH", joined);
+            }
+        }
+
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        for (k, v) in &server.env {
+            cmd.env(k, v);
+        }
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("falha ao iniciar MCP '{}' ({program}): {e}", server.name))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| format!("stdin indisponível no MCP '{}'", server.name))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| format!("stdout indisponível no MCP '{}'", server.name))?;
+        let stderr = child.stderr.take();
+
+        let mut conn = Self {
+            server_name: server.name.clone(),
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+            stderr,
+            next_id: 1,
+        };
+        conn.initialize()?;
+        Ok(conn)
+    }
+
+    fn send_json(&mut self, msg: &Value) -> Result<(), String> {
+        let line = serde_json::to_string(msg).map_err(|e| e.to_string())?;
+        self.stdin
+            .write_all(line.as_bytes())
+            .and_then(|_| self.stdin.write_all(b"\n"))
+            .and_then(|_| self.stdin.flush())
+            .map_err(|e| format!("erro ao escrever no MCP '{}': {e}", self.server_name))
+    }
+
+    fn rpc_call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        self.send_json(&req)?;
+
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let n = self
+                .stdout
+                .read_line(&mut line)
+                .map_err(|e| format!("erro ao ler do MCP '{}': {e}", self.server_name))?;
+            if n == 0 {
+                let mut err_text = String::new();
+                if let Some(mut se) = self.stderr.take() {
+                    let _ = se.read_to_string(&mut err_text);
+                }
+                let detail = err_text.trim();
+                return Err(if detail.is_empty() {
+                    format!(
+                        "conexão encerrada pelo MCP '{}' aguardando '{method}'",
+                        self.server_name
+                    )
+                } else {
+                    format!(
+                        "conexão encerrada pelo MCP '{}' aguardando '{method}': {}",
+                        self.server_name,
+                        detail.chars().take(400).collect::<String>()
+                    )
+                });
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(parsed) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            if parsed.get("id").and_then(Value::as_u64) != Some(id) {
+                continue;
+            }
+            if let Some(err) = parsed.get("error") {
+                return Err(format!("erro MCP '{}': {err}", self.server_name));
+            }
+            return Ok(parsed.get("result").cloned().unwrap_or(Value::Null));
+        }
+    }
+
+    fn initialize(&mut self) -> Result<(), String> {
+        let _ = self.rpc_call(
+            "initialize",
+            json!({
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {
+                    "name": "agork",
+                    "version": "0.1.0"
+                }
+            }),
+        )?;
+        let _ = self.send_json(&json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized",
+        }));
+        Ok(())
+    }
+
+    fn list_tools(&mut self) -> Result<Vec<Value>, String> {
+        let result = self.rpc_call("tools/list", json!({}))?;
+        Ok(result
+            .get("tools")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn call_tool(&mut self, tool_name: &str, arguments: &Value) -> Result<String, String> {
+        let result = self.rpc_call(
+            "tools/call",
+            json!({
+                "name": tool_name,
+                "arguments": arguments,
+            }),
+        )?;
+        if let Some(content) = result.get("content").and_then(Value::as_array) {
+            let texts: Vec<String> = content
+                .iter()
+                .filter_map(|item| {
+                    item.get("text")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string)
+                        .or_else(|| Some(item.to_string()))
+                })
+                .collect();
+            if !texts.is_empty() {
+                return Ok(texts.join("\n"));
+            }
+        }
+        Ok(result.to_string())
+    }
+}
+
+impl Drop for StdioMcpConnection {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+struct RegisteredMcpTool {
+    conn_idx: usize,
+    server_name: String,
+    tool_name: String,
+    openai_def: Value,
+}
+
+pub struct McpSessionPool {
+    connections: Vec<StdioMcpConnection>,
+    tools: HashMap<String, RegisteredMcpTool>,
+    tool_order: Vec<String>,
+}
+
+impl McpSessionPool {
+    pub fn connect(
+        servers: &[McpServerConfig],
+        working_dir: &Path,
+        extra_env: &BTreeMap<String, String>,
+        on_status: &mut dyn FnMut(String),
+    ) -> Self {
+        let mut pool = Self {
+            connections: Vec::new(),
+            tools: HashMap::new(),
+            tool_order: Vec::new(),
+        };
+
+        for server in servers {
+            if server.transport != "stdio" {
+                continue;
+            }
+            let mut conn = match StdioMcpConnection::spawn(server, working_dir, extra_env) {
+                Ok(c) => c,
+                Err(err) => {
+                    on_status(format!("MCP '{}' falhou ao iniciar: {err}", server.name));
+                    continue;
+                }
+            };
+            let listed = match conn.list_tools() {
+                Ok(l) => l,
+                Err(err) => {
+                    on_status(format!("MCP '{}' falhou em tools/list: {err}", server.name));
+                    continue;
+                }
+            };
+            let count = listed.len();
+            on_status(format!("MCP '{}' conectado ({count} ferramentas)", server.name));
+            let conn_idx = pool.connections.len();
+            let server_name = conn.server_name.clone();
+            pool.connections.push(conn);
+
+            for tool in listed {
+                let Some(tool_name) = tool.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                let description = tool
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let mut parameters = tool
+                    .get("inputSchema")
+                    .cloned()
+                    .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+                if !parameters.is_object() {
+                    parameters = json!({ "type": "object", "properties": {} });
+                }
+
+                let exposed = sanitize_tool_name(&server_name, tool_name, &pool.tools);
+                let openai_def = json!({
+                    "type": "function",
+                    "function": {
+                        "name": exposed,
+                        "description": if description.is_empty() {
+                            format!("[MCP {server_name}] {tool_name}")
+                        } else {
+                            format!("[MCP {server_name}] {description}")
+                        },
+                        "parameters": parameters,
+                    }
+                });
+                pool.tool_order.push(exposed.clone());
+                pool.tools.insert(
+                    exposed,
+                    RegisteredMcpTool {
+                        conn_idx,
+                        server_name: server_name.clone(),
+                        tool_name: tool_name.to_string(),
+                        openai_def,
+                    },
+                );
+            }
+        }
+
+        pool
+    }
+
+    pub fn openai_tool_definitions(&self) -> Vec<Value> {
+        self.tool_order
+            .iter()
+            .filter_map(|name| self.tools.get(name).map(|t| t.openai_def.clone()))
+            .collect()
+    }
+
+    pub fn is_mcp_tool(&self, name: &str) -> bool {
+        self.tools.contains_key(name)
+    }
+
+    pub fn call_tool(&mut self, exposed_name: &str, arguments: &Value) -> (String, String) {
+        let Some(entry) = self.tools.get(exposed_name) else {
+            return (
+                format!("MCP tool desconhecida: {exposed_name}"),
+                format!("erro: ferramenta MCP '{exposed_name}' não encontrada"),
+            );
+        };
+        let conn_idx = entry.conn_idx;
+        let server_name = entry.server_name.clone();
+        let tool_name = entry.tool_name.clone();
+        let summary = format!("MCP {server_name}: {tool_name}");
+        match self.connections[conn_idx].call_tool(&tool_name, arguments) {
+            Ok(output) => (summary, output),
+            Err(err) => (summary, format!("erro ao executar MCP: {err}")),
+        }
+    }
+}
+
+fn sanitize_tool_name(
+    server_name: &str,
+    tool_name: &str,
+    existing: &HashMap<String, RegisteredMcpTool>,
+) -> String {
+    let raw = format!("mcp__{server_name}__{tool_name}");
+    let mut base: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(60)
+        .collect();
+    if base.is_empty() {
+        base = "mcp_tool".to_string();
+    }
+    if !existing.contains_key(&base) {
+        return base;
+    }
+    for i in 2..=99 {
+        let candidate = format!("{base}_{i}");
+        if !existing.contains_key(&candidate) {
+            return candidate;
+        }
+    }
+    base
+}

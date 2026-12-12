@@ -5,12 +5,16 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
 use agork_core::{RunError, Tool};
+
+const STDOUT_QUEUE_CAPACITY: usize = 128;
+const STDOUT_MAX_LINE_BYTES: usize = 1024 * 1024;
+const STDERR_MAX_BYTES: usize = 256 * 1024;
 
 /// Instala temporariamente os MCPs efetivos no arquivo de workspace do Antigravity CLI e
 /// restaura o estado anterior ao final da execução.
@@ -295,7 +299,7 @@ pub fn command_for_agent(
         Tool::Codex => "codex",
         Tool::Antigravity => "antigravity",
         Tool::OpenCode => "opencode",
-        Tool::DeepSeek => executable,
+        Tool::DeepSeek | Tool::OpenAiCompatible => executable,
     };
     let mut launcher_args = vec![client.to_owned(), "--".to_owned()];
     launcher_args.extend(args.iter().cloned());
@@ -378,6 +382,11 @@ pub fn run_streaming_with_env(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
     if let Some(path) = path_dos_processos() {
         command.env("PATH", path);
     }
@@ -389,11 +398,11 @@ pub fn run_streaming_with_env(
     // stderr é lido em paralelo para não travar o processo quando o buffer encher.
     let stderr_pipe = child.stderr.take();
     let stderr_reader = thread::spawn(move || {
-        let mut texto = String::new();
         if let Some(mut pipe) = stderr_pipe {
-            let _ = pipe.read_to_string(&mut texto);
+            read_bounded_stderr(&mut pipe)
+        } else {
+            String::new()
         }
-        texto
     });
 
     let stdout = child.stdout.take().ok_or_else(|| {
@@ -401,19 +410,19 @@ pub fn run_streaming_with_env(
     })?;
 
     // Thread separada lê stdout; o laço principal observa o cancelamento.
-    let (sender, receiver) = std::sync::mpsc::channel::<String>();
+    let (sender, receiver) = std::sync::mpsc::sync_channel::<String>(STDOUT_QUEUE_CAPACITY);
     let stdout_reader = thread::spawn(move || {
-        for linha in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if sender.send(linha).is_err() {
-                break;
-            }
-        }
+        send_bounded_lines(BufReader::new(stdout), &sender);
     });
 
     loop {
         if cancel.load(Ordering::SeqCst) {
-            let _ = child.kill();
-            let _ = child.wait();
+            terminate_process_group(&mut child);
+            // O leitor pode estar bloqueado ao enviar para a fila limitada. Drene até EOF para
+            // que ele termine e libere o pipe antes de retornar do cancelamento.
+            while receiver.recv_timeout(Duration::from_millis(10)).is_ok() {}
+            let _ = stdout_reader.join();
+            let _ = stderr_reader.join();
             return Err(RunError::Cancelled);
         }
         match receiver.recv_timeout(CANCEL_POLL) {
@@ -430,6 +439,88 @@ pub fn run_streaming_with_env(
     Ok(ProcessResult { status, stderr })
 }
 
+fn read_bounded_stderr(reader: &mut impl Read) -> String {
+    let mut retained = Vec::with_capacity(STDERR_MAX_BYTES);
+    let mut chunk = [0_u8; 8192];
+    let mut truncated = false;
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => {
+                let remaining = STDERR_MAX_BYTES.saturating_sub(retained.len());
+                let keep = read.min(remaining);
+                retained.extend_from_slice(&chunk[..keep]);
+                truncated |= keep < read;
+            }
+        }
+    }
+    let mut text = String::from_utf8_lossy(&retained).into_owned();
+    if truncated {
+        text.push_str("\n[stderr truncado pelo Agork após 262144 bytes]");
+    }
+    text
+}
+
+fn send_bounded_lines(mut reader: impl BufRead, sender: &std::sync::mpsc::SyncSender<String>) {
+    loop {
+        let mut line = Vec::with_capacity(4096);
+        let mut truncated = false;
+        let mut saw_bytes = false;
+        loop {
+            let available = match reader.fill_buf() {
+                Ok(available) if !available.is_empty() => available,
+                Ok(_) => break,
+                Err(_) => return,
+            };
+            saw_bytes = true;
+            let newline = available.iter().position(|byte| *byte == b'\n');
+            let consumed = newline.map_or(available.len(), |index| index + 1);
+            let content_len = newline.unwrap_or(consumed);
+            let remaining = STDOUT_MAX_LINE_BYTES.saturating_sub(line.len());
+            let keep = content_len.min(remaining);
+            line.extend_from_slice(&available[..keep]);
+            truncated |= keep < content_len;
+            reader.consume(consumed);
+            if newline.is_some() {
+                break;
+            }
+        }
+        if !saw_bytes {
+            return;
+        }
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        let mut line = String::from_utf8_lossy(&line).into_owned();
+        if truncated {
+            line.push_str(" [stdout line truncated after 1048576 bytes]");
+        }
+        if sender.send(line).is_err() {
+            return;
+        }
+    }
+}
+
+fn terminate_process_group(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let group = -(child.id() as libc::pid_t);
+        // O grupo isolado no spawn abrange descendentes que não criaram outro grupo.
+        unsafe {
+            libc::kill(group, libc::SIGTERM);
+        }
+        thread::sleep(Duration::from_millis(250));
+        unsafe {
+            libc::kill(group, libc::SIGKILL);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+}
+
 /// Converte um término com erro em `RunError::Failed`, se for o caso.
 pub fn check_status(result: ProcessResult) -> Result<ProcessResult, RunError> {
     if result.status.success() {
@@ -439,5 +530,76 @@ pub fn check_status(result: ProcessResult) -> Result<ProcessResult, RunError> {
             code: result.status.code(),
             stderr: result.stderr,
         })
+    }
+}
+
+#[cfg(test)]
+mod bounded_process_tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn stderr_drena_tudo_mas_retem_apenas_o_limite() {
+        let input = vec![b'x'; STDERR_MAX_BYTES + 4096];
+        let output = read_bounded_stderr(&mut input.as_slice());
+        assert!(output.len() <= STDERR_MAX_BYTES + 80);
+        assert!(output.starts_with(&"x".repeat(256)));
+        assert!(output.contains("stderr truncado pelo Agork"));
+    }
+
+    #[test]
+    fn linha_stdout_tem_limite_e_marca_truncamento() {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let input = format!("{}\n", "x".repeat(STDOUT_MAX_LINE_BYTES + 10));
+        send_bounded_lines(input.as_bytes(), &sender);
+        drop(sender);
+        let output = receiver.recv().expect("recebe linha");
+        assert!(output.len() <= STDOUT_MAX_LINE_BYTES + 64);
+        assert!(output.ends_with("stdout line truncated after 1048576 bytes]"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn streaming_suporta_flood_de_stdout_com_fila_limitada() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let linhas = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let contagem = linhas.clone();
+        let result = run_streaming(
+            Path::new("/bin/sh"),
+            &[
+                "-c".into(),
+                "i=0; while [ $i -lt 5000 ]; do echo linha; i=$((i+1)); done".into(),
+            ],
+            Path::new("/tmp"),
+            &cancel,
+            |_| {
+                contagem.fetch_add(1, Ordering::Relaxed);
+            },
+        )
+        .expect("processo conclui");
+        assert!(result.status.success());
+        assert_eq!(linhas.load(Ordering::Relaxed), 5000);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelamento_encerra_grupo_de_processos() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let sinal = cancel.clone();
+        let cancelador = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            sinal.store(true, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        let result = run_streaming(
+            Path::new("/bin/sh"),
+            &["-c".into(), "sleep 30 & wait".into()],
+            Path::new("/tmp"),
+            &cancel,
+            |_| {},
+        );
+        cancelador.join().expect("cancelador conclui");
+        assert!(matches!(result, Err(RunError::Cancelled)));
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 }

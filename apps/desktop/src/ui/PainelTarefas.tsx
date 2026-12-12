@@ -1,10 +1,15 @@
-import { Accordion, Badge, Button, Group, Paper, Progress, ScrollArea, Stack, Text } from "@mantine/core";
-import { IconCircleDashed, IconCircleCheck, IconLoader2, IconPlayerPlay, IconX } from "@tabler/icons-react";
+import { ActionIcon, Badge, Button, Checkbox, Group, Paper, Progress, ScrollArea, Stack, Text, Tooltip } from "@mantine/core";
+import { IconArrowDown, IconCircleDashed, IconCircleCheck, IconLoader2, IconLock, IconPlayerPlay, IconTrash, IconUser, IconX } from "@tabler/icons-react";
 import type { WorkflowTask } from "../api/types";
+import { useEffect, useState } from "react";
 import { useT } from "./i18n";
 
 interface Props {
   tasks: WorkflowTask[];
+  aguardandoLiberacao: boolean;
+  onLiberar: () => Promise<void>;
+  onSelectTask?: (task: WorkflowTask) => void;
+  onDeleteTasks?: (taskIds: string[]) => void;
 }
 
 const statusInfo = {
@@ -14,74 +19,177 @@ const statusInfo = {
   failed: { label: "Failed", color: "red", Icon: IconX },
 } as const;
 
-function rodarTarefa(task: WorkflowTask) {
-  const instruction = [
-    `Execute a tarefa atribuída a você: ${task.title}`,
-    task.description && `Descrição:\n${task.description}`,
-    task.context && `Contexto do pedido original:\n${task.context}`,
-    task.closingLog && `Registro da execução anterior:\n${task.closingLog}`,
-  ].filter(Boolean).join("\n\n");
-  window.dispatchEvent(new CustomEvent("agork:thread-send", {
-    detail: { threadId: task.threadId, text: instruction, selectedAgentId: task.agentId, direct: true },
-  }));
-}
-
-export function PainelTarefas({ tasks }: Props) {
+export function PainelTarefas({ tasks, aguardandoLiberacao, onLiberar, onSelectTask, onDeleteTasks }: Props) {
   const t = useT();
-  const ordenadas = [...tasks].sort((a, b) => a.status === "in-progress" ? -1 : b.status === "in-progress" ? 1 : 0);
+  const [busy, setBusy] = useState(false);
+  const [selecionadas, setSelecionadas] = useState<string[]>([]);
+
+  useEffect(() => {
+    const ids = new Set(tasks.map((task) => task.id));
+    setSelecionadas((atual) => atual.filter((id) => ids.has(id)));
+  }, [tasks]);
+
+  const liberar = async () => {
+    setBusy(true);
+    try { await onLiberar(); } finally { setBusy(false); }
+  };
 
   if (tasks.length === 0) {
     return <Text p="md" size="sm" c="dimmed">{t("Tasks appear here after you approve a plan.")}</Text>;
   }
 
+  const todasSelecionadas = tasks.length > 0 && selecionadas.length === tasks.length;
+  const algumaSelecionada = selecionadas.length > 0 && selecionadas.length < tasks.length;
+
+  const alternarTodas = () => {
+    setSelecionadas(todasSelecionadas ? [] : tasks.map((task) => task.id));
+  };
+
+  const alternarTarefa = (id: string) => {
+    setSelecionadas((atual) => (atual.includes(id) ? atual.filter((item) => item !== id) : [...atual, id]));
+  };
+
+  const excluirSelecionadas = () => {
+    if (!onDeleteTasks || selecionadas.length === 0) return;
+    onDeleteTasks(selecionadas);
+    setSelecionadas([]);
+  };
+
+  const excluirTodas = () => {
+    if (!onDeleteTasks || tasks.length === 0) return;
+    onDeleteTasks(tasks.map((task) => task.id));
+    setSelecionadas([]);
+  };
+
   return (
     <ScrollArea h="100%" p="sm">
-      <Accordion variant="separated" radius="md">
+      <Stack gap="sm">
+        {onDeleteTasks && (
+          <Group justify="space-between" align="center" wrap="nowrap" gap="xs">
+            <Checkbox
+              size="xs"
+              checked={todasSelecionadas}
+              indeterminate={algumaSelecionada}
+              onChange={alternarTodas}
+              label={selecionadas.length > 0 ? t("{count} selecionadas", { count: selecionadas.length }) : t("Selecionar todas")}
+            />
+            <Group gap={6} wrap="nowrap">
+              {selecionadas.length > 0 && (
+                <Button size="compact-xs" color="red" variant="light" leftSection={<IconTrash size={13} />} onClick={excluirSelecionadas}>
+                  {t("Excluir selecionadas")}
+                </Button>
+              )}
+              <Button size="compact-xs" color="red" variant="subtle" leftSection={<IconTrash size={13} />} onClick={excluirTodas}>
+                {t("Excluir todas")}
+              </Button>
+            </Group>
+          </Group>
+        )}
+        {aguardandoLiberacao && (
+          <Paper className="task-release-banner" withBorder p="sm" radius="md">
+            <Group justify="space-between" align="center" wrap="nowrap">
+              <Group gap="xs" wrap="nowrap">
+                <IconLock size={18} color="var(--mantine-color-orange-6)" />
+                <Text size="sm" fw={600}>{t("Tasks are locked until you release them.")}</Text>
+              </Group>
+              <Button size="xs" leftSection={<IconPlayerPlay size={14} />} loading={busy} onClick={() => void liberar()}>
+                {t("Release execution")}
+              </Button>
+            </Group>
+          </Paper>
+        )}
         <Stack gap="xs">
-          {ordenadas.map((task) => {
+          {tasks.map((task, index) => {
             const info = statusInfo[task.status];
             const StatusIcon = info.Icon;
             return (
-              <Accordion.Item key={task.id} value={task.id}>
-                <Paper withBorder radius="md" style={{ overflow: "hidden" }}>
-                  <Accordion.Control px="sm" py="xs">
-                    <Group justify="space-between" align="flex-start" wrap="nowrap" gap="xs">
-                      <Group gap="xs" wrap="nowrap" align="flex-start" style={{ minWidth: 0 }}>
-                        <StatusIcon size={17} color={`var(--mantine-color-${info.color}-6)`} style={{ flex: "none", marginTop: 2 }} />
-                        <Stack gap={4} style={{ minWidth: 0 }}>
-                          <Text size="sm" fw={600} style={{ overflowWrap: "anywhere" }}>{task.title}</Text>
-                          <Text size="xs" c="dimmed">{t("Assigned to {name}", { name: task.agentName })} · {task.progress}%</Text>
-                        </Stack>
-                      </Group>
-                      <Badge size="xs" color={info.color} variant="light">{t(info.label)}</Badge>
+              <div key={task.id}>
+                <Paper
+                  className="task-card"
+                  withBorder
+                  radius="md"
+                  p="sm"
+                  shadow="xs"
+                  role={onSelectTask ? "button" : undefined}
+                  tabIndex={onSelectTask ? 0 : undefined}
+                  style={onSelectTask ? { cursor: "pointer" } : undefined}
+                  onClick={() => onSelectTask?.(task)}
+                  onKeyDown={(e) => {
+                    if (onSelectTask && (e.key === "Enter" || e.key === " ")) {
+                      e.preventDefault();
+                      onSelectTask(task);
+                    }
+                  }}
+                >
+                  <Group justify="space-between" align="flex-start" wrap="nowrap" gap="xs">
+                    <Group gap="xs" align="flex-start" wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
+                      {onDeleteTasks && (
+                        <Checkbox
+                          size="xs"
+                          mt={3}
+                          checked={selecionadas.includes(task.id)}
+                          aria-label={t("Selecionar tarefa {title}", { title: task.title })}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={() => alternarTarefa(task.id)}
+                        />
+                      )}
+                      <StatusIcon size={18} color={`var(--mantine-color-${info.color}-6)`} style={{ flex: "none", marginTop: 2 }} />
+                      <Stack gap={4} style={{ minWidth: 0, flex: 1 }}>
+                        <Text size="sm" fw={600} style={{ overflowWrap: "anywhere" }}>{task.title}</Text>
+                        <Group gap={6}>
+                          <Badge size="sm" variant="outline" color="gray" leftSection={<IconUser size={12} />} tt="none">
+                            {task.agentName}
+                          </Badge>
+                        </Group>
+                      </Stack>
                     </Group>
-                    <Progress value={task.progress} color={info.color} size="xs" radius="xl" mt="xs" />
-                  </Accordion.Control>
-                  <Accordion.Panel>
-                    <Stack gap="xs" pt="xs">
-                      <Text size="xs" fw={600}>{t("Description")}</Text>
-                      <Text size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{task.description}</Text>
-                      <Text size="xs" fw={600} mt={4}>{t("Request context")}</Text>
-                      <Text size="sm" c="dimmed" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{task.context}</Text>
-                      {task.status === "completed" && task.closingLog && <>
-                        <Text size="xs" fw={600} mt={4}>{t("Completion log")}</Text>
-                        <Paper withBorder p="xs" radius="sm" bg="var(--mantine-color-default)">
-                          <Text size="xs" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{task.closingLog}</Text>
-                        </Paper>
-                      </>}
-                      <Group justify="flex-end" mt="xs">
-                        <Button size="xs" leftSection={<IconPlayerPlay size={14} />} onClick={() => rodarTarefa(task)} disabled={!task.threadId || task.status === "in-progress"}>
-                          {t(task.status === "completed" ? "Run again" : "Run task")}
-                        </Button>
-                      </Group>
-                    </Stack>
-                  </Accordion.Panel>
+                    <Group gap={4} wrap="nowrap" style={{ flex: "none" }}>
+                      <Badge size="xs" color={info.color} variant="light">
+                        {t(info.label)}
+                      </Badge>
+                      {onDeleteTasks && (
+                        <Tooltip label={t("Excluir tarefa")} withinPortal>
+                          <ActionIcon
+                            size="sm"
+                            variant="subtle"
+                            color="red"
+                            aria-label={t("Excluir tarefa")}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteTasks([task.id]);
+                            }}
+                          >
+                            <IconTrash size={14} />
+                          </ActionIcon>
+                        </Tooltip>
+                      )}
+                    </Group>
+                  </Group>
+                  {task.description && (
+                    <Text size="xs" c="dimmed" mt="xs" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+                      {task.description}
+                    </Text>
+                  )}
+                  <Group gap="xs" align="center" mt="sm" wrap="nowrap">
+                    <Progress value={task.progress} color={info.color} size="xs" radius="xl" style={{ flex: 1 }} />
+                    <Text size="xs" c="dimmed" fw={500}>{task.progress}%</Text>
+                  </Group>
+                  {task.status === "completed" && task.closingLog && (
+                    <Text size="xs" mt="xs" c="dimmed" lineClamp={3}>
+                      {task.closingLog}
+                    </Text>
+                  )}
                 </Paper>
-              </Accordion.Item>
+                {index < tasks.length - 1 && (
+                  <Group justify="center" py={4}>
+                    <IconArrowDown size={14} color="var(--mantine-color-dimmed)" />
+                  </Group>
+                )}
+              </div>
             );
           })}
         </Stack>
-      </Accordion>
+      </Stack>
     </ScrollArea>
   );
 }

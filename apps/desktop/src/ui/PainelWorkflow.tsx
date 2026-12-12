@@ -1,510 +1,1058 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Background,
-  Controls,
-  Handle,
-  MarkerType,
-  Panel,
-  Position as Lado,
-  ReactFlow,
-  addEdge,
-  useNodesState,
-  type Edge,
-  type Connection,
-  type Node,
-  type NodeProps,
-  type ReactFlowInstance,
-} from "@xyflow/react";
-import "@xyflow/react/dist/style.css";
-import { Alert, Avatar, Button, Group, Modal, NumberInput, Paper, Select, Stack, Text, TextInput, useComputedColorScheme } from "@mantine/core";
-import { IconCheck, IconTrash, IconUser } from "@tabler/icons-react";
-import { ouvirRunEvent } from "../api/run";
-import { lerLayoutCanvas, previewWorkflow, salvarArestasWorkflow, salvarLayoutCanvas } from "../api/workflow";
-import { salvarOrdemWorkflow } from "../api/roles";
-import type { Position, RunEvent, WorkflowCondition, WorkflowEdge, WorkflowPreview } from "../api/types";
-import { useT, useTextoDoErro } from "./i18n";
-
-interface DadosNo extends Record<string, unknown> {
-  titulo: string;
-  role: string | null;
-  agentId: string | null;
-  subtitulo: string | null;
-  pendencia: string | null;
-  aprovacao: boolean;
-  /** O subtítulo é o texto fixo "Sem agente" do backend, não um nome de agente. */
-  semAgente: boolean;
-  etapa: number | null;
-  avatar: string;
-  modelo: string | null;
-  ativa: boolean;
-  editandoConexoes: boolean;
-}
-
-type NoWorkflow = Node<DadosNo, "etapa">;
-type ArestaWorkflow = Edge<{ condition: WorkflowCondition; maxLoops: number | null; whenContains: string | null }>;
-
-/** Distância horizontal entre nós no layout padrão. */
-const PASSO_X = 280;
-
-type RegraTransicao = Pick<WorkflowEdge, "from" | "to" | "condition" | "maxLoops" | "whenContains">;
-
-function CartaoEtapa({ data }: NodeProps<NoWorkflow>) {
-  const t = useT();
-  const estiloAlca = {
-    width: data.editandoConexoes ? 14 : 10,
-    height: data.editandoConexoes ? 14 : 10,
-    background: data.editandoConexoes ? "var(--mantine-color-blue-6)" : "var(--mantine-color-body)",
-    border: `2px solid ${data.editandoConexoes ? "var(--mantine-color-blue-6)" : "var(--mantine-color-gray-6)"}`,
-    borderRadius: "50%",
-    opacity: 1,
-    zIndex: 5,
-    pointerEvents: data.editandoConexoes ? "all" as const : "none" as const,
-    boxShadow: data.editandoConexoes ? "0 0 0 3px var(--mantine-color-blue-light)" : undefined,
-  };
-  const avatarBuiltIn = data.avatar && !data.avatar.startsWith("data:image/")
-    ? ({ robot: "🤖", fox: "🦊", owl: "🦉", cat: "🐱", astronaut: "👩‍🚀", alien: "👽", plant: "🌱", lightning: "⚡️" } as Record<string, string>)[data.avatar]
-    : undefined;
-  return (
-    <Paper className={`workflow-card${data.ativa ? " workflow-card--active" : data.pendencia ? " workflow-card--pending" : data.aprovacao ? " workflow-card--approval" : ""}`} withBorder radius="md" p="sm" w={190} mih={174} shadow={data.ativa ? "md" : "xs"}>
-      <Handle id="entrada" type="target" position={Lado.Left} style={estiloAlca} isConnectable={data.editandoConexoes} />
-      <Handle id="saida" type="source" position={Lado.Right} style={estiloAlca} isConnectable={data.editandoConexoes} />
-      <Handle id="volta-entrada" type="target" position={Lado.Bottom} style={{ ...estiloAlca, left: "35%" }} isConnectable={data.editandoConexoes} />
-      <Handle id="volta-saida" type="source" position={Lado.Bottom} style={{ ...estiloAlca, left: "65%" }} isConnectable={data.editandoConexoes} />
-      <Stack align="center" gap={4}>
-        <Avatar size={64} radius="xl" color={data.aprovacao ? "blue" : "grape"} src={data.avatar.startsWith("data:image/") ? data.avatar : undefined}>
-          {data.aprovacao ? avatarBuiltIn ?? <IconUser size={30} /> : avatarBuiltIn ?? data.titulo.trim().slice(0, 1).toUpperCase()}
-        </Avatar>
-        <Text size="sm" fw={700} ta="center" lineClamp={1} w="100%">{data.aprovacao ? data.titulo || t("You") : data.titulo}</Text>
-        <Text size="xs" c="dimmed" ta="center" lineClamp={1} w="100%">
-          {data.aprovacao ? t(data.subtitulo ?? "Plan approval") : data.modelo || (data.semAgente ? t(data.subtitulo ?? "No agent") : data.role ?? "")}
-        </Text>
-      </Stack>
-      {/* Pendências de agente chegam juntas ("falta o papel, falta a ferramenta"); traduz cada uma. */}
-      {data.pendencia && <Text size="xs" c="orange" lineClamp={2}>{data.pendencia.split(", ").map((item) => t(item)).join(", ")}</Text>}
-    </Paper>
-  );
-}
-
-const tiposDeNo = { etapa: CartaoEtapa };
-
-// Posição padrão na ordem do fluxo: primeira etapa, aprovação e depois as demais.
-function posicaoPadrao(previa: WorkflowPreview): Record<string, Position> {
-  const agentes = previa.nodes.filter((no) => no.kind === "agent");
-  const aprovacao = previa.nodes.find((no) => no.kind === "approval");
-  const fluxo = [agentes[0], aprovacao, ...agentes.slice(1)].filter((no) => no !== undefined);
-  return Object.fromEntries(fluxo.map((no, indice) => [no.id, { x: indice * PASSO_X, y: 0 }]));
-}
-
-function montarNos(previa: WorkflowPreview, layout: Record<string, Position>, editandoConexoes: boolean): NoWorkflow[] {
-  const padrao = posicaoPadrao(previa);
-  let etapa = 0;
-  return previa.nodes.map((no) => {
-    const aprovacao = no.kind === "approval";
-    if (!aprovacao) etapa += 1;
-    return {
-      id: no.id,
-      type: "etapa",
-      position: layout[no.id] ?? padrao[no.id] ?? { x: 0, y: 0 },
-      deletable: false,
-      data: {
-        titulo: no.label,
-        role: no.role,
-        agentId: no.agentId,
-        subtitulo: aprovacao ? no.agentRole : no.role ? no.role : null,
-        pendencia: no.issue,
-        aprovacao,
-        semAgente: !aprovacao && no.agentId === null,
-        etapa: aprovacao ? null : etapa,
-        avatar: no.avatar,
-        modelo: no.model,
-        ativa: false,
-        editandoConexoes,
-      },
-    };
-  });
-}
-
-function montarArestas(previa: WorkflowPreview): ArestaWorkflow[] {
-  return previa.edges.map((aresta, indice) => {
-    const volta = aresta.label === "Reprovado";
-    const cor = volta ? "var(--mantine-color-red-6)" : aresta.label === "Aprovado" ? "var(--mantine-color-green-6)" : undefined;
-    return {
-      id: `${aresta.from}->${aresta.to}#${indice}`,
-      source: aresta.from,
-      target: aresta.to,
-      sourceHandle: volta ? "volta-saida" : "saida",
-      targetHandle: volta ? "volta-entrada" : "entrada",
-      type: volta ? "smoothstep" : "default",
-      label: aresta.label,
-      data: { condition: aresta.condition, maxLoops: aresta.maxLoops, whenContains: aresta.whenContains },
-      deletable: false,
-      markerEnd: { type: MarkerType.ArrowClosed, color: cor },
-      style: { stroke: cor, strokeDasharray: volta ? "6 4" : undefined },
-      labelStyle: { fill: cor, fontSize: 11 },
-    };
-  });
-}
+  ActionIcon,
+  Alert,
+  Avatar,
+  Badge,
+  Box,
+  Button,
+  Group,
+  Loader,
+  Modal,
+  Paper,
+  ScrollArea,
+  Stack,
+  Text,
+  Textarea,
+  Tooltip,
+} from "@mantine/core";
+import {
+  IconArrowRight,
+  IconCheck,
+  IconEdit,
+  IconGripVertical,
+  IconPlayerPlay,
+  IconPlayerStop,
+  IconPlus,
+  IconRefresh,
+  IconRobot,
+  IconRoute,
+  IconUser,
+  IconX,
+} from "@tabler/icons-react";
+import { listarAgentes, salvarAgente } from "../api/agents";
+import { cancelarExecucao, decidirPlano, iniciarExecucao, ouvirRunEvent } from "../api/run";
+import { lerPadroesAgente, lerPerfil } from "../api/settings";
+import type { Agent, Profile, RunEvent } from "../api/types";
+import { getProjectEnvironments, type EnvironmentProfile } from "../api/vault";
+import { VisualizadorMarkdown } from "./ChatCentral";
+import { useT } from "./i18n";
 
 interface Props {
-  /** Muda quando agentes ou papéis podem ter mudado (ex.: ao fechar as configurações). */
-  versao: number;
+  versao?: number;
   onEditAgent?: (agentId: string) => void;
 }
 
-// Canvas do workflow que o start_run vai rodar. Com papéis, arrastar um papel na horizontal
-// muda a ordem; as posições ficam salvas no banco.
-export function PainelWorkflow({ versao, onEditAgent }: Props) {
+const USER_NODE_ID = "__user__";
+const EXAMPLE_PROMPT =
+  "Precisamos subir uma nova API em staging, validar o DNS na Cloudflare e revisar os testes antes do deploy. Como devemos dividir e executar isso?";
+
+interface AgentRunState {
+  status: "running" | "done" | "error";
+  activity: string;
+  output?: string;
+}
+
+interface PendingInteraction {
+  agentId: string;
+  approvalId: string;
+  agentName: string;
+  plan: string;
+}
+
+function resumirPalavras(texto: string, limite = 25): { preview: string; truncado: boolean } {
+  const limpo = texto.replace(/\s+/g, " ").trim();
+  if (!limpo) return { preview: "", truncado: false };
+  const palavras = limpo.split(" ");
+  if (palavras.length <= limite) return { preview: texto, truncado: false };
+  return { preview: `${palavras.slice(0, limite).join(" ")}…`, truncado: true };
+}
+
+function SpeechBubble({
+  title,
+  text,
+  status,
+  activity,
+  accentColor,
+  pendingApproval,
+  approvalFeedback,
+  onFeedbackChange,
+  onApprove,
+  onReject,
+  onOpenFull,
+}: {
+  title: string;
+  text?: string;
+  status?: "running" | "done" | "error";
+  activity?: string;
+  accentColor?: string;
+  pendingApproval?: PendingInteraction | null;
+  approvalFeedback?: string;
+  onFeedbackChange?: (v: string) => void;
+  onApprove?: () => void;
+  onReject?: () => void;
+  onOpenFull?: (title: string, text: string) => void;
+}) {
+  const border =
+    pendingApproval
+      ? "var(--mantine-color-orange-6)"
+      : status === "error"
+        ? "var(--mantine-color-red-6)"
+        : status === "done"
+          ? "var(--mantine-color-green-6)"
+          : accentColor ?? "var(--mantine-color-blue-5)";
+  const { preview, truncado } = resumirPalavras(text ?? "", 25);
+
+  return (
+    <Box
+      style={{
+        position: "absolute",
+        left: "50%",
+        bottom: "calc(100% + 14px)",
+        transform: "translateX(-50%)",
+        width: 268,
+        zIndex: 30,
+        pointerEvents: "auto",
+      }}
+      data-no-drag="true"
+    >
+      <Paper
+        radius="lg"
+        p="xs"
+        onClick={() => {
+          if (text && onOpenFull && !pendingApproval) {
+            onOpenFull(title, text);
+          }
+        }}
+        style={{
+          background: "rgba(10, 10, 14, 0.8)",
+          backdropFilter: "blur(10px)",
+          WebkitBackdropFilter: "blur(10px)",
+          border: `1.5px solid ${border}`,
+          color: "#f4f4f6",
+          cursor: text && !pendingApproval ? "pointer" : "default",
+          boxShadow:
+            "0 14px 28px rgba(0, 0, 0, 0.55), 0 4px 10px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 -2px 6px rgba(0, 0, 0, 0.45)",
+        }}
+      >
+        <Stack gap={4}>
+          {activity && (
+            <Group gap={6} wrap="nowrap">
+              {status === "running" && <Loader size={11} color="blue" />}
+              {status === "done" && <IconCheck size={12} color="var(--mantine-color-green-4)" />}
+              {status === "error" && <IconX size={12} color="var(--mantine-color-red-4)" />}
+              <Text
+                size="xs"
+                fw={600}
+                c={
+                  pendingApproval
+                    ? "orange.4"
+                    : status === "running"
+                      ? "blue.4"
+                      : status === "done"
+                        ? "green.4"
+                        : status === "error"
+                          ? "red.4"
+                          : "blue.4"
+                }
+                truncate
+              >
+                {activity}
+              </Text>
+            </Group>
+          )}
+          {preview && (
+            <Box style={{ fontSize: 12, color: "#f1f1f4" }}>
+              <VisualizadorMarkdown text={preview} temProjeto={false} />
+            </Box>
+          )}
+          {truncado && !pendingApproval && (
+            <Text size="10px" c="dimmed" ta="right">
+              Clique para ler tudo
+            </Text>
+          )}
+          {pendingApproval && (
+            <Stack gap={6} mt={4}>
+              <Textarea
+                size="xs"
+                placeholder="Feedback opcional..."
+                autosize
+                minRows={1}
+                value={approvalFeedback ?? ""}
+                onChange={(e) => onFeedbackChange?.(e.currentTarget.value)}
+              />
+              <Group justify="flex-end" gap={6}>
+                <Button size="compact-xs" color="red" variant="light" onClick={onReject}>
+                  Rejeitar
+                </Button>
+                <Button size="compact-xs" color="green" onClick={onApprove}>
+                  Aprovar
+                </Button>
+              </Group>
+            </Stack>
+          )}
+        </Stack>
+      </Paper>
+      {/* Pontinha 3D do balão apontando para o card */}
+      <Box
+        style={{
+          position: "absolute",
+          left: "50%",
+          bottom: -6,
+          width: 12,
+          height: 12,
+          transform: "translateX(-50%) rotate(45deg)",
+          background: "rgba(10, 10, 14, 0.8)",
+          borderRight: `1.5px solid ${border}`,
+          borderBottom: `1.5px solid ${border}`,
+          boxShadow: "3px 3px 6px rgba(0, 0, 0, 0.35)",
+        }}
+      />
+    </Box>
+  );
+}
+
+function isDescendant(agents: Agent[], candidateParentId: string, agentId: string): boolean {
+  let cursor: string | null | undefined = candidateParentId;
+  const visited = new Set<string>();
+  while (cursor && cursor !== USER_NODE_ID) {
+    if (cursor === agentId) return true;
+    if (visited.has(cursor)) return false;
+    visited.add(cursor);
+    cursor = agents.find((a) => a.id === cursor)?.parentId ?? null;
+  }
+  return false;
+}
+
+export function PainelWorkflow({ versao = 0, onEditAgent }: Props) {
   const t = useT();
-  const textoDoErro = useTextoDoErro();
-  const esquema = useComputedColorScheme("dark");
-  const [previa, setPrevia] = useState<WorkflowPreview | null>(null);
-  const [nos, setNos, aoMudarNos] = useNodesState<NoWorkflow>([]);
-  const [arestas, setArestas] = useState<ArestaWorkflow[]>([]);
-  const [erro, setErro] = useState<string | null>(null);
-  const [noAtivo, setNoAtivo] = useState<string | null>(null);
-  const layout = useRef<Record<string, Position>>({});
-  const area = useRef<HTMLDivElement>(null);
-  const [instancia, setInstancia] = useState<ReactFlowInstance<NoWorkflow> | null>(null);
-  const [editando, setEditando] = useState(false);
-  const [arestaSelecionada, setArestaSelecionada] = useState<string | null>(null);
-  const [rascunhoAresta, setRascunhoAresta] = useState<RegraTransicao | null>(null);
-  const [noSelecionado, setNoSelecionado] = useState<WorkflowPreview["nodes"][number] | null>(null);
-  const [salvandoArestas, setSalvandoArestas] = useState(false);
-  const editandoRef = useRef(false);
+  const [agents, setAgents] = useState<Agent[]>([]);
+  const [envs, setEnvs] = useState<EnvironmentProfile[]>([]);
+  const [profile, setProfile] = useState<Profile>({ name: "Usuário", avatar: "" });
+  const [defaultAgentId, setDefaultAgentId] = useState<string | null>(null);
+  const [savingId, setSavingId] = useState<string | null>(null);
+  const [dragState, setDragState] = useState<{
+    agentId: string;
+    x: number;
+    y: number;
+    targetId: string | null;
+  } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [testPrompt, setTestPrompt] = useState(EXAMPLE_PROMPT);
+  const [sentPrompt, setSentPrompt] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [runStates, setRunStates] = useState<Record<string, AgentRunState>>({});
+  const [pendingApproval, setPendingApproval] = useState<PendingInteraction | null>(null);
+  const [approvalFeedback, setApprovalFeedback] = useState("");
+  const [lastAgentId, setLastAgentId] = useState<string | null>(null);
+  const [expandedBubble, setExpandedBubble] = useState<{ title: string; text: string } | null>(null);
+  const testCancelledRef = useRef(false);
+  const agentsRef = useRef<Agent[]>(agents);
+  agentsRef.current = agents;
 
-  // Reenquadra quando o painel muda de tamanho (ex.: maximizar), senão os nós ficam cortados.
-  useEffect(() => {
-    if (!area.current || !instancia) return;
-    const observador = new ResizeObserver(() => void instancia.fitView({ padding: 0.2 }));
-    observador.observe(area.current);
-    return () => observador.disconnect();
-  }, [instancia]);
-
-  // `reorganizar` põe os nós de volta na fileira, na ordem do fluxo, e salva esse layout.
-  const carregar = useCallback(async (reorganizar = false) => {
+  const carregar = useCallback(async () => {
+    setError(null);
     try {
-      const [novaPrevia, layoutSalvo] = await Promise.all([previewWorkflow(), lerLayoutCanvas()]);
-      layout.current = reorganizar ? { ...layoutSalvo, ...posicaoPadrao(novaPrevia) } : layoutSalvo;
-      if (reorganizar) await salvarLayoutCanvas(layout.current);
-      setPrevia(novaPrevia);
-      setNos(montarNos(novaPrevia, layout.current, editandoRef.current));
-      setArestas(montarArestas(novaPrevia));
-      setErro(null);
-    } catch (e) {
-      setErro(textoDoErro(e));
+      const [lista, envCfg, perfil, defaults] = await Promise.all([
+        listarAgentes(),
+        getProjectEnvironments().catch(() => ({ activeId: null, environments: [] })),
+        lerPerfil().catch(() => ({ name: "Usuário", avatar: "" })),
+        lerPadroesAgente().catch(() => ({ tool: null, permission: "plan" as const, chatAgentId: null })),
+      ]);
+      setAgents(lista);
+      setEnvs(envCfg.environments);
+      setProfile(perfil);
+      setDefaultAgentId(defaults.chatAgentId ?? null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     }
-  }, [setNos]);
+  }, []);
 
   useEffect(() => {
     void carregar();
   }, [carregar, versao]);
 
-  useEffect(() => {
-    let cancelado = false;
-    let parar: (() => void) | undefined;
-    const tratar = (evento: RunEvent) => {
-      if (evento.kind === "node-started") {
-        setNoAtivo(evento.nodeId);
-        setNos((atuais) => atuais.map((no) => ({ ...no, data: { ...no.data, ativa: no.id === evento.nodeId } })));
-      } else if (evento.kind === "node-finished") {
-        setNos((atuais) => atuais.map((no) => ({ ...no, data: { ...no.data, ativa: false } })));
-        setNoAtivo((atual) => atual === evento.nodeId ? null : atual);
-      } else if (evento.kind === "done") {
-        setNoAtivo(null);
-        setNos((atuais) => atuais.map((no) => ({ ...no, data: { ...no.data, ativa: false } })));
-      }
-    };
-    ouvirRunEvent(tratar).then((unlisten) => {
-      if (cancelado) unlisten();
-      else parar = unlisten;
-    }).catch(() => {});
-    return () => {
-      cancelado = true;
-      parar?.();
-    };
-  }, [setNos]);
+  const envNameById = useMemo(
+    () => new Map(envs.map((e) => [e.id, e])),
+    [envs],
+  );
 
-  useEffect(() => {
-    if (noAtivo) setNos((atuais) => atuais.map((no) => ({ ...no, data: { ...no.data, ativa: no.id === noAtivo } })));
-  }, [noAtivo, previa, setNos]);
+  const agentIds = useMemo(() => new Set(agents.map((a) => a.id)), [agents]);
 
-  const aoSoltar = async (_evento: unknown, _no: NoWorkflow, arrastados: NoWorkflow[]) => {
-    if (!previa) return;
-    const atuais = nos.map((no) => arrastados.find((item) => item.id === no.id) ?? no);
-    layout.current = { ...layout.current, ...Object.fromEntries(atuais.map((no) => [no.id, no.position])) };
-    try {
-      await salvarLayoutCanvas(layout.current);
-      const ordemAtual = previa.nodes.filter((no) => no.role !== null).map((no) => no.agentId ?? no.role!);
-      const novaOrdem = atuais
-        .filter((no) => no.data.role !== null)
-        .sort((a, b) => a.position.x - b.position.x)
-        .map((no) => no.data.agentId ?? no.data.role!);
-      if (novaOrdem.join("\n") !== ordemAtual.join("\n")) {
-        await salvarOrdemWorkflow(novaOrdem);
-        await carregar(true);
-        requestAnimationFrame(() => void instancia?.fitView({ padding: 0.2 }));
-      }
-    } catch (e) {
-      setErro(textoDoErro(e));
+  // Agentes posicionados no fluxo: parentId === "__user__" ou parentId de outro agente no fluxo
+  const inFlowIds = useMemo(() => {
+    const ids = new Set<string>();
+    const isInFlow = (ag: Agent, seen = new Set<string>()): boolean => {
+      if (!ag.parentId) return false;
+      if (ag.parentId === USER_NODE_ID) return true;
+      if (!agentIds.has(ag.parentId) || seen.has(ag.id)) return false;
+      seen.add(ag.id);
+      const parent = agents.find((a) => a.id === ag.parentId);
+      return parent ? isInFlow(parent, seen) : false;
+    };
+    for (const a of agents) {
+      if (isInFlow(a)) ids.add(a.id);
     }
-  };
+    return ids;
+  }, [agents, agentIds]);
 
-  const comPapeis = previa?.nodes.some((no) => no.role !== null) ?? false;
-  const arestasTraduzidas = useMemo(() => arestas.map((aresta) => {
-    const limite = aresta.data?.maxLoops == null ? "" : ` · ${t("max {max} loops", { max: aresta.data.maxLoops })}`;
-    const filtro = aresta.data?.whenContains ? ` · ${aresta.data.whenContains}` : "";
-    return { ...aresta, label: `${t(String(aresta.label))}${filtro}${limite}` };
-  }), [arestas, t]);
+  const roots = useMemo(
+    () => agents.filter((a) => a.parentId === USER_NODE_ID),
+    [agents],
+  );
 
-  const arestaAtiva = arestas.find((aresta) => aresta.id === arestaSelecionada) ?? null;
-  const origemArestaAtiva = previa?.nodes.find((no) => no.id === arestaAtiva?.source);
-  // O motor inicia no primeiro agente mesmo quando ele recebe uma aresta de retorno
-  // (por exemplo, aprovação reprovada). O gatilho `request` pertence a esse nó inicial.
-  const noInicial = previa?.nodes.find((no) => no.kind === "agent");
-  const condicoesPossiveis = origemArestaAtiva?.kind === "approval"
-    ? ["always", "approved", "rejected"] as WorkflowCondition[]
-    : origemArestaAtiva && origemArestaAtiva.id === noInicial?.id
-      ? ["request", "always"] as WorkflowCondition[]
-      : ["always"] as WorkflowCondition[];
-  const condicoesDisponiveis = condicoesPossiveis.filter((condition) => !arestas.some((edge) =>
-    edge.source === arestaAtiva?.source && edge.id !== arestaAtiva?.id && edge.data?.condition === condition,
-  ));
+  const availableAgents = useMemo(
+    () => agents.filter((a) => !inFlowIds.has(a.id)),
+    [agents, inFlowIds],
+  );
 
-  const rotuloCondicao = (condition: WorkflowCondition) => condition === "request" ? "Request" : condition === "approved" ? "Aprovado" : condition === "rejected" ? "Reprovado" : "Sempre";
+  const defaultAgent = useMemo(() => {
+    if (defaultAgentId) {
+      const found = agents.find((a) => a.id === defaultAgentId);
+      if (found) return found;
+    }
+    return agents.find((a) => a.issues.length === 0) ?? agents[0] ?? null;
+  }, [agents, defaultAgentId]);
 
-  const persistirArestas = async (proximas: ArestaWorkflow[]) => {
-    if (!previa) return;
-    setSalvandoArestas(true);
-    setErro(null);
-    setArestas(proximas);
+  const childrenOf = useCallback(
+    (parentId: string) => agents.filter((a) => a.parentId === parentId && inFlowIds.has(a.id)),
+    [agents, inFlowIds],
+  );
+
+  const canDrop = useCallback((sourceId: string, targetId: string | null, list: Agent[]) => {
+    if (!targetId) return false;
+    if (targetId === USER_NODE_ID || targetId === "__pool__") return true;
+    if (sourceId === targetId) return false;
+    return !isDescendant(list, targetId, sourceId);
+  }, []);
+
+  const alterarPai = useCallback(async (agent: Agent, nextParentId: string | null) => {
+    if ((agent.parentId ?? null) === nextParentId) return;
+    setSavingId(agent.id);
+    setError(null);
     try {
-      const regras = proximas.map((aresta) => ({
-        from: aresta.source,
-        to: aresta.target,
-        condition: aresta.data?.condition ?? "always",
-        maxLoops: aresta.data?.maxLoops ?? null,
-        whenContains: aresta.data?.whenContains ?? null,
-      }));
-      await salvarArestasWorkflow(regras);
-      setPrevia({
-        ...previa,
-        edges: regras.map((regra) => ({ ...regra, label: rotuloCondicao(regra.condition) })),
+      const saved = await salvarAgente({
+        ...agent,
+        parentId: nextParentId,
       });
-    } catch (failure) {
-      setErro(textoDoErro(failure));
-      await carregar();
+      setAgents((prev) => prev.map((a) => (a.id === saved.id ? saved : a)));
+      window.dispatchEvent(new Event("agork:agents-updated"));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setSalvandoArestas(false);
+      setSavingId(null);
     }
-  };
+  }, []);
 
-  const aoConectar = async (connection: Connection) => {
-    if (!editando || !connection.source || !connection.target || !previa) return;
-    const origem = previa.nodes.find((node) => node.id === connection.source);
-    const inicio = previa.nodes.find((node) => node.kind === "agent");
-    const possiveis = origem?.kind === "approval"
-      ? ["always", "approved", "rejected"] as WorkflowCondition[]
-      : origem && origem.id === inicio?.id
-        ? ["request", "always"] as WorkflowCondition[]
-        : ["always"] as WorkflowCondition[];
-    const usadas = arestas.filter((edge) => edge.source === connection.source).map((edge) => edge.data?.condition ?? "always");
-    const condition = possiveis.find((item) => !usadas.includes(item));
-    if (!condition) {
-      setErro(t("This step already uses all available transition conditions."));
-      return;
-    }
-    const color = condition === "rejected" ? "var(--mantine-color-red-6)" : condition === "approved" ? "var(--mantine-color-green-6)" : condition === "request" ? "var(--mantine-color-blue-6)" : undefined;
-    const nova: ArestaWorkflow = {
-      id: `${connection.source}->${connection.target}#${Date.now()}`,
-      source: connection.source,
-      target: connection.target,
-      sourceHandle: connection.sourceHandle ?? "saida",
-      targetHandle: connection.targetHandle ?? "entrada",
-      type: condition === "always" ? "default" : "smoothstep",
-      label: rotuloCondicao(condition),
-        data: { condition, maxLoops: null, whenContains: null },
-      markerEnd: { type: MarkerType.ArrowClosed, color },
-      style: { stroke: color, strokeDasharray: condition === "rejected" ? "6 4" : undefined },
-      labelStyle: { fill: color, fontSize: 11 },
+  const iniciarArraste = (e: React.PointerEvent, agent: Agent) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("button, input, select, [data-no-drag='true']")) return;
+    if (e.button !== 0) return;
+    e.preventDefault();
+    window.getSelection()?.removeAllRanges();
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let moved = false;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.userSelect = "none";
+
+    const findDropTarget = (x: number, y: number): string | null => {
+      const el = document.elementFromPoint(x, y) as HTMLElement | null;
+      const dropEl = el?.closest<HTMLElement>("[data-workflow-drop]");
+      const id = dropEl?.dataset.workflowDrop ?? null;
+      if (!id) return null;
+      return canDrop(agent.id, id, agentsRef.current) ? id : null;
     };
-    await persistirArestas(addEdge(nova, arestas) as ArestaWorkflow[]);
+
+    const onMove = (ev: PointerEvent) => {
+      ev.preventDefault();
+      if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 6) return;
+      moved = true;
+      const hit = findDropTarget(ev.clientX, ev.clientY);
+      setDragState({ agentId: agent.id, x: ev.clientX, y: ev.clientY, targetId: hit });
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      document.body.style.userSelect = prevUserSelect;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      if (moved) {
+        const hit = findDropTarget(ev.clientX, ev.clientY);
+        setDragState(null);
+        if (hit) {
+          void alterarPai(agent, hit === "__pool__" ? null : hit);
+        }
+      } else {
+        setDragState(null);
+      }
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   };
 
-  const aoReconectar = async (aresta: ArestaWorkflow, connection: Connection) => {
-    if (!connection.source || !connection.target || !previa) return;
-    const origem = previa.nodes.find((node) => node.id === connection.source);
-    const condition = origem?.kind === "approval" ? aresta.data?.condition ?? "always" : "always";
-    const cor = condition === "rejected" ? "var(--mantine-color-red-6)" : condition === "approved" ? "var(--mantine-color-green-6)" : undefined;
-    const proximas = arestas.map((item) => item.id === aresta.id ? {
-      ...item,
-      source: connection.source!,
-      target: connection.target!,
-      sourceHandle: connection.sourceHandle ?? "saida",
-      targetHandle: connection.targetHandle ?? "entrada",
-      data: { condition, maxLoops: item.data?.maxLoops ?? null, whenContains: item.data?.whenContains ?? null },
-      label: rotuloCondicao(condition),
-      markerEnd: { type: MarkerType.ArrowClosed, color: cor },
-      style: { stroke: cor, strokeDasharray: condition === "rejected" ? "6 4" : undefined },
-      labelStyle: { fill: cor, fontSize: 11 },
-    } : item);
-    setArestaSelecionada(null);
-    setRascunhoAresta(null);
-    await persistirArestas(proximas);
+  const renderFlowBranch = (agent: Agent) => {
+    const children = childrenOf(agent.id);
+    const isDragging = dragState?.agentId === agent.id;
+    const isDropTarget = dragState?.targetId === agent.id;
+    const runState = runStates[agent.id];
+    const borderColor = isDropTarget
+      ? "var(--mantine-color-blue-5)"
+      : runState?.status === "running"
+        ? "var(--mantine-color-blue-5)"
+        : runState?.status === "done"
+          ? "var(--mantine-color-green-6)"
+          : runState?.status === "error"
+            ? "var(--mantine-color-red-6)"
+            : undefined;
+    const boxShadow = isDropTarget || runState?.status === "running"
+      ? "0 0 0 2px var(--mantine-color-blue-5)"
+      : undefined;
+
+    const agentPending = pendingApproval?.agentId === agent.id ? pendingApproval : null;
+
+    return (
+      <Group key={agent.id} align="center" gap="sm" wrap="nowrap">
+        <Box style={{ position: "relative" }}>
+          {(runState || agentPending) && (
+            <SpeechBubble
+              title={agent.name}
+              text={agentPending ? agentPending.plan : runState?.output}
+              status={runState?.status}
+              activity={agentPending ? "Aguardando sua aprovação" : runState?.activity}
+              pendingApproval={agentPending}
+              approvalFeedback={approvalFeedback}
+              onFeedbackChange={setApprovalFeedback}
+              onApprove={() => void responderAprovacao(true)}
+              onReject={() => void responderAprovacao(false)}
+              onOpenFull={(title, text) => setExpandedBubble({ title, text })}
+            />
+          )}
+          <Paper
+          withBorder
+          radius="md"
+          p="sm"
+          data-workflow-drop={agent.id}
+          onPointerDown={(e) => iniciarArraste(e, agent)}
+          style={{
+            width: 245,
+            userSelect: "none",
+            cursor: isDragging ? "grabbing" : "grab",
+            opacity: isDragging ? 0.45 : 1,
+            borderColor,
+            boxShadow,
+            transition: "border-color 120ms ease, box-shadow 120ms ease, opacity 120ms ease",
+          }}
+        >
+          <Stack gap={6}>
+            <Group justify="space-between" wrap="nowrap" gap={4}>
+              <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
+                <IconGripVertical size={14} style={{ opacity: 0.45, flexShrink: 0 }} />
+                <IconRobot size={15} style={{ flexShrink: 0 }} />
+                <Text size="sm" fw={600} truncate>
+                  {agent.name}
+                </Text>
+              </Group>
+              <Group gap={2} wrap="nowrap" data-no-drag="true">
+                {onEditAgent && (
+                  <Tooltip label={t("Editar agente")}>
+                    <ActionIcon size="xs" variant="subtle" onClick={() => onEditAgent(agent.id)}>
+                      <IconEdit size={13} />
+                    </ActionIcon>
+                  </Tooltip>
+                )}
+                <Tooltip label="Remover do fluxo">
+                  <ActionIcon
+                    size="xs"
+                    variant="subtle"
+                    color="gray"
+                    disabled={savingId === agent.id}
+                    onClick={() => void alterarPai(agent, null)}
+                  >
+                    <IconX size={13} />
+                  </ActionIcon>
+                </Tooltip>
+              </Group>
+            </Group>
+
+            <Group gap={4} wrap="wrap">
+              {agent.role && (
+                <Badge size="xs" variant="light" color="blue">
+                  {agent.role}
+                </Badge>
+              )}
+              {agent.model && (
+                <Badge
+                  size="xs"
+                  variant="outline"
+                  color="gray"
+                  tt="none"
+                  style={{ fontFamily: "var(--mantine-font-family-monospace)" }}
+                >
+                  {agent.model.split("/").pop()}
+                </Badge>
+              )}
+            </Group>
+
+            {(agent.allowedEnvironmentIds ?? []).length > 0 && (
+              <Group gap={4} wrap="wrap">
+                {(agent.allowedEnvironmentIds ?? []).map((envId) => {
+                  const env = envNameById.get(envId);
+                  return (
+                    <Badge key={envId} size="xs" variant="dot" color={env?.color ?? "teal"}>
+                      {env?.name ?? envId}
+                    </Badge>
+                  );
+                })}
+              </Group>
+            )}
+
+            {agent.skills.length > 0 && (
+              <Text size="xs" c="dimmed" truncate>
+                {agent.skills.map((s) => `/${s}`).join(" · ")}
+              </Text>
+            )}
+
+            {isDropTarget && (
+              <Text size="xs" c="blue" fw={600}>
+                Solte para conectar abaixo de {agent.name}
+              </Text>
+            )}
+          </Stack>
+        </Paper>
+        </Box>
+
+        {children.length > 0 && (
+          <Group align="center" gap="sm" wrap="nowrap">
+            <IconArrowRight size={16} style={{ opacity: 0.45, flexShrink: 0 }} />
+            <Stack
+              gap="sm"
+              style={{
+                borderLeft: children.length > 1 ? "2px solid var(--mantine-color-default-border)" : undefined,
+                paddingLeft: children.length > 1 ? 12 : 0,
+              }}
+            >
+              {children.map((child) => renderFlowBranch(child))}
+            </Stack>
+          </Group>
+        )}
+      </Group>
+    );
   };
 
-  const selecionarAresta = (_event: unknown, edge: Edge) => {
-    if (!editando) return;
-    const aresta = edge as ArestaWorkflow;
-    setArestaSelecionada(aresta.id);
-    setRascunhoAresta({
-      from: aresta.source,
-      to: aresta.target,
-      condition: aresta.data?.condition ?? "always",
-      maxLoops: aresta.data?.maxLoops ?? null,
-      whenContains: aresta.data?.whenContains ?? null,
+  const runSingleAgent = (agent: Agent, promptText: string): Promise<{ ok: boolean; text: string }> =>
+    new Promise((resolve) => {
+      const runId = `wf-test-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      let deltaText = "";
+      let logText = "";
+      let settled = false;
+      let unlisten: (() => void) | null = null;
+
+      setLastAgentId(agent.id);
+
+      const finish = (ok: boolean, text: string, errMsg?: string) => {
+        if (settled) return;
+        settled = true;
+        unlisten?.();
+        setPendingApproval((cur) => (cur?.agentId === agent.id ? null : cur));
+        const finalBody = text.trim() || errMsg || (ok ? "Concluído." : "Erro na execução");
+        setRunStates((prev) => ({
+          ...prev,
+          [agent.id]: {
+            status: ok ? "done" : "error",
+            activity: ok ? "Concluído" : errMsg || "Erro na execução",
+            output: finalBody,
+          },
+        }));
+        resolve({ ok, text: finalBody });
+      };
+
+      setRunStates((prev) => ({
+        ...prev,
+        [agent.id]: { status: "running", activity: "Analisando solicitação…" },
+      }));
+
+      void ouvirRunEvent((payload: RunEvent) => {
+        if (payload.runId && payload.runId !== runId) return;
+        if (payload.kind === "text-delta") {
+          deltaText += payload.text;
+          setRunStates((prev) => ({
+            ...prev,
+            [agent.id]: {
+              status: "running",
+              activity: "Respondendo…",
+              output: deltaText,
+            },
+          }));
+        } else if (payload.kind === "log") {
+          // Só usa `log` se o adaptador não estiver enviando `text-delta` em streaming;
+          // concatena diretamente sem inserir `\n` artificial entre chunks de streaming.
+          if (!deltaText && payload.text) {
+            logText += payload.text;
+            setRunStates((prev) => ({
+              ...prev,
+              [agent.id]: {
+                status: "running",
+                activity: "Respondendo…",
+                output: logText,
+              },
+            }));
+          }
+        } else if (payload.kind === "tool-use") {
+          setRunStates((prev) => ({
+            ...prev,
+            [agent.id]: {
+              status: "running",
+              activity: `Tool: ${payload.name}`,
+              output: payload.summary,
+            },
+          }));
+        } else if (payload.kind === "approval") {
+          setPendingApproval({
+            agentId: agent.id,
+            approvalId: payload.approvalId,
+            agentName: agent.name,
+            plan: payload.plan,
+          });
+          setRunStates((prev) => ({
+            ...prev,
+            [agent.id]: {
+              status: "running",
+              activity: "Aguardando sua aprovação…",
+              output: payload.plan,
+            },
+          }));
+        } else if (payload.kind === "done") {
+          // Prioriza a resposta real do agente (deltaText / logText) em vez do status genérico `payload.text`
+          const finalText = deltaText.trim() || logText.trim() || payload.text?.trim() || "";
+          if (payload.status === "completed") {
+            finish(true, finalText || "Concluído.");
+          } else if (payload.status === "cancelled") {
+            finish(false, finalText, "Cancelado");
+          } else {
+            finish(false, finalText, payload.error?.message || payload.text || "Erro na execução");
+          }
+        }
+      }).then((fn) => {
+        unlisten = fn;
+        void iniciarExecucao(promptText, agent.id, true, false, [], undefined, runId).catch((err) => {
+          finish(false, "", err instanceof Error ? err.message : String(err));
+        });
+      });
+    });
+
+  const responderAprovacao = async (approved: boolean) => {
+    if (!pendingApproval) return;
+    const { approvalId } = pendingApproval;
+    const fb = approvalFeedback.trim();
+    setPendingApproval(null);
+    setApprovalFeedback("");
+    await decidirPlano(approved, fb, approvalId).catch((err) => {
+      setError(err instanceof Error ? err.message : String(err));
     });
   };
 
-  const salvarArestaSelecionada = async () => {
-    if (!arestaAtiva || !rascunhoAresta) return;
-    const condition = rascunhoAresta.condition;
-    const cor = condition === "rejected" ? "var(--mantine-color-red-6)" : condition === "approved" ? "var(--mantine-color-green-6)" : undefined;
-    const proximas = arestas.map((item) => item.id === arestaAtiva.id ? {
-      ...item,
-      data: { condition, maxLoops: rascunhoAresta.maxLoops, whenContains: rascunhoAresta.whenContains?.trim() || null },
-      label: rotuloCondicao(condition),
-      type: condition === "always" ? "default" : "smoothstep",
-      sourceHandle: condition === "rejected" ? "volta-saida" : "saida",
-      targetHandle: condition === "rejected" ? "volta-entrada" : "entrada",
-      markerEnd: { type: MarkerType.ArrowClosed, color: cor },
-      style: { stroke: cor, strokeDasharray: condition === "rejected" ? "6 4" : undefined },
-      labelStyle: { fill: cor, fontSize: 11 },
-    } : item);
-    await persistirArestas(proximas);
+  const executarTesteFluxo = async (continuar = false) => {
+    const prompt = testPrompt.trim();
+    if (!prompt || testing) return;
+    const targetContinue = continuar && lastAgentId ? agents.find((a) => a.id === lastAgentId) : null;
+    const startAgents = targetContinue
+      ? [targetContinue]
+      : roots.length > 0
+        ? roots
+        : defaultAgent
+          ? [defaultAgent]
+          : [];
+    if (startAgents.length === 0) {
+      setError("Cadastre pelo menos um agente antes de testar o fluxo.");
+      return;
+    }
+    setError(null);
+    setTesting(true);
+    if (!continuar) {
+      setRunStates({});
+    }
+    setSentPrompt(prompt);
+    if (continuar) setTestPrompt("");
+    testCancelledRef.current = false;
+
+    const visited = new Set<string>();
+    const executarNo = async (ag: Agent, pedido: string) => {
+      if (testCancelledRef.current || visited.has(ag.id)) return;
+      visited.add(ag.id);
+      const filhos = childrenOf(ag.id);
+      const contextoSubagentes =
+        filhos.length > 0
+          ? `\n\n[Contexto do fluxo: você tem os seguintes subagentes diretamente abaixo de você: ${filhos
+              .map((f) => `@${f.name}${f.role ? ` (${f.role})` : ""}`)
+              .join(", ")}. Se a solicitação precisar deles, delegue mencionando @NomeDoAgente com as instruções.]`
+          : "";
+      const res = await runSingleAgent(ag, `${pedido}${contextoSubagentes}`);
+      if (!res.ok || testCancelledRef.current || filhos.length === 0) return;
+      // Encadeia automaticamente para subagentes diretos mencionados na resposta (ex.: @DevOps)
+      const mencionados = filhos.filter((f) =>
+        res.text.toLowerCase().includes(`@${f.name.toLowerCase()}`) ||
+        res.text.toLowerCase().includes(f.name.toLowerCase()),
+      );
+      for (const filho of mencionados) {
+        if (testCancelledRef.current) break;
+        const subPedido = `Solicitação original do usuário:\n${prompt}\n\nDelegação de ${ag.name}:\n${res.text}`;
+        await executarNo(filho, subPedido);
+      }
+    };
+
+    try {
+      for (const root of startAgents) {
+        if (testCancelledRef.current) break;
+        await executarNo(root, prompt);
+      }
+    } finally {
+      setTesting(false);
+    }
   };
 
-  const excluirArestaSelecionada = async () => {
-    if (!arestaAtiva) return;
-    const proximas = arestas.filter((item) => item.id !== arestaAtiva.id);
-    setArestaSelecionada(null);
-    setRascunhoAresta(null);
-    await persistirArestas(proximas);
+  const pararTesteFluxo = async () => {
+    testCancelledRef.current = true;
+    await cancelarExecucao().catch(() => {});
+    setTesting(false);
   };
 
-  const alternarEdicao = () => {
-    const proximo = !editando;
-    editandoRef.current = proximo;
-    setEditando(proximo);
-    setArestaSelecionada(null);
-    setRascunhoAresta(null);
-    setNos((atuais) => atuais.map((no) => ({ ...no, data: { ...no.data, editandoConexoes: proximo } })));
-  };
+  const hasBubbles = Boolean(sentPrompt) || Object.keys(runStates).length > 0 || Boolean(pendingApproval);
+  const draggedAgent = dragState ? agents.find((a) => a.id === dragState.agentId) : null;
+  const isUserDropTarget = dragState?.targetId === USER_NODE_ID;
+  const isPoolDropTarget = dragState?.targetId === "__pool__";
 
   return (
-    <Stack gap={0} style={{ position: "absolute", inset: 0 }}>
-      <Modal opened={noSelecionado !== null} onClose={() => setNoSelecionado(null)} title={noSelecionado ? t(noSelecionado.label) : undefined} centered>
-        {noSelecionado && (
-          <Stack>
-            {noSelecionado.kind === "approval" ? (
-              <Text size="sm" c="dimmed">{t("This step pauses the workflow so you can approve or reject the plan.")}</Text>
+    <Stack h="100%" gap={0} style={{ minHeight: 0, position: "relative" }}>
+      <Group
+        justify="space-between"
+        px="md"
+        py="xs"
+        style={{ borderBottom: "1px solid var(--mantine-color-default-border)", flexShrink: 0 }}
+      >
+        <Group gap="xs">
+          <IconRoute size={16} />
+          <Text size="sm" fw={600}>
+            Fluxo de Trabalho
+          </Text>
+          <Badge size="xs" variant="light" color="gray">
+            {inFlowIds.size}/{agents.length} no fluxo
+          </Badge>
+        </Group>
+        <Button
+          size="compact-xs"
+          variant="subtle"
+          leftSection={<IconRefresh size={13} />}
+          onClick={() => void carregar()}
+        >
+          Atualizar
+        </Button>
+      </Group>
+
+      {error && (
+        <Alert color="red" variant="light" m="sm">
+          {error}
+        </Alert>
+      )}
+
+      <Group flex={1} align="stretch" gap={0} wrap="nowrap" style={{ minHeight: 0 }}>
+        {/* Lista de agentes disponíveis para organizar */}
+        <Box
+          w={248}
+          p="sm"
+          data-workflow-drop="__pool__"
+          style={{
+            borderRight: "1px solid var(--mantine-color-default-border)",
+            background: isPoolDropTarget ? "var(--mantine-color-blue-light)" : undefined,
+            display: "flex",
+            flexDirection: "column",
+            flexShrink: 0,
+            minHeight: 0,
+          }}
+        >
+          <Text size="xs" fw={600} c="dimmed" mb="xs">
+            AGENTES DISPONÍVEIS ({availableAgents.length})
+          </Text>
+          <ScrollArea flex={1} type="auto">
+            <Stack gap="xs">
+              {availableAgents.length === 0 ? (
+                <Text size="xs" c="dimmed">
+                  {agents.length === 0
+                    ? "Cadastre agentes em Settings → 6. Agentes."
+                    : "Todos os agentes já estão no fluxo."}
+                </Text>
+              ) : (
+                availableAgents.map((agent) => (
+                  <Paper
+                    key={agent.id}
+                    withBorder
+                    radius="md"
+                    p="xs"
+                    onPointerDown={(e) => iniciarArraste(e, agent)}
+                    style={{
+                      userSelect: "none",
+                      cursor: dragState?.agentId === agent.id ? "grabbing" : "grab",
+                      opacity: dragState?.agentId === agent.id ? 0.45 : 1,
+                    }}
+                  >
+                    <Group justify="space-between" wrap="nowrap" gap={6}>
+                      <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
+                        <IconGripVertical size={13} style={{ opacity: 0.45, flexShrink: 0 }} />
+                        <Stack gap={1} style={{ minWidth: 0 }}>
+                          <Text size="xs" fw={600} truncate>
+                            {agent.name}
+                          </Text>
+                          {agent.role && (
+                            <Text size="xs" c="dimmed" truncate>
+                              {agent.role}
+                            </Text>
+                          )}
+                        </Stack>
+                      </Group>
+                      <Tooltip label="Adicionar ao início do fluxo">
+                        <ActionIcon
+                          size="xs"
+                          variant="light"
+                          data-no-drag="true"
+                          disabled={savingId === agent.id}
+                          onClick={() => void alterarPai(agent, USER_NODE_ID)}
+                        >
+                          <IconPlus size={12} />
+                        </ActionIcon>
+                      </Tooltip>
+                    </Group>
+                  </Paper>
+                ))
+              )}
+            </Stack>
+          </ScrollArea>
+          {roots.length === 0 && defaultAgent && (
+            <Paper withBorder radius="sm" p="xs" mt="xs">
+              <Text size="xs" c="dimmed">
+                Fluxo não organizado: o agente padrão{" "}
+                <Text span fw={600} c="var(--mantine-color-text)">
+                  {defaultAgent.name}
+                </Text>{" "}
+                assume automaticamente.
+              </Text>
+            </Paper>
+          )}
+        </Box>
+
+        {/* Canvas horizontal do fluxo (esquerda -> direita) */}
+        <ScrollArea flex={1} type="auto">
+          <Group
+            align="center"
+            gap="md"
+            wrap="nowrap"
+            style={{
+              minHeight: "100%",
+              width: "max-content",
+              paddingTop: hasBubbles ? 220 : 24,
+              paddingBottom: 32,
+              paddingLeft: 44,
+              paddingRight: 44,
+              transition: "padding-top 180ms ease",
+            }}
+          >
+            {/* Card do Usuário (lado esquerdo) com balão flutuante acima */}
+            <Box style={{ position: "relative" }}>
+              {sentPrompt && (
+                <SpeechBubble
+                  title={profile.name || "Usuário"}
+                  text={sentPrompt}
+                  activity="Solicitação enviada"
+                  accentColor="var(--mantine-color-blue-6)"
+                  onOpenFull={(title, text) => setExpandedBubble({ title, text })}
+                />
+              )}
+              <Paper
+                withBorder
+                radius="md"
+                p="md"
+                data-workflow-drop={USER_NODE_ID}
+                style={{
+                  width: 210,
+                  borderColor: isUserDropTarget ? "var(--mantine-color-blue-5)" : "var(--mantine-color-blue-7)",
+                  boxShadow: isUserDropTarget ? "0 0 0 2px var(--mantine-color-blue-5)" : undefined,
+                  transition: "border-color 120ms ease, box-shadow 120ms ease",
+                }}
+              >
+                <Stack align="center" gap="xs">
+                  <Avatar src={profile.avatar || undefined} size={48} radius="xl" color="blue">
+                    <IconUser size={24} />
+                  </Avatar>
+                  <Text size="sm" fw={600} ta="center">
+                    {profile.name || "Usuário"}
+                  </Text>
+                  <Badge size="xs" variant="light" color="blue">
+                    Solicitação
+                  </Badge>
+                  {isUserDropTarget && (
+                    <Text size="xs" c="blue" fw={600} ta="center">
+                      Solte aqui para conectar ao Usuário
+                    </Text>
+                  )}
+                </Stack>
+              </Paper>
+            </Box>
+
+            <IconArrowRight size={18} style={{ opacity: 0.45, flexShrink: 0 }} />
+
+            {roots.length === 0 ? (
+              <Paper
+                withBorder
+                radius="md"
+                p="md"
+                data-workflow-drop={USER_NODE_ID}
+                style={{
+                  width: 260,
+                  borderStyle: "dashed",
+                  borderColor: isUserDropTarget ? "var(--mantine-color-blue-5)" : undefined,
+                }}
+              >
+                <Stack gap={4} align="center">
+                  <Text size="xs" fw={600} ta="center">
+                    Arraste um agente para cá
+                  </Text>
+                  <Text size="xs" c="dimmed" ta="center">
+                    {defaultAgent
+                      ? `Sem fluxo definido, "${defaultAgent.name}" (padrão) atende todas as solicitações.`
+                      : "Arraste da lista ao lado ou clique em + para montar o fluxo."}
+                  </Text>
+                </Stack>
+              </Paper>
+            ) : (
+              <Stack
+                gap="md"
+                style={{
+                  borderLeft: roots.length > 1 ? "2px solid var(--mantine-color-default-border)" : undefined,
+                  paddingLeft: roots.length > 1 ? 14 : 0,
+                }}
+              >
+                {roots.map((root) => renderFlowBranch(root))}
+              </Stack>
+            )}
+          </Group>
+        </ScrollArea>
+      </Group>
+
+      {/* Barra de teste de fluxo */}
+      <Paper
+        px="md"
+        py="sm"
+        radius={0}
+        style={{
+          borderTop: "1px solid var(--mantine-color-default-border)",
+          flexShrink: 0,
+        }}
+      >
+        <Group align="flex-end" gap="sm" wrap="nowrap">
+          <Textarea
+            flex={1}
+            size="xs"
+            label="Testar fluxo (simula uma requisição real pelos agentes da árvore)"
+            placeholder="Digite um pedido de exemplo para testar o fluxo..."
+            autosize
+            minRows={1}
+            maxRows={3}
+            value={testPrompt}
+            onChange={(e) => setTestPrompt(e.currentTarget.value)}
+            disabled={testing}
+          />
+          <Group gap={6} wrap="nowrap">
+            {(Object.keys(runStates).length > 0 || Boolean(sentPrompt)) && !testing && (
+              <Button
+                size="xs"
+                variant="subtle"
+                color="gray"
+                onClick={() => {
+                  setRunStates({});
+                  setSentPrompt(null);
+                  setPendingApproval(null);
+                  setLastAgentId(null);
+                }}
+              >
+                Limpar
+              </Button>
+            )}
+            {testing ? (
+              <Button
+                size="xs"
+                color="red"
+                variant="light"
+                leftSection={<IconPlayerStop size={14} />}
+                onClick={() => void pararTesteFluxo()}
+              >
+                Parar
+              </Button>
             ) : (
               <>
-                {noSelecionado.role && <Text size="sm"><strong>{t("Role")}:</strong> {noSelecionado.role}</Text>}
-                {noSelecionado.agentRole && <Text size="sm"><strong>{t("Agent role")}:</strong> {noSelecionado.agentRole}</Text>}
-                {noSelecionado.model && <Text size="sm"><strong>{t("Model")}:</strong> {noSelecionado.model}</Text>}
-                {noSelecionado.issue && <Alert color="orange" variant="light">{noSelecionado.issue.split(", ").map((item) => t(item)).join(", ")}</Alert>}
-                {noSelecionado.agentId && <Button leftSection={<IconCheck size={16} />} onClick={() => { onEditAgent?.(noSelecionado.agentId!); setNoSelecionado(null); }} disabled={!onEditAgent}>{t("Edit agent properties")}</Button>}
+                {sentPrompt && lastAgentId && (
+                  <Button
+                    size="xs"
+                    variant="light"
+                    disabled={!testPrompt.trim()}
+                    onClick={() => void executarTesteFluxo(true)}
+                  >
+                    Responder
+                  </Button>
+                )}
+                <Button
+                  size="xs"
+                  leftSection={<IconPlayerPlay size={14} />}
+                  disabled={!testPrompt.trim() || agents.length === 0}
+                  onClick={() => void executarTesteFluxo(false)}
+                >
+                  Testar fluxo
+                </Button>
               </>
             )}
-          </Stack>
-        )}
+          </Group>
+        </Group>
+      </Paper>
+
+      <Modal
+        opened={expandedBubble !== null}
+        onClose={() => setExpandedBubble(null)}
+        title={expandedBubble?.title}
+        size="xl"
+        centered
+        closeOnClickOutside
+      >
+        <ScrollArea.Autosize mah="72vh" type="auto">
+          {expandedBubble && (
+            <VisualizadorMarkdown text={expandedBubble.text} temProjeto={false} />
+          )}
+        </ScrollArea.Autosize>
       </Modal>
-      {erro && <Alert color="red" variant="light" m="sm" withCloseButton onClose={() => setErro(null)}>{erro}</Alert>}
-      {previa && previa.nodes.length === 0 ? (
-        <Text p="md" size="sm" c="dimmed">{t("Cadastre agentes em Configurações para ver o workflow.")}</Text>
-      ) : (
-        <div ref={area} style={{ flex: 1, minHeight: 0 }}>
-          <ReactFlow
-            onInit={setInstancia}
-            nodes={nos}
-            edges={arestasTraduzidas}
-            nodeTypes={tiposDeNo}
-            onNodesChange={aoMudarNos}
-            onNodeDragStop={(evento, no, arrastados) => void aoSoltar(evento, no, arrastados)}
-            onNodeClick={(_event, node) => setNoSelecionado(previa?.nodes.find((item) => item.id === node.id) ?? null)}
-            onEdgeClick={selecionarAresta}
-            onConnect={(connection) => void aoConectar(connection)}
-            onReconnect={(edge, connection) => void aoReconectar(edge as ArestaWorkflow, connection)}
-            nodesConnectable={editando}
-            edgesReconnectable={editando}
-            edgesFocusable={editando}
-            elementsSelectable={editando}
-            deleteKeyCode={null}
-            colorMode={esquema}
-            fitView
-            fitViewOptions={{ padding: 0.2 }}
-            // O painel tem 420 px; com o mínimo padrão (0,5) uma fileira de 4 nós não cabe.
-            minZoom={0.2}
-          >
-            <Background gap={20} />
-            <Controls showInteractive={false} />
-            <Panel position="top-left">
-              <Text size="xs" c="dimmed" maw={320}>
-                {editando
-                  ? t("Drag from a dot to connect steps. Select a connection to configure its condition and loop limit. Click a step to edit its agent.")
-                  : comPapeis
-                    ? t("Click a step to view its properties. Drag roles horizontally to change their order.")
-                    : t("Click a step to view its properties. Agents run in their configured order.")}
-              </Text>
-            </Panel>
-            <Panel position="top-right">
-              <Button size="xs" variant={editando ? "filled" : "default"} onClick={alternarEdicao} loading={salvandoArestas}>
-                {editando ? t("Done editing") : t("Edit workflow visually")}
-              </Button>
-            </Panel>
-            {editando && arestaAtiva && rascunhoAresta && (
-              <Panel position="bottom-right">
-                <Paper className="workflow-transition-form" withBorder shadow="md" p="sm" radius="md" w={300}>
-                  <Stack gap="xs">
-                    <Text size="sm" fw={600}>{t("Transition settings")}</Text>
-                    <Text size="xs" c="dimmed">{`${previa?.nodes.find((node) => node.id === arestaAtiva.source)?.label ?? ""} → ${previa?.nodes.find((node) => node.id === arestaAtiva.target)?.label ?? ""}`}</Text>
-                    <Select
-                      label={t("Condition")}
-                      data={condicoesDisponiveis.map((condition) => ({ value: condition, label: t(rotuloCondicao(condition)) }))}
-                      value={rascunhoAresta.condition}
-                      onChange={(value) => value && setRascunhoAresta((draft) => draft ? { ...draft, condition: value as WorkflowCondition } : draft)}
-                      allowDeselect={false}
-                    />
-                    <TextInput
-                      label={t("Previous output must contain")}
-                      description={t("Use this to route an approved app plan by area, such as backend or frontend.")}
-                      value={rascunhoAresta.whenContains ?? ""}
-                      onChange={(event) => {
-                        // Capture the value before scheduling the state updater; React may clear
-                        // currentTarget before the updater is evaluated.
-                        const whenContains = event.currentTarget.value || null;
-                        setRascunhoAresta((draft) => draft ? { ...draft, whenContains } : draft);
-                      }}
-                    />
-                    <NumberInput
-                      label={t("Loop limit")}
-                      description={t("Leave empty for unlimited loops.")}
-                      value={rascunhoAresta.maxLoops ?? ""}
-                      min={1}
-                      max={1_000}
-                      allowDecimal={false}
-                      onChange={(value) => setRascunhoAresta((draft) => draft ? { ...draft, maxLoops: value === "" ? null : Number(value) || null } : draft)}
-                    />
-                    <Group justify="space-between">
-                      <Button size="xs" color="red" variant="subtle" leftSection={<IconTrash size={14} />} onClick={() => void excluirArestaSelecionada()}>{t("Remove transition")}</Button>
-                      <Button size="xs" leftSection={<IconCheck size={14} />} onClick={() => void salvarArestaSelecionada()} loading={salvandoArestas}>{t("Save")}</Button>
-                    </Group>
-                  </Stack>
-                </Paper>
-              </Panel>
-            )}
-          </ReactFlow>
-        </div>
+
+      {dragState && draggedAgent && (
+        <Paper
+          withBorder
+          shadow="lg"
+          radius="md"
+          px="sm"
+          py={6}
+          style={{
+            position: "fixed",
+            left: dragState.x + 12,
+            top: dragState.y + 12,
+            zIndex: 9999,
+            pointerEvents: "none",
+            borderColor: "var(--mantine-color-blue-5)",
+          }}
+        >
+          <Group gap={6}>
+            <IconRobot size={14} />
+            <Text size="xs" fw={600}>
+              {draggedAgent.name}
+            </Text>
+          </Group>
+        </Paper>
       )}
     </Stack>
   );

@@ -14,15 +14,18 @@ import {
   Modal,
   Popover,
   Paper,
+  Progress,
   ScrollArea,
   Stack,
   Text,
   Textarea,
   TextInput,
+  Tooltip,
   UnstyledButton,
 } from "@mantine/core";
 import {
   IconAt,
+  IconCircleCheck,
   IconCheck,
   IconClipboardCheck,
   IconFile,
@@ -32,7 +35,7 @@ import {
   IconPlus,
   IconSend2,
   IconSlash,
-  IconSparkles,
+  IconCpu,
   IconTerminal2,
   IconUser,
   IconX,
@@ -45,8 +48,10 @@ import { lerImagemDoProjeto, listarDiretorio, restaurarArquivos } from "../api/p
 import { listarSkills, type SkillInfo } from "../api/skills";
 import { cancelarExecucao, decidirPlano, iniciarExecucao, ouvirRunEvent, salvarImagemColada } from "../api/run";
 import { lerPerfil } from "../api/settings";
-import { FERRAMENTAS, type Agent, type FileChange, type FileEntry, type ProjectInfo, type RunEvent } from "../api/types";
+import { FERRAMENTAS, type Agent, type FileChange, type FileEntry, type ProjectInfo, type RunEvent, type WorkflowTask } from "../api/types";
 import { listarAgentes } from "../api/agents";
+import { lerPadroesAgente } from "../api/settings";
+import { AgentAvatarGlyph } from "./agentAvatars";
 import { useT, useTextoDoAviso, useTextoDoErro } from "./i18n";
 import type { ReactNode } from "react";
 import type { CSSProperties } from "react";
@@ -56,10 +61,13 @@ interface Props {
   projetoAtual: ProjectInfo | null;
   chatOnly: boolean;
   compact?: boolean;
+  disableThreads?: boolean;
   threadViewId?: string | null;
+  externalRunning?: boolean;
   extraContext?: string;
   messages: ChatMessage[];
   setMessages: Dispatch<SetStateAction<ChatMessage[]>>;
+  tasks?: WorkflowTask[];
 }
 
 interface PedidoEnfileirado { request: string; selectedAgentId?: string; chatOnly: boolean; planMode: boolean; attachments: string[]; threadId: string; runId: string }
@@ -70,10 +78,10 @@ function agruparThreads(messages: ChatMessage[]) {
     if (message.role === "user" && !message.threadId) {
       threads.push({ id: message.id ?? `legacy-${index}`, messages: [message] });
     } else {
-      const id = message.threadId ?? threads.at(-1)?.id ?? `legacy-${index}`;
+      const id = message.threadId ?? threads.at(-1)?.id;
+      if (!id) continue;
       const thread = threads.find((item) => item.id === id);
       if (thread) thread.messages.push(message);
-      else threads.push({ id, messages: [message] });
     }
   }
   return threads;
@@ -109,7 +117,43 @@ function textoVisivelDaResposta(text: string): string {
     .trim();
 }
 
-function formatarInline(text: string, temProjeto: boolean): ReactNode[] {
+function textoComMencoes(text: string, agents: Agent[], comoBadge = false): ReactNode[] {
+  if (agents.length === 0 || !text.includes("@")) return [text];
+  const mencoes: { start: number; end: number; agent: Agent }[] = [];
+  for (const agent of [...agents].sort((a, b) => b.name.length - a.name.length)) {
+    const escapedName = agent.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const regex = new RegExp(`(^|[\\s([{"'])@${escapedName}(?=$|[\\s.,!?;:)\\]}"'])`, "gi");
+    for (const match of text.matchAll(regex)) {
+      const start = (match.index ?? 0) + match[1].length;
+      const end = start + match[0].length - match[1].length;
+      if (!mencoes.some((mencao) => start < mencao.end && end > mencao.start)) mencoes.push({ start, end, agent });
+    }
+  }
+  mencoes.sort((a, b) => a.start - b.start);
+  const partes: ReactNode[] = [];
+  let cursor = 0;
+  for (const [index, mencao] of mencoes.entries()) {
+    if (mencao.start < cursor) continue;
+    if (mencao.start > cursor) partes.push(text.slice(cursor, mencao.start));
+    const rotulo = `@${text.slice(mencao.start + 1, mencao.end)}`;
+    partes.push(
+      comoBadge ? (
+        <Badge key={`agent-${mencao.start}-${index}`} size="sm" variant="light" color="blue" tt="none" style={{ verticalAlign: "middle" }}>
+          {rotulo}
+        </Badge>
+      ) : (
+        <span key={`agent-${mencao.start}-${index}`} className="chat-agent-pill chat-message-agent-pill" title={mencao.agent.name}>
+          {rotulo}
+        </span>
+      ),
+    );
+    cursor = mencao.end;
+  }
+  if (cursor < text.length) partes.push(text.slice(cursor));
+  return partes;
+}
+
+function formatarInline(text: string, temProjeto: boolean, agents: Agent[] = []): ReactNode[] {
   // Capture links even when the model inserts spaces inside `file://` or the path.
   const partes = text.split(/(!?\[[^\]]*\]\([^\n]*?\)|`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|\*[^*]+\*|_[^_]+_|\[[^\]]+\]\([^)]+\))/gi);
   return partes.map((part, index) => {
@@ -138,10 +182,16 @@ function formatarInline(text: string, temProjeto: boolean): ReactNode[] {
         return <ImagemDoProjeto key={index} path={fileUrl.replace(/^\.\//, "").replace(/[?#].*$/, "")} />;
       }
     }
-    if (part.startsWith("`") && part.endsWith("`")) return <code key={index}>{part.slice(1, -1)}</code>;
-    if ((part.startsWith("**") && part.endsWith("**")) || (part.startsWith("__") && part.endsWith("__"))) return <strong key={index}>{part.slice(2, -2)}</strong>;
+    if (part.startsWith("`") && part.endsWith("`")) {
+      const inner = part.slice(1, -1);
+      if (agents.some((agent) => `@${agent.name}`.toLowerCase() === inner.trim().toLowerCase())) {
+        return <Fragment key={index}>{textoComMencoes(inner, agents, true)}</Fragment>;
+      }
+      return <code key={index}>{inner}</code>;
+    }
+    if ((part.startsWith("**") && part.endsWith("**")) || (part.startsWith("__") && part.endsWith("__"))) return <strong key={index}>{textoComMencoes(part.slice(2, -2), agents, true)}</strong>;
     if (part.startsWith("~~") && part.endsWith("~~")) return <del key={index}>{part.slice(2, -2)}</del>;
-    if ((part.startsWith("*") && part.endsWith("*")) || (part.startsWith("_") && part.endsWith("_"))) return <em key={index}>{part.slice(1, -1)}</em>;
+    if ((part.startsWith("*") && part.endsWith("*")) || (part.startsWith("_") && part.endsWith("_"))) return <em key={index}>{textoComMencoes(part.slice(1, -1), agents, true)}</em>;
     const link = part.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
     if (link) {
       if (/^file:\/\//i.test(link[2]) && /\.(png|jpe?g|gif|webp|bmp|avif)(?:\?.*)?$/i.test(link[2])) {
@@ -150,7 +200,7 @@ function formatarInline(text: string, temProjeto: boolean): ReactNode[] {
       const allowed = /^(https?:\/\/|mailto:)/i.test(link[2]);
       return allowed ? <a key={index} href={link[2]} target="_blank" rel="noreferrer" onClick={(event) => { event.preventDefault(); void invoke("open_external_url", { url: link[2] }).catch(() => {}); }}>{link[1]}</a> : part;
     }
-    return part;
+    return <Fragment key={index}>{textoComMencoes(part, agents, true)}</Fragment>;
   });
 }
 
@@ -219,8 +269,13 @@ function MiniaturaAnexo({ path, tamanho = 120, projeto = false }: { path: string
   return <ImagemCarregavel source={path} alt={path.split(/[\\/]/).at(-1) ?? "Imagem anexada"} escopo={projeto || !absoluto ? "projeto" : "externa"} miniatura={tamanho === 120} tamanho={tamanho} />;
 }
 
-function TextoFormatado({ text, temProjeto }: { text: string; temProjeto: boolean }) {
-  const linhas = textoVisivelDaResposta(text).split("\n");
+function TextoFormatado({ text, temProjeto, agents = [] }: { text: string; temProjeto: boolean; agents?: Agent[] }) {
+  const linhas = textoVisivelDaResposta(text).replace(/\r\n?/g, "\n").split("\n");
+  const ehSeparadorTabela = (linha: string) =>
+    /^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(linha)
+    || /^\s*\|\s*:?-{2,}:?\s*\|\s*$/.test(linha);
+  const ehInicioTabela = (i: number) =>
+    i + 1 < linhas.length && linhas[i].includes("|") && ehSeparadorTabela(linhas[i + 1]);
   const blocos: ReactNode[] = [];
   let index = 0;
   while (index < linhas.length) {
@@ -237,7 +292,7 @@ function TextoFormatado({ text, temProjeto }: { text: string; temProjeto: boolea
     const heading = line.match(/^\s{0,3}(#{1,6})\s+(.+)$/);
     if (heading) {
       const level = Math.min(heading[1].length, 4);
-      const content = formatarInline(heading[2], temProjeto);
+      const content = formatarInline(heading[2], temProjeto, agents);
       if (level === 1) blocos.push(<h2 key={index}>{content}</h2>);
       else if (level === 2) blocos.push(<h3 key={index}>{content}</h3>);
       else if (level === 3) blocos.push(<h4 key={index}>{content}</h4>);
@@ -253,16 +308,16 @@ function TextoFormatado({ text, temProjeto }: { text: string; temProjeto: boolea
     if (/^\s*>/.test(line)) {
       const quote: string[] = [];
       while (index < linhas.length && /^\s*>/.test(linhas[index])) quote.push(linhas[index++].replace(/^\s*>\s?/, ""));
-      blocos.push(<blockquote key={`quote-${index}`}>{quote.map((value, i) => <Fragment key={i}>{formatarInline(value, temProjeto)}{i < quote.length - 1 && <br />}</Fragment>)}</blockquote>);
+      blocos.push(<blockquote key={`quote-${index}`}>{quote.map((value, i) => <Fragment key={i}>{formatarInline(value, temProjeto, agents)}{i < quote.length - 1 && <br />}</Fragment>)}</blockquote>);
       continue;
     }
-    if (/^\s*\|/.test(line) && index + 1 < linhas.length && /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(linhas[index + 1])) {
+    if (ehInicioTabela(index)) {
       const cells = (value: string) => value.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
       const headers = cells(line);
       index += 2;
       const rows: string[][] = [];
-      while (index < linhas.length && /^\s*\|/.test(linhas[index])) rows.push(cells(linhas[index++]));
-      blocos.push(<Box className="chat-table-wrap" key={`table-${index}`}><table><thead><tr>{headers.map((cell, i) => <th key={i}>{formatarInline(cell, temProjeto)}</th>)}</tr></thead><tbody>{rows.map((row, rowIndex) => <tr key={rowIndex}>{headers.map((_, i) => <td key={i}>{formatarInline(row[i] ?? "", temProjeto)}</td>)}</tr>)}</tbody></table></Box>);
+      while (index < linhas.length && linhas[index].trim() && linhas[index].includes("|")) rows.push(cells(linhas[index++]));
+      blocos.push(<Box className="chat-table-wrap" key={`table-${index}`}><table><thead><tr>{headers.map((cell, i) => <th key={i}>{formatarInline(cell, temProjeto, agents)}</th>)}</tr></thead><tbody>{rows.map((row, rowIndex) => <tr key={rowIndex}>{headers.map((_, i) => <td key={i}>{formatarInline(row[i] ?? "", temProjeto, agents)}</td>)}</tr>)}</tbody></table></Box>);
       continue;
     }
     const unordered = line.match(/^\s*[-*+]\s+(.+)$/);
@@ -280,7 +335,7 @@ function TextoFormatado({ text, temProjeto }: { text: string; temProjeto: boolea
           index += 1;
         }
       }
-      const content = items.map((item, i) => <li key={i}>{formatarInline(item, temProjeto)}</li>);
+      const content = items.map((item, i) => <li key={i}>{formatarInline(item, temProjeto, agents)}</li>);
       blocos.push(isOrdered ? <ol key={`list-${index}`}>{content}</ol> : <ul key={`list-${index}`}>{content}</ul>);
       continue;
     }
@@ -288,17 +343,9 @@ function TextoFormatado({ text, temProjeto }: { text: string; temProjeto: boolea
     const paragraph: string[] = [];
     // Tabelas válidas já foram tratadas acima. Uma barra vertical em texto comum não
     // pode interromper o parágrafo, senão o loop não avança e trava a janela.
-    while (index < linhas.length && linhas[index].trim() && !/^\s*(#{1,6}\s|```|>|[-*+]\s+|\d+[.)]\s+)/.test(linhas[index])) paragraph.push(linhas[index++]);
-    // Parseie o parágrafo como um fluxo único: respostas podem quebrar um Markdown
-    // de imagem entre linhas, inclusive dentro do caminho file://.
-    const marcadorDeQuebra = "\u0000AGORK_BREAK\u0000";
-    const textoDoParagrafo = paragraph.map((value, i) => {
-      const quebraExplicita = /(?: {2,}|\\)$/.test(value);
-      const texto = value.replace(/(?: {2,}|\\)$/, "");
-      return `${texto}${i < paragraph.length - 1 ? quebraExplicita ? marcadorDeQuebra : " " : ""}`;
-    }).join("");
-    const partesDoParagrafo = textoDoParagrafo.split(marcadorDeQuebra);
-    blocos.push(<p key={`p-${index}`}>{partesDoParagrafo.map((parte, i) => <Fragment key={i}>{formatarInline(parte, temProjeto)}{i < partesDoParagrafo.length - 1 && <br />}</Fragment>)}</p>);
+    while (index < linhas.length && linhas[index].trim() && !ehInicioTabela(index) && !/^\s*(#{1,6}\s|```|>|[-*+]\s+|\d+[.)]\s+)/.test(linhas[index])) paragraph.push(linhas[index++]);
+    const partesDoParagrafo = paragraph.map((value) => value.replace(/(?: {2,}|\\)$/, ""));
+    blocos.push(<p key={`p-${index}`}>{partesDoParagrafo.map((parte, i) => <Fragment key={i}>{formatarInline(parte, temProjeto, agents)}{i < partesDoParagrafo.length - 1 && <br />}</Fragment>)}</p>);
   }
   return <div className="chat-formatted">{blocos}</div>;
 }
@@ -368,7 +415,55 @@ function ChangesCard({ changes, onUndo }: { changes: FileChange[]; onUndo: () =>
   );
 }
 
-export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadViewId = null, extraContext = "", messages, setMessages }: Props) {
+function usuarioPediuThread(texto: string): boolean {
+  return /\b(criar|crie|nova|abrir|abra)\s+(uma\s+)?thread\b|^\/thread\b/i.test(texto.trim());
+}
+
+function limiteContextoModelo(model?: string | null): number {
+  const m = (model ?? "").toLowerCase();
+  if (!m) return 128_000;
+  // Sufixo explícito de janela (ex.: ":1m", "-1m", "256k")
+  if (/(?:^|[-_/:])1m(?:$|[-_/:])/.test(m)) return 1_000_000;
+  if (/(?:^|[-_/:])2m(?:$|[-_/:])/.test(m)) return 2_000_000;
+  // NVIDIA Nemotron (3 / 3.5 Super, Ultra, Nano têm janela de 1M)
+  if (m.includes("nemotron-3") || m.includes("nemotron-super") || m.includes("nemotron-ultra")) return 1_000_000;
+  if (m.includes("nemotron")) return 128_000;
+  // Google Gemini
+  if (m.includes("gemini-1.5-pro")) return 2_000_000;
+  if (m.includes("gemini")) return 1_000_000;
+  // Anthropic Claude
+  if (m.includes("claude")) return 200_000;
+  // OpenAI
+  if (m.includes("gpt-4.1")) return 1_000_000;
+  if (m.includes("gpt-5") || m.includes("gpt-6")) return 400_000;
+  if (m.includes("o3") || m.includes("o4") || m.includes("o1") || m.includes("codex")) return 200_000;
+  if (m.includes("gpt-4o") || m.includes("gpt-4-turbo")) return 128_000;
+  // Meta Llama
+  if (m.includes("llama-4")) return 1_000_000;
+  if (m.includes("llama-3.1") || m.includes("llama-3.2") || m.includes("llama-3.3")) return 128_000;
+  // Qwen
+  if (m.includes("qwen3") || m.includes("qwen-3")) return 262_144;
+  if (m.includes("qwen")) return 128_000;
+  // xAI Grok
+  if (m.includes("grok-4-fast")) return 2_000_000;
+  if (m.includes("grok-4") || m.includes("grok-3")) return 256_000;
+  // Mistral / Devstral / Codestral
+  if (m.includes("devstral") || m.includes("codestral") || m.includes("mistral-large")) return 256_000;
+  if (m.includes("mistral")) return 128_000;
+  // Kimi / MiniMax / DeepSeek / GLM
+  if (m.includes("minimax")) return 1_000_000;
+  if (m.includes("kimi-k2") || m.includes("kimi")) return 256_000;
+  if (m.includes("deepseek") || m.includes("glm-4")) return 128_000;
+  return 128_000;
+}
+
+function formatarTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
+}
+
+export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, tasks = [] }: Props) {
   const t = useT();
   const textoDoErro = useTextoDoErro();
   // O ouvinte de eventos da execução é registrado uma vez; lê o tradutor atual por aqui.
@@ -387,6 +482,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
   const [projectFiles, setProjectFiles] = useState<FileEntry[]>([]);
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
+  const [defaultChatAgentId, setDefaultChatAgentId] = useState<string | null>(null);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   const [activeChatAgentId, setActiveChatAgentId] = useState<string | null>(null);
   const [threadAbertaId, setThreadAbertaId] = useState<string | null>(null);
@@ -394,15 +490,21 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
   const [atividadeAberta, setAtividadeAberta] = useState(false);
   const [imagemAtividade, setImagemAtividade] = useState<string | null>(null);
   const threadEmExecucao = useRef<string | null>(null);
+  const runEmExecucao = useRef<string | null>(null);
   const chatOnlyExecucao = useRef(false);
-  const [running, setRunning] = useState(false);
-  const [atividadeExecucao, setAtividadeExecucao] = useState<{ titulo: string; detalhe?: string } | null>(null);
+  const [running, setRunning] = useState(externalRunning);
+  const [atividadeExecucao, setAtividadeExecucao] = useState<{ titulo: string; detalhe?: string } | null>(
+    externalRunning ? { titulo: "Agente trabalhando…" } : null
+  );
+  const [arquivosEmEdicao, setArquivosEmEdicao] = useState<string[]>([]);
   const [eventsReady, setEventsReady] = useState(false);
   const [profile, setProfile] = useState<{ name: string; avatar: string }>({ name: "", avatar: "" });
   const [error, setError] = useState<string | null>(null);
   const [suggestion, setSuggestion] = useState<"file" | "skill" | null>(null);
   const [suggestionIndex, setSuggestionIndex] = useState(0);
   const [pendingPlan, setPendingPlan] = useState<string | null>(null);
+  const [pendingStepApproval, setPendingStepApproval] = useState(false);
+  const [pendingApprovalId, setPendingApprovalId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState("");
   const [deciding, setDeciding] = useState(false);
   const [taskFormOpen, setTaskFormOpen] = useState(false);
@@ -430,23 +532,128 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
   const composerNeedsRender = useRef(false);
   const agentsRenderedInComposer = useRef(agents);
   const composicaoTecladoAtiva = useRef(false);
+  const scrollViewportRef = useRef<HTMLDivElement>(null);
   const fimDoHistorico = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    fimDoHistorico.current?.scrollIntoView({ block: "end", behavior: "smooth" });
-  }, [messages, running]);
+    const viewport = scrollViewportRef.current;
+    if (viewport) {
+      requestAnimationFrame(() => {
+        viewport.scrollTop = viewport.scrollHeight;
+      });
+    }
+    fimDoHistorico.current?.scrollIntoView({ block: "end" });
+  }, [messages, running, atividadeExecucao, arquivosEmEdicao, pendingPlan, threadViewId]);
   useEffect(() => {
-    if (compact) return;
+    const sincronizarAprovacao = (event: Event) => {
+      const detail = (event as CustomEvent<{ plan: string; stepApproval: boolean; approvalId: string } | null>).detail;
+      if (!detail) {
+        setPendingPlan(null);
+        setPendingStepApproval(false);
+        setPendingApprovalId(null);
+        setFeedback("");
+      } else {
+        setPendingPlan(detail.plan);
+        setPendingStepApproval(detail.stepApproval);
+        setPendingApprovalId(detail.approvalId);
+      }
+    };
+    window.addEventListener("agork:approval-state", sincronizarAprovacao);
+    return () => window.removeEventListener("agork:approval-state", sincronizarAprovacao);
+  }, []);
+
+  useEffect(() => {
+    if (!threadViewId) return;
+    if (externalRunning) {
+      setRunning(true);
+      setAtividadeExecucao((atual) => atual ?? { titulo: "Agente trabalhando…" });
+    } else if (!runEmExecucao.current) {
+      setRunning(false);
+      setAtividadeExecucao(null);
+    }
+  }, [externalRunning, threadViewId]);
+
+  useEffect(() => {
+    if (!threadViewId) return;
+    const sincronizarStatusThread = (event: Event) => {
+      const detail = (event as CustomEvent<{ threadId?: string; status?: "running" | "done" | "error" }>).detail;
+      if (!detail || detail.threadId !== threadViewId) return;
+      if (detail.status === "running") {
+        setRunning(true);
+        setAtividadeExecucao((atual) => atual ?? { titulo: "Agente trabalhando…" });
+      } else if (!runEmExecucao.current) {
+        setRunning(false);
+        setAtividadeExecucao(null);
+      }
+    };
+    window.addEventListener("agork:thread-status", sincronizarStatusThread);
+    return () => window.removeEventListener("agork:thread-status", sincronizarStatusThread);
+  }, [threadViewId]);
+
+  useEffect(() => {
+    if (compact && threadViewId !== null) return;
     const abrirAtividade = () => setAtividadeAberta(true);
     const fecharThread = () => setThreadAbertaId(null);
+    const anunciarInicioTarefa = (event: Event) => {
+      const { detail } = event as CustomEvent<{ threadId: string; taskId: string; agentId: string; agentName: string; title: string }>;
+      if (!detail?.threadId || !detail.title) return;
+      const taskKey = `tarefa:${detail.taskId}`;
+      atualizarMensagensAtuais.current((current) => {
+        if (current.some((message) => message.id === taskKey)) return current;
+        return [...current, {
+          id: taskKey,
+          threadId: detail.threadId,
+          role: "assistant",
+          text: `Iniciando tarefa: **${detail.title}**`,
+          name: detail.agentName,
+          agentId: detail.agentId,
+        }];
+      });
+    };
+    const anunciarFimTarefa = (event: Event) => {
+      const { detail } = event as CustomEvent<{ threadId: string; taskId: string; agentId: string; agentName: string; title: string; closingLog?: string }>;
+      if (!detail?.threadId || !detail.title) return;
+      const taskKey = `tarefa:${detail.taskId}:concluida`;
+      atualizarMensagensAtuais.current((current) => {
+        if (current.some((message) => message.id === taskKey)) return current;
+        const jaTemRespostaSubstancial = current.some(
+          (message) => message.threadId === detail.threadId && message.agentId === detail.agentId && message.role === "assistant" && !message.id?.startsWith("tarefa:") && message.text.trim().length > 40,
+        );
+        if (jaTemRespostaSubstancial) return current;
+        const resumo = detail.closingLog?.trim()
+          ? detail.closingLog.trim()
+          : `Concluí a tarefa **${detail.title}**. Verifique as alterações e me avise se precisar de ajustes.`;
+        return [...current, {
+          id: taskKey,
+          threadId: detail.threadId,
+          role: "assistant",
+          text: resumo,
+          name: detail.agentName,
+          agentId: detail.agentId,
+        }];
+      });
+    };
     window.addEventListener("agork:activity-open", abrirAtividade);
     window.addEventListener("agork:thread-close", fecharThread);
+    window.addEventListener("agork:thread-agent-started", anunciarInicioTarefa);
+    window.addEventListener("agork:thread-agent-finished", anunciarFimTarefa);
+    const limparAprovacao = () => {
+      setPendingPlan(null);
+      setPendingApprovalId(null);
+      setFeedback("");
+    };
+    window.addEventListener("agork:approval-decided", limparAprovacao);
     return () => {
       window.removeEventListener("agork:activity-open", abrirAtividade);
       window.removeEventListener("agork:thread-close", fecharThread);
+      window.removeEventListener("agork:thread-agent-started", anunciarInicioTarefa);
+      window.removeEventListener("agork:thread-agent-finished", anunciarFimTarefa);
+      window.removeEventListener("agork:approval-decided", limparAprovacao);
     };
-  }, [compact]);
+  }, [compact, threadViewId]);
   const selectedAgent = agents.find((agent) => agent.id === selectedAgentId) ?? null;
-  const threads = agruparThreads(messages);
+  const threads = disableThreads
+    ? messages.map((m, idx) => ({ id: m.id ?? `msg-${idx}`, root: m, replies: [] as ChatMessage[], messages: [m] }))
+    : agruparThreads(messages);
   const threadAberta = threads.find((thread) => thread.id === threadAbertaId);
   const alteracoesRecentes = [...messages].reverse().flatMap((message) => message.changes?.map((change) => ({ change, threadId: message.threadId ?? message.id })) ?? []);
   const imagensRecentes = [...messages].reverse().flatMap((message) => message.images?.filter((image) => image.root === "chat" || image.root === "attachment" || image.root === projetoAtual?.root).map((image) => ({ ...image, threadId: message.threadId ?? message.id })) ?? []);
@@ -460,20 +667,29 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
   const avatarVisual = (message: ChatMessage, size = 28) => {
     const avatar = avatarDaMensagem(message);
     const agent = agenteDaMensagem(message);
-    const builtIn = avatar && !avatar.startsWith("data:image/")
-      ? ({ robot: "🤖", fox: "🦊", owl: "🦉", cat: "🐱", astronaut: "👩‍🚀", alien: "👽", plant: "🌱", lightning: "⚡️" } as Record<string, string>)[avatar]
-      : undefined;
-    return <Avatar size={size} radius="xl" color={message.role === "user" ? "blue" : "grape"} src={avatar?.startsWith("data:image/") ? avatar : undefined}>
+    return <Avatar size={size} radius="xl" color={message.role === "user" ? "blue" : "gray"} src={avatar?.startsWith("data:image/") ? avatar : undefined}>
       {message.role === "user"
-        ? message.name?.trim().slice(0, 1).toUpperCase() || <IconUser size={Math.round(size * 0.55)} />
+        ? message.name?.trim().slice(0, 1).toUpperCase() || <IconUser size={Math.round(size * 0.55)} stroke={1.5} />
         : agent
-          ? builtIn ?? message.name?.trim().slice(0, 1).toUpperCase()
-          : <IconSparkles size={Math.round(size * 0.55)} />}
+          ? <AgentAvatarGlyph id={avatar} size={Math.round(size * 0.55)} />
+          : <IconCpu size={Math.round(size * 0.55)} stroke={1.5} />}
     </Avatar>;
   };
 
   useEffect(() => {
-    listarAgentes().then(setAgents).catch(() => setAgents([]));
+    let mounted = true;
+    const refreshAgentsAndDefaults = () => {
+      listarAgentes().then((list) => { if (mounted) setAgents(list); }).catch(() => { if (mounted) setAgents([]); });
+      lerPadroesAgente().then((defaults) => { if (mounted) setDefaultChatAgentId(defaults.chatAgentId ?? null); }).catch(() => { if (mounted) setDefaultChatAgentId(null); });
+    };
+    refreshAgentsAndDefaults();
+    window.addEventListener("agork:agent-defaults-updated", refreshAgentsAndDefaults);
+    window.addEventListener("agork:agents-updated", refreshAgentsAndDefaults);
+    return () => {
+      mounted = false;
+      window.removeEventListener("agork:agent-defaults-updated", refreshAgentsAndDefaults);
+      window.removeEventListener("agork:agents-updated", refreshAgentsAndDefaults);
+    };
   }, []);
 
   useEffect(() => {
@@ -539,51 +755,147 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
     const acrescentar = (texto: string, separador = "\n") =>
       atualizarMensagensAtuais.current((current) => {
         const activeId = mensagemAgenteAtual.current;
-        const activeIndex = activeId ? current.findIndex((message) => message.id === activeId) : -1;
+        let activeIndex = activeId ? current.findIndex((message) => message.id === activeId) : -1;
+        if (activeIndex < 0 && agenteExecucaoAtual.current) {
+          for (let i = current.length - 1; i >= 0; i -= 1) {
+            if (current[i].role === "assistant" && current[i].name === agenteExecucaoAtual.current && !current[i].text.trim()) {
+              activeIndex = i;
+              mensagemAgenteAtual.current = current[i].id ?? null;
+              break;
+            }
+          }
+        }
         if (activeIndex >= 0) {
           return current.map((message, index) => index === activeIndex
             ? { ...message, text: `${message.text}${message.text ? separador : ""}${texto}` }
             : message);
         }
-        return [...current, { id: crypto.randomUUID(), threadId: threadEmExecucao.current ?? undefined, role: "assistant", text: texto, name: "Agork" }];
+        const fallbackThreadId = !chatOnlyAtual.current
+          ? (threadEmExecucao.current ?? [...current].reverse().find((m) => m.role === "user" && !m.threadId)?.id ?? [...current].reverse().find((m) => m.threadId)?.threadId)
+          : threadEmExecucao.current ?? undefined;
+        if (!chatOnlyAtual.current && !fallbackThreadId) return current;
+        return [...current, { id: crypto.randomUUID(), threadId: fallbackThreadId, role: "assistant", text: texto, name: "Agork" }];
       });
+    let deltasPendentes = "";
+    let textoDeltaDoAgente = "";
+    let frameDelta: number | null = null;
+    const flushDeltas = () => {
+      if (frameDelta !== null) {
+        cancelAnimationFrame(frameDelta);
+        frameDelta = null;
+      }
+      if (!deltasPendentes) return;
+      const texto = deltasPendentes;
+      deltasPendentes = "";
+      acrescentar(texto, "");
+    };
     ouvirRunEvent((event: RunEvent) => {
+      if (event.runId && runEmExecucao.current && event.runId !== runEmExecucao.current) return;
       if (event.kind === "log" || event.kind === "text-delta") {
         // Só troca o estado quando o título muda: deltas chegam em rajada e não devem re-renderizar à toa.
         const titulo = `${agenteExecucaoAtual.current ?? "O agente"} está respondendo`;
         setAtividadeExecucao((atual) => atual?.titulo === titulo ? atual : { titulo });
-        // Logs são blocos completos, separados por quebra de linha; deltas são pedaços da mesma frase.
-        acrescentar(event.text, event.kind === "log" ? "\n" : "");
+        // Agrupa deltas por frame; logs completos preservam a ordem e a separação por linha.
+        if (event.kind === "text-delta") {
+          textoDeltaDoAgente += event.text;
+          deltasPendentes += event.text;
+          if (frameDelta === null) {
+            frameDelta = requestAnimationFrame(() => {
+              frameDelta = null;
+              flushDeltas();
+            });
+          }
+        } else {
+          flushDeltas();
+          // Alguns CLIs emitem o texto completo depois dos deltas do mesmo turno.
+          // Suprima apenas a repetição integral; blocos distintos continuam visíveis.
+          if (textoDeltaDoAgente === event.text) {
+            textoDeltaDoAgente = "";
+          } else {
+            acrescentar(event.text, "\n");
+          }
+        }
       } else if (event.kind === "notice") {
+        flushDeltas();
         acrescentar(textoDoAvisoAtual.current(event));
       } else if (event.kind === "agent") {
+        flushDeltas();
+        textoDeltaDoAgente = "";
         agenteExecucaoAtual.current = event.name;
         setAtividadeExecucao({ titulo: `${event.name} está trabalhando` });
         const messageId = crypto.randomUUID();
         mensagemAgenteAtual.current = messageId;
         atualizarMensagensAtuais.current((current) => [...current, { id: messageId, threadId: threadEmExecucao.current ?? undefined, role: "assistant", text: "", agentId: event.id, name: event.name, avatar: avatarGuardavel(event.avatar), model: event.model, tool: event.tool, agentRole: event.role }]);
       } else if (event.kind === "tool-use") {
+        flushDeltas();
         const agenteAtivo = agenteExecucaoAtual.current;
         setAtividadeExecucao({ titulo: agenteAtivo ? `${agenteAtivo} está usando ${event.name}` : `Executando ${event.name}`, detalhe: event.summary || undefined });
+        const caminhoEditado = /^(?:edit|write|multiedit|notebookedit|file_change|apply_patch|replace_file_content|write_to_file|patch|str_replace)$/i.test(event.name.trim())
+          ? event.summary.trim()
+          : "";
+        if (caminhoEditado) {
+          setArquivosEmEdicao((atual) => (atual.includes(caminhoEditado) ? atual : [...atual, caminhoEditado]));
+        }
         atualizarMensagensAtuais.current((current) => {
           const last = current.at(-1);
           if (!last || last.role !== "assistant") return current;
           return [...current.slice(0, -1), { ...last, tools: [...(last.tools ?? []), { name: event.name, summary: event.summary }] }];
         });
+      } else if (event.kind === "usage") {
+        flushDeltas();
+        atualizarMensagensAtuais.current((current) => {
+          const alvoId = mensagemAgenteAtual.current;
+          let idx = alvoId ? current.findIndex((item) => item.id === alvoId) : -1;
+          if (idx >= 0 && event.tool && current[idx]?.tool && current[idx]?.tool !== event.tool) {
+            idx = -1;
+          }
+          if (idx < 0 && event.tool) {
+            for (let i = current.length - 1; i >= 0; i -= 1) {
+              const item = current[i];
+              if (item.role === "assistant" && item.tool === event.tool && (!threadEmExecucao.current || item.threadId === threadEmExecucao.current)) {
+                idx = i;
+                break;
+              }
+            }
+          }
+          if (idx < 0) {
+            for (let i = current.length - 1; i >= 0; i -= 1) {
+              const item = current[i];
+              if (item.role === "assistant" && (!threadEmExecucao.current || item.threadId === threadEmExecucao.current)) {
+                idx = i;
+                break;
+              }
+            }
+          }
+          if (idx < 0 || current[idx]?.role !== "assistant") return current;
+          const alvo = current[idx];
+          const anterior = alvo.usage ?? { inputTokens: 0, outputTokens: 0 };
+          return current.map((item, i) => i === idx ? {
+            ...item,
+            usage: {
+              inputTokens: event.mode === "delta" ? anterior.inputTokens + event.inputTokens : event.inputTokens,
+              outputTokens: event.mode === "delta" ? anterior.outputTokens + event.outputTokens : event.outputTokens,
+            },
+          } : item);
+        });
       } else if (event.kind === "approval") {
-        setAtividadeExecucao({ titulo: "Aguardando sua aprovação", detalhe: "Revise o plano para a execução continuar." });
-        if (!chatOnlyAtual.current) {
-          invoke<string>("save_plan", { content: event.plan }).then((path) => {
-            window.dispatchEvent(new CustomEvent("agork:plan-open", { detail: path }));
-          }).catch((failure) => setError(textoDoErroAtual.current(failure)));
-        }
+        flushDeltas();
+        setPendingApprovalId(event.approvalId);
+        setAtividadeExecucao({
+          titulo: event.stepApproval ? "Aguardando autorização do especialista" : "Aguardando sua aprovação",
+          detalhe: event.stepApproval ? "Autorize o agente a iniciar a tarefa." : "Revise o plano para a execução continuar.",
+        });
+        setPendingStepApproval(Boolean(event.stepApproval));
         setPendingPlan(event.plan);
         setFeedback("");
       } else if (event.kind === "task-update") {
         // A lista de tarefas acompanha este evento no nível do app.
+      } else if (event.kind === "tasks-awaiting-release") {
+        // A liberação é controlada pela aba de tarefas no nível do app.
       } else if (event.kind === "node-started" || event.kind === "node-finished") {
+        flushDeltas();
         if (event.kind === "node-started") {
-          mensagemAgenteAtual.current = null;
+          setArquivosEmEdicao([]);
         }
         const nomeEtapa = event.nodeId.replace(/^(?:papel|agente):/, "");
         const agentId = event.kind === "node-started" ? event.agentId : null;
@@ -594,10 +906,17 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
             : `Etapa concluída: ${nomeAgenteEtapa ?? nomeEtapa}`,
         });
       } else {
+        flushDeltas();
         setPendingPlan(null);
         setAtividadeExecucao(null);
+        setArquivosEmEdicao([]);
         agenteExecucaoAtual.current = null;
         mensagemAgenteAtual.current = null;
+        if (threadEmExecucao.current) {
+          window.dispatchEvent(new CustomEvent("agork:thread-status", {
+            detail: { threadId: threadEmExecucao.current, status: event.status === "completed" ? "completed" : "idle" },
+          }));
+        }
         if (event.status === "completed" && imagensAntesDaExecucao.current) {
           const { root, paths: anteriores, chatOnly: chatDireto, threadId: threadFinalizado, runId } = imagensAntesDaExecucao.current;
           imagensAntesDaExecucao.current = null;
@@ -642,6 +961,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
           if (event.warnings.length > 0) texto += ` ${traduzir("(avisos: {warnings})", { warnings: event.warnings.join("; ") })}`;
           atualizarMensagensAtuais.current((current) => [...current, { id: crypto.randomUUID(), threadId: threadEmExecucao.current ?? undefined, role: "assistant", text: texto, name: "Agork", changes: changes.length ? changes : undefined }]);
         }
+        if (!event.runId || runEmExecucao.current === event.runId) runEmExecucao.current = null;
         proximoDaFilaRef.current();
       }
     })
@@ -659,6 +979,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
     return () => {
       cancelado = true;
       unlisten?.();
+      flushDeltas();
     };
   }, [threadViewId]);
 
@@ -812,23 +1133,31 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
 
   const renderDraftComposer = (value: string) => {
     const fragment = document.createDocumentFragment();
+    let valorRenderizado = value;
+    for (const agent of [...agents].sort((a, b) => b.name.length - a.name.length)) {
+      const escapedName = agent.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      valorRenderizado = valorRenderizado.replace(
+        new RegExp(`(^|\\s)@${escapedName}(?=$|\\s|[,!?;:.])`, "gi"),
+        (_match, prefix: string) => `${prefix}[[agent:${agent.id}]]`,
+      );
+    }
     const regex = /\[\[agent:([^\]]+)\]\]/g;
     let ultimo = 0;
-    for (const match of value.matchAll(regex)) {
+    for (const match of valorRenderizado.matchAll(regex)) {
       const index = match.index ?? 0;
-      if (index > ultimo) fragment.append(document.createTextNode(value.slice(ultimo, index)));
+      if (index > ultimo) fragment.append(document.createTextNode(valorRenderizado.slice(ultimo, index)));
       const agent = agents.find((candidate) => candidate.id === match[1]);
       if (agent) {
         const pill = document.createElement("span");
         pill.className = "chat-agent-pill";
         pill.dataset.agentId = agent.id;
         pill.contentEditable = "false";
-        pill.textContent = `${agent.avatar && !agent.avatar.startsWith("data:") ? ({ robot: "🤖", fox: "🦊", owl: "🦉", cat: "🐱", astronaut: "👩‍🚀", alien: "👽", plant: "🌱", lightning: "⚡️" } as Record<string, string>)[agent.avatar] ?? "" : ""} ${agent.name}`;
+        pill.textContent = `@${agent.name}`;
         fragment.append(pill);
       } else fragment.append(document.createTextNode(`@${match[1]}`));
       ultimo = index + match[0].length;
     }
-    if (ultimo < value.length) fragment.append(document.createTextNode(value.slice(ultimo)));
+    if (ultimo < valorRenderizado.length) fragment.append(document.createTextNode(valorRenderizado.slice(ultimo)));
     return fragment;
   };
 
@@ -871,6 +1200,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
   };
 
   iniciarPedidoRef.current = async (prompt, agentId, isChatOnly, isPlanMode, attachments, runId = crypto.randomUUID()) => {
+    runEmExecucao.current = runId;
     imagensAntesDaExecucao.current = isChatOnly
       ? { root: "chat", paths: new Set((await invoke<FileEntry[]>("list_chat_images")).map((image) => image.path)), chatOnly: true, threadId: threadEmExecucao.current, runId }
       : projetoAtual
@@ -880,6 +1210,11 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
       ? "Responda como uma conversa direta. Não crie um plano de execução nem aguarde aprovação, a menos que o usuário peça claramente para planejar."
       : "";
     const contextualPrompt = [extraContextAtual.current, instructions, prompt].filter(Boolean).join("\n\n");
+    if (threadEmExecucao.current) {
+      window.dispatchEvent(new CustomEvent("agork:thread-status", {
+        detail: { threadId: threadEmExecucao.current, status: "running" },
+      }));
+    }
     await iniciarExecucao(contextualPrompt, agentId, isChatOnly, isPlanMode, attachments, threadEmExecucao.current ?? undefined, runId);
   };
 
@@ -887,23 +1222,48 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
     const next = filaExecucao.current.shift();
       if (!next) {
       threadEmExecucao.current = null;
+        runEmExecucao.current = null;
       setRunning(false);
       setAtividadeExecucao(null);
       return;
     }
-    const historico = mensagensAtuais.current.filter((message) => message.id === next.threadId || message.threadId === next.threadId)
-        .filter((message) => message.role === "user" || (message.role === "assistant" && ((message.name !== t("Agork") && message.text.trim()) || message.images?.length)))
-        .map((message) => {
-          const imagens = message.images?.map((image) => {
-            if (image.root === "chat" || image.path.startsWith("/")) return image.path;
-            if (image.root === "attachment" && projetoAtual) return `${projetoAtual.root}/${image.path}`;
-            return `${image.root}/${image.path}`;
-          }) ?? [];
-          const origem = message.role === "user" ? "Imagens originais anexadas" : "Imagens geradas nesta resposta";
-          const anexos = imagens.length ? `\n${origem}:\n${imagens.map((path) => `- ${path}`).join("\n")}` : "";
-          return `${message.role === "user" ? message.name || profile.name || t("Você") : message.name || t("Agork")}:\n${message.text}${anexos}`;
-        })
-        .join("\n\n");
+    const mensagensThread = mensagensAtuais.current
+      .filter((message) => message.id === next.threadId || message.threadId === next.threadId)
+      .filter((message) => message.role === "user" || (message.role === "assistant" && ((message.name !== t("Agork") && message.text.trim()) || message.images?.length)));
+    const limitarTrecho = (texto: string, limite: number) => {
+      if (texto.length <= limite) return texto;
+      const ponta = Math.floor((limite - 40) / 2);
+      return `${texto.slice(0, ponta)}\n…[trecho omitido]…\n${texto.slice(-ponta)}`;
+    };
+    const selecionadas = mensagensThread.length > 11
+      ? [mensagensThread[0], ...mensagensThread.slice(-10)]
+      : mensagensThread;
+    const partesHistorico = selecionadas.map((message, idx) => {
+      const imagens = message.images?.map((image) => {
+        if (image.root === "chat" || image.path.startsWith("/")) return image.path;
+        if (image.root === "attachment" && projetoAtual) return `${projetoAtual.root}/${image.path}`;
+        return `${image.root}/${image.path}`;
+      }) ?? [];
+      const origem = message.role === "user" ? "Imagens originais anexadas" : "Imagens geradas nesta resposta";
+      const anexos = imagens.length ? `\n${origem}:\n${imagens.map((path) => `- ${path}`).join("\n")}` : "";
+      const textoLimitado = limitarTrecho(message.text, idx === 0 ? 2000 : 1800);
+      return `${message.role === "user" ? message.name || profile.name || t("Você") : message.name || t("Agork")}:\n${textoLimitado}${anexos}`;
+    });
+    if (mensagensThread.length > 11 && partesHistorico.length > 1) {
+      partesHistorico.splice(1, 0, `…[${mensagensThread.length - 11} mensagens intermediárias omitidas]…`);
+    }
+    let totalChars = 0;
+    const blocosFinais: string[] = [];
+    for (let i = partesHistorico.length - 1; i >= 0; i -= 1) {
+      const parte = partesHistorico[i];
+      if (totalChars + parte.length > 12000 && blocosFinais.length > 0) {
+        blocosFinais.unshift("…[mensagens antigas omitidas para manter o contexto enxuto]…");
+        break;
+      }
+      blocosFinais.unshift(parte);
+      totalChars += parte.length;
+    }
+    const historico = blocosFinais.join("\n\n");
     const anexosDaConversa = mensagensAtuais.current
       .filter((message) => message.id === next.threadId || message.threadId === next.threadId)
       .flatMap((message) => message.attachments ?? []);
@@ -925,6 +1285,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
     setAtividadeExecucao({ titulo: "Iniciando agente…", detalhe: next.attachments.length ? `Preparando ${next.attachments.length} arquivo(s) anexado(s)` : undefined });
     void iniciarPedidoRef.current(prompt, next.selectedAgentId, next.chatOnly, next.planMode, [...new Set([...next.attachments, ...anexosDaConversa, ...imagensDaConversa])], next.runId).catch((failure) => {
       filaExecucao.current = [];
+      if (runEmExecucao.current === next.runId) runEmExecucao.current = null;
       setRunning(false);
       setAtividadeExecucao(null);
       setError(textoDoErroAtual.current(failure));
@@ -932,18 +1293,23 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
   };
 
   // Responde à aprovação pendente. Reprovar exige comentário, que volta ao primeiro agente.
-  const decide = async (approved: boolean) => {
-    const comment = feedback.trim();
+  const decide = async (approved: boolean, overrideComment?: string) => {
+    const comment = (overrideComment ?? feedback).trim();
     if (!approved && !comment) return;
+    if (!pendingApprovalId) return;
     setDeciding(true);
     try {
-      await decidirPlano(approved, comment);
+      await decidirPlano(approved, comment, pendingApprovalId);
       const threadId = threadEmExecucao.current;
-      const texto = approved ? t("Plano aprovado.") : `${t("Plano reprovado:")}\n${comment}`;
+      const ehEntrevista = Boolean(pendingPlan?.trimStart().startsWith("[PERGUNTAS]"));
+      const texto = approved ? t("Plano aprovado.") : ehEntrevista ? comment : `${t("Plano reprovado:")}\n${comment}`;
       setMessages((current) => [...current, { id: crypto.randomUUID(), threadId: threadId ?? undefined, role: "user", text: texto, avatar: avatarGuardavel(profile.avatar), name: profile.name }]);
       setPendingPlan(null);
+      setPendingStepApproval(false);
+      setPendingApprovalId(null);
       setFeedback("");
       setError(null);
+      window.dispatchEvent(new CustomEvent("agork:approval-state", { detail: null }));
     } catch (e) {
       setError(textoDoErro(e));
     } finally {
@@ -955,7 +1321,9 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
     const draftAtual = override?.text ?? draftRef.current;
     if (threadViewId && !override) {
       if (!draftAtual.trim() && files.length === 0) return;
-      window.dispatchEvent(new CustomEvent("agork:thread-send", { detail: { threadId: threadViewId, text: draftAtual, attachments: files } }));
+      window.dispatchEvent(new CustomEvent("agork:thread-send", {
+        detail: { threadId: threadViewId, text: draftAtual, attachments: [...files] },
+      }));
       atualizarDraft("", true);
       setFiles([]);
       return;
@@ -963,15 +1331,29 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
     const parentThreadId = override?.threadId ?? threadRespostaId;
     const text = textoDoDraft(draftAtual).trim();
     if (!text && (override ? !override.attachments?.length : files.length === 0)) return;
+    if (pendingPlan !== null && text && !override?.direct) {
+      const ehEntrevista = pendingPlan.trimStart().startsWith("[PERGUNTAS]");
+      const normalizado = text.toLowerCase().replace(/[.!?]+$/g, "").trim();
+      const ehAprovacao = !ehEntrevista && /^(?:aprovar|aprovado|aprovo|ok|sim|pode seguir|seguir|confirmo|approve|approved|yes)$/i.test(normalizado);
+      if (!override) {
+        atualizarDraft("", true);
+        setFiles([]);
+      }
+      await decide(ehAprovacao, ehAprovacao ? "" : text);
+      return;
+    }
     if (!projetoAtual && !chatOnly) {
       setError(t("Abra um projeto antes de enviar uma mensagem."));
       return;
     }
     const mentionedAgent = agents.find((agent) => new RegExp(`(?:^|\\s)@${agent.name.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&")}(?=$|\\s|[,!?;:.])`, "i").test(text));
     const referencedAgentIds = agentesDoDraft(draftAtual);
-    const targetAgentId = override?.selectedAgentId ?? referencedAgentIds.at(-1) ?? mentionedAgent?.id ?? selectedAgentId ?? (chatOnly ? activeChatAgentId ?? (agents.length === 1 ? agents[0].id : undefined) : undefined) ?? undefined;
+    const contextoThread = parentThreadId ? messages.filter((message) => message.id === parentThreadId || message.threadId === parentThreadId) : [];
+    const agenteDaThread = [...contextoThread].reverse().find((message) => message.role === "assistant" && message.agentId)?.agentId;
+    const validDefaultChatAgentId = defaultChatAgentId && agents.some((agent) => agent.id === defaultChatAgentId) ? defaultChatAgentId : undefined;
+    const targetAgentId = override?.selectedAgentId ?? referencedAgentIds.at(-1) ?? mentionedAgent?.id ?? (chatOnly ? agenteDaThread : undefined) ?? selectedAgentId ?? (chatOnly ? activeChatAgentId ?? validDefaultChatAgentId ?? (agents.length === 1 ? agents[0].id : undefined) : undefined) ?? undefined;
     if (chatOnly && !targetAgentId) {
-      setError(t("Use @ para marcar o agente com quem deseja conversar."));
+      setError(t("Use @ para marcar um agente ou defina o agente padrão do chat em Configurações > Agentes."));
       return;
     }
     if (chatOnly && targetAgentId) {
@@ -980,12 +1362,12 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
     }
     const anexos = override ? [...(override.attachments ?? [])] : [...files];
     const request = [text, anexos.length ? `\n\n${t("Arquivos anexados:")}\n${anexos.map((file) => `- ${file}`).join("\n")}` : ""].join("").trim();
-    // Conversas independentes são diretas; tarefas no workspace seguem o workflow:
-    // planejamento, aprovação humana e execução pelo próximo agente configurado.
-    const usarPlano = override?.direct ? false : !chatOnly;
+    // Perguntas e comandos operacionais respondem diretamente sem travar em aprovação de plano;
+    // o fluxo de aprovação de plano só entra quando o usuário pedir explicitamente.
+    const pediuPlano = /\b(?:plano|planej\w*|proposta|especific\w*|arquitet\w*)\b/i.test(text);
+    const usarPlano = !override?.direct && !chatOnly && pediuPlano;
     const threadId = parentThreadId ?? crypto.randomUUID();
     const runId = crypto.randomUUID();
-    const contextoThread = parentThreadId ? messages.filter((message) => message.id === threadId || message.threadId === threadId) : [];
     const anexosDaConversa = contextoThread.flatMap((message) => message.attachments ?? []);
     const imagensDaConversa = chatOnly
       ? contextoThread.flatMap((message) => message.images ?? []).filter((image) => image.root === "chat").map((image) => image.path)
@@ -998,20 +1380,88 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
       setFiles([]);
     }
     setError(null);
+    const agenteAtualObj = agenteDaThread ? agents.find((a) => a.id === agenteDaThread) : undefined;
+    const novoAgenteObj = targetAgentId ? agents.find((a) => a.id === targetAgentId) : undefined;
+    const ehTrocaDeAgenteNoDev = !chatOnly && Boolean(parentThreadId) && Boolean(agenteDaThread) && Boolean(targetAgentId) && agenteDaThread !== targetAgentId && !override?.direct;
+    const handoffPath = `.agork/handoffs/${threadId}.md`;
+    const anexosCompletos = [...new Set([...anexos, ...anexosDaConversa, ...imagensDaConversa])];
+
+    if (ehTrocaDeAgenteNoDev && agenteAtualObj && novoAgenteObj) {
+      setMessages((current) => [
+        ...current,
+        {
+          id: crypto.randomUUID(),
+          threadId,
+          role: "assistant",
+          text: `Preparando contexto e plano de execução para **@${novoAgenteObj.name}** assumir…`,
+          name: agenteAtualObj.name,
+          agentId: agenteAtualObj.id,
+          avatar: avatarGuardavel(agenteAtualObj.avatar),
+        },
+      ]);
+      const promptHandoff = [
+        `O usuário solicitou que @${novoAgenteObj.name} assuma esta tarefa a partir de agora.`,
+        `Antes de passar o bastão, gere o arquivo \`${handoffPath}\` no workspace contendo:`,
+        `1. **Contexto resumido:** o que já foi feito, decisões tomadas e arquivos relevantes.`,
+        `2. **Plano de execução:** os próximos passos claros para @${novoAgenteObj.name} continuar sem precisar reler o histórico.`,
+        `Pedido do usuário para a continuação: ${text}`,
+      ].join("\n\n");
+      const promptNovoAgente = [
+        `Você está assumindo esta tarefa após @${agenteAtualObj.name}.`,
+        `Leia apenas o arquivo de handoff \`${handoffPath}\` (que contém o contexto e o plano de execução preparados para você) e execute a solicitação abaixo sem reler o histórico antigo.`,
+        request,
+      ].join("\n\n");
+
+      filaExecucao.current.push({
+        request: promptHandoff,
+        selectedAgentId: agenteAtualObj.id,
+        chatOnly: false,
+        planMode: false,
+        attachments: anexosCompletos,
+        threadId,
+        runId: crypto.randomUUID(),
+      });
+      filaExecucao.current.push({
+        request: promptNovoAgente,
+        selectedAgentId: novoAgenteObj.id,
+        chatOnly: false,
+        planMode: usarPlano,
+        attachments: anexosCompletos,
+        threadId,
+        runId,
+      });
+
+      if (running) {
+        setAtividadeExecucao({ titulo: "Handoff na fila", detalhe: `${agenteAtualObj.name} preparará o contexto para ${novoAgenteObj.name}.` });
+        return;
+      }
+      setRunning(true);
+      setAtividadeExecucao({ titulo: `${agenteAtualObj.name} está preparando o handoff…`, detalhe: `Gerando ${handoffPath} para ${novoAgenteObj.name}` });
+      threadEmExecucao.current = threadId;
+      chatOnlyExecucao.current = false;
+      proximoDaFilaRef.current();
+      return;
+    }
+
     if (running) {
-      filaExecucao.current.push({ request, selectedAgentId: targetAgentId, chatOnly, planMode: usarPlano, attachments: [...new Set([...anexos, ...anexosDaConversa, ...imagensDaConversa])], threadId, runId });
+      filaExecucao.current.push({ request, selectedAgentId: targetAgentId, chatOnly, planMode: usarPlano, attachments: anexosCompletos, threadId, runId });
       setAtividadeExecucao({ titulo: "Mensagem na fila", detalhe: "A execução atual termina antes de iniciar esta solicitação." });
       return;
     }
     setRunning(true);
     setAtividadeExecucao({ titulo: "Preparando execução…", detalhe: anexos.length ? `Preparando ${anexos.length} arquivo(s) anexado(s)` : undefined });
     try {
-      const pedido = { request, selectedAgentId: targetAgentId, chatOnly, planMode: usarPlano, attachments: [...new Set([...anexos, ...anexosDaConversa, ...imagensDaConversa])], threadId, runId };
+      const pedido = { request, selectedAgentId: targetAgentId, chatOnly, planMode: usarPlano, attachments: anexosCompletos, threadId, runId };
       filaExecucao.current.push(pedido);
       threadEmExecucao.current = threadId;
       chatOnlyExecucao.current = chatOnly;
       proximoDaFilaRef.current();
     } catch (e) {
+      if (threadEmExecucao.current) {
+        window.dispatchEvent(new CustomEvent("agork:thread-status", {
+          detail: { threadId: threadEmExecucao.current, status: "idle" },
+        }));
+      }
       setRunning(false);
       setAtividadeExecucao(null);
       setError(textoDoErro(e));
@@ -1019,11 +1469,59 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
   };
 
   useEffect(() => {
-    if (compact) return;
+    const sincronizarAprovacao = (event: Event) => {
+      const detail = (event as CustomEvent<{ plan: string; stepApproval: boolean } | null>).detail;
+      if (!detail) {
+        setPendingPlan(null);
+        setPendingStepApproval(false);
+        setFeedback("");
+      } else {
+        setPendingPlan(detail.plan);
+        setPendingStepApproval(detail.stepApproval);
+      }
+    };
+    window.addEventListener("agork:approval-state", sincronizarAprovacao);
+    return () => window.removeEventListener("agork:approval-state", sincronizarAprovacao);
+  }, []);
+
+  useEffect(() => {
+    if (!threadViewId) return;
+    if (externalRunning) {
+      setRunning(true);
+      setAtividadeExecucao((atual) => atual ?? { titulo: "Agente trabalhando…" });
+    } else if (!runEmExecucao.current) {
+      setRunning(false);
+      setAtividadeExecucao(null);
+    }
+  }, [externalRunning, threadViewId]);
+
+  useEffect(() => {
+    if (!threadViewId) return;
+    const sincronizarStatusThread = (event: Event) => {
+      const detail = (event as CustomEvent<{ threadId?: string; status?: "running" | "done" | "error" }>).detail;
+      if (!detail || detail.threadId !== threadViewId) return;
+      if (detail.status === "running") {
+        setRunning(true);
+        setAtividadeExecucao((atual) => atual ?? { titulo: "Agente trabalhando…" });
+      } else if (!runEmExecucao.current) {
+        setRunning(false);
+        setAtividadeExecucao(null);
+      }
+    };
+    window.addEventListener("agork:thread-status", sincronizarStatusThread);
+    return () => window.removeEventListener("agork:thread-status", sincronizarStatusThread);
+  }, [threadViewId]);
+
+  useEffect(() => {
+    if (compact && threadViewId !== null) return;
     const enviarNaThread = (event: Event) => {
       const { threadId, text, attachments, selectedAgentId, direct } = (event as CustomEvent<{ threadId: string; text: string; attachments?: string[]; selectedAgentId?: string; direct?: boolean }>).detail ?? {};
       if (!threadId || (!text?.trim() && !attachments?.length)) return;
       setThreadAbertaId(threadId);
+      if (threadViewId === threadId) {
+        atualizarDraft("", true);
+        setFiles([]);
+      }
       void submit({ threadId, text, attachments, selectedAgentId, direct });
     };
     window.addEventListener("agork:thread-send", enviarNaThread);
@@ -1042,7 +1540,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
           <Box>
             <Text size="sm" fw={600} mb="xs">{t("Arquivos alterados")}</Text>
             {alteracoesRecentes.length ? <Stack gap="xs">{alteracoesRecentes.map(({ change, threadId }, index) => <Paper key={`${threadId}:${change.path}:${index}`} p="sm" withBorder radius="md">
-              <Group justify="space-between" gap="sm"><Text size="sm" fw={500} truncate>{change.path}</Text><Button size="compact-xs" variant="light" onClick={() => window.dispatchEvent(new CustomEvent("agork:thread-open", { detail: threadId }))}>{t("Abrir thread")}</Button></Group>
+              <Group justify="space-between" gap="sm"><Text size="sm" fw={500} truncate>{change.path}</Text>{!disableThreads && <Button size="compact-xs" variant="light" onClick={() => window.dispatchEvent(new CustomEvent("agork:thread-open", { detail: threadId }))}>{t("Abrir thread")}</Button>}</Group>
               <Group gap="xs" mt={4}><Text size="xs" c="green">+{change.additions}</Text><Text size="xs" c="red">-{change.deletions}</Text></Group>
               {change.diffAvailable !== false && <Box component="pre" className="chat-diff-code chat-activity-diff">{linhasDoDiff(change.original, change.updated).slice(0, 24).map((line, lineIndex) => <div key={lineIndex} className={`chat-diff-line chat-diff-line--${line.tipo}`}>{line.tipo === "adicionada" ? "+ " : line.tipo === "removida" ? "− " : "  "}{line.texto || " "}</div>)}</Box>}
             </Paper>)}</Stack> : <Text size="sm" c="dimmed">{t("Nenhum arquivo alterado ainda.")}</Text>}
@@ -1066,20 +1564,115 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
         </Stack>
       </Modal>
       <Modal opened={imagemAtividade !== null} onClose={() => setImagemAtividade(null)} title={imagemAtividade?.split(/[\\/]/).at(-1)} size="xl" centered><Box className="chat-activity-image-full">{imagemAtividade && <ImagemCarregavel source={imagemAtividade} alt={imagemAtividade.split(/[\\/]/).at(-1) ?? "Imagem"} escopo={messages.some((message) => message.images?.some((image) => image.path === imagemAtividade && image.root === projetoAtual?.root)) ? "projeto" : "externa"} />}</Box></Modal>
-      <ScrollArea className="chat-central__history" type="auto" offsetScrollbars>
+      {(() => {
+        const threadAtivaId = threadViewId ?? threadRespostaId;
+        const mensagensContexto = chatOnly
+          ? messages
+          : threadAtivaId
+            ? messages.filter((m) => m.id === threadAtivaId || m.threadId === threadAtivaId)
+            : [];
+        const ultimoAgenteMsg = [...mensagensContexto].reverse().find((m) => m.role === "assistant")
+          ?? [...messages].reverse().find((m) => m.role === "assistant");
+        const agenteAtivo = selectedAgent ?? (ultimoAgenteMsg ? agenteDaMensagem(ultimoAgenteMsg) : undefined);
+        const modeloAtivo = agenteAtivo?.model ?? ultimoAgenteMsg?.model;
+        const limite = limiteContextoModelo(modeloAtivo);
+        const ultimoUsage = [...mensagensContexto].reverse().find((m) => m.role === "assistant" && m.usage && (m.usage.inputTokens > 0 || m.usage.outputTokens > 0))?.usage;
+        const estimativaChars = mensagensContexto.reduce((acc, m) => acc + (m.text?.length ?? 0), 0);
+        const contextoAtual = ultimoUsage ? ultimoUsage.inputTokens + ultimoUsage.outputTokens : Math.ceil(estimativaChars / 4);
+        const pct = Math.min(100, Math.round((contextoAtual / limite) * 100));
+        const corBarra = pct >= 90 ? "red" : pct >= 75 ? "orange" : "blue";
+        return (
+          <Group
+            h={44}
+            justify="space-between"
+            align="center"
+            px="md"
+            gap="sm"
+            wrap="nowrap"
+            style={{
+              borderBottom: "1px solid var(--mantine-color-default-border)",
+              flexShrink: 0,
+            }}
+          >
+            <Group gap="xs" align="center" wrap="nowrap" miw={0}>
+              <Text size="xs" fw={600} lh={1} truncate="end">{agenteAtivo?.name ?? t("Chat")}</Text>
+              {modeloAtivo && (
+                <Badge size="xs" variant="light" color="gray" radius="xl" tt="none" style={{ fontFamily: "var(--mantine-font-family-monospace)" }}>
+                  {modeloAtivo}
+                </Badge>
+              )}
+            </Group>
+            <Popover position="bottom-end" shadow="md" radius="md" withArrow width={260}>
+              <Popover.Target>
+                <Tooltip label={`Contexto: ${pct}% — clique para detalhes`} withinPortal>
+                  <UnstyledButton
+                    aria-label={`Contexto: ${pct}%`}
+                    style={{ display: "flex", alignItems: "center", padding: "6px 2px", cursor: "pointer", flexShrink: 0 }}
+                  >
+                    <Box w={84} h={7} style={{ borderRadius: 999, background: "var(--mantine-color-default-border)", overflow: "hidden" }}>
+                      <Box h="100%" style={{ width: `${pct}%`, borderRadius: 999, background: `var(--mantine-color-${corBarra}-6)`, transition: "width 180ms ease" }} />
+                    </Box>
+                  </UnstyledButton>
+                </Tooltip>
+              </Popover.Target>
+              <Popover.Dropdown p="sm">
+                <Stack gap={6}>
+                  <Group justify="space-between" wrap="nowrap">
+                    <Text size="xs" fw={600}>Janela de contexto</Text>
+                    <Badge size="xs" variant="light" color={corBarra}>{pct}%</Badge>
+                  </Group>
+                  <Box w="100%" h={6} style={{ borderRadius: 999, background: "var(--mantine-color-default-border)", overflow: "hidden" }}>
+                    <Box h="100%" style={{ width: `${pct}%`, borderRadius: 999, background: `var(--mantine-color-${corBarra}-6)` }} />
+                  </Box>
+                  <Group justify="space-between" gap="xs">
+                    <Text size="xs" c="dimmed">Uso atual</Text>
+                    <Text size="xs" ff="monospace">{formatarTokens(contextoAtual)} / {formatarTokens(limite)}</Text>
+                  </Group>
+                  {ultimoUsage && (
+                    <Group justify="space-between" gap="xs">
+                      <Text size="xs" c="dimmed">Última rodada</Text>
+                      <Text size="xs" ff="monospace">
+                        {formatarTokens(ultimoUsage.inputTokens)} in · {formatarTokens(ultimoUsage.outputTokens)} out
+                      </Text>
+                    </Group>
+                  )}
+                  <Group justify="space-between" gap="xs">
+                    <Text size="xs" c="dimmed">Escopo</Text>
+                    <Text size="xs">{chatOnly ? "Chat" : threadAtivaId ? "Thread ativa" : "Nova thread"}</Text>
+                  </Group>
+                  <Group justify="space-between" gap="xs">
+                    <Text size="xs" c="dimmed">Mensagens</Text>
+                    <Text size="xs" ff="monospace">{mensagensContexto.length}</Text>
+                  </Group>
+                  {modeloAtivo && (
+                    <Group justify="space-between" gap="xs" wrap="nowrap">
+                      <Text size="xs" c="dimmed">Modelo</Text>
+                      <Text size="xs" ff="monospace" truncate="end" maw={165}>{modeloAtivo}</Text>
+                    </Group>
+                  )}
+                </Stack>
+              </Popover.Dropdown>
+            </Popover>
+          </Group>
+        );
+      })()}
+      <ScrollArea className="chat-central__history" type="auto" offsetScrollbars viewportRef={scrollViewportRef}>
         {messages.length === 0 ? (
           <Stack className="chat-central__welcome" align="center" gap="sm">
-            <Avatar size={52} radius="xl" color="blue" variant="light"><IconSparkles size={24} /></Avatar>
+            <Avatar size={52} radius="xl" color="gray" variant="light"><IconCpu size={24} stroke={1.5} /></Avatar>
             <Text size="xl" fw={600}>{t("Em que posso ajudar?")}</Text>
             <Text size="sm" c="dimmed" ta="center">{t("Descreva uma tarefa. Use @ para incluir arquivos e / para chamar uma skill.")}</Text>
           </Stack>
         ) : (
           <Stack className="chat-central__messages" gap="lg">
-            {(threadViewId
-              ? messages.map((message, index) => ({ thread: { id: threadViewId, messages: [message] }, message, index }))
+            {(threadViewId || chatOnly
+              ? messages
+                  .map((message, index) => ({ thread: { id: message.threadId ?? message.id ?? `msg-${index}`, messages: [message] }, message, index }))
+                  .filter(({ message }) => message.role !== "assistant" || Boolean(message.text.trim() || message.tools?.length || message.images?.length || message.changes?.length))
               : threads.map((thread) => ({ thread, message: thread.messages[0], index: messages.indexOf(thread.messages[0]) })))
               .map(({ thread, message, index }) => {
-              const replies = threadViewId ? [] : thread.messages.slice(1);
+              const mostrarBotaoThread = !threadViewId && !disableThreads && (!chatOnly || (message.role === "user" && usuarioPediuThread(message.text)));
+              const replies = (threadViewId || chatOnly) ? [] : thread.messages.slice(1);
               const aberta = threadAbertaId === thread.id;
               const agent = agenteDaMensagem(message);
               const model = message.model ?? agent?.model;
@@ -1089,8 +1682,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
               const avatarContent = avatarVisual(message);
               return (
               <Paper component="blockquote" key={index} className={`chat-message chat-message--${message.role}`}>
-                <Group justify="space-between" gap={6} mb={6}>
-                  <Group gap={6}>
+                <Box className="chat-message__avatar">
                   {agent ? (
                     <Popover position="bottom-start" shadow="md" radius="md" withArrow>
                       <Popover.Target>
@@ -1111,15 +1703,50 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
                       </Popover.Dropdown>
                     </Popover>
                   ) : avatarContent}
-                  <Text size="xs" c="dimmed">{message.role === "user" ? message.name || t("Você") : message.name || t("Agork")}</Text>
+                </Box>
+                <Box className="chat-message__body">
+                  <Group className="chat-message__meta" justify="space-between" gap={8} mb={4} wrap="nowrap">
+                    <Text size="xs" fw={600} c="var(--mantine-color-text)">
+                      {message.role === "user" ? message.name || t("Você") : message.name || t("Agork")}
+                    </Text>
+                    <Group className="chat-message__actions" gap={6} wrap="nowrap">
+                      {message.role === "assistant" && message.usage && (message.usage.inputTokens > 0 || message.usage.outputTokens > 0) && (() => {
+                        const total = message.usage.inputTokens + message.usage.outputTokens;
+                        const compacto = total >= 1000 ? `${(total / 1000).toFixed(1)}k tok` : `${total} tok`;
+                        return (
+                          <Tooltip
+                            label={t("Entrada: {input} · Saída: {output} · Total: {total} tokens", {
+                              input: message.usage.inputTokens.toLocaleString(),
+                              output: message.usage.outputTokens.toLocaleString(),
+                              total: total.toLocaleString(),
+                            })}
+                            withinPortal
+                          >
+                            <Badge size="xs" variant="light" color="gray" tt="none">{compacto}</Badge>
+                          </Tooltip>
+                        );
+                      })()}
+                      <ActionIcon variant="subtle" color="red" size="sm" aria-label={t("Excluir mensagem")} onClick={() => {
+                        const excluirEmCascata = !threadViewId || message.id === threadViewId;
+                        setMessages((current) => current.filter((item, messageIndex) => excluirEmCascata
+                          ? item.id !== thread.id && item.threadId !== thread.id
+                          : messageIndex !== index));
+                        if (excluirEmCascata && threadAbertaId === thread.id) {
+                          setThreadAbertaId(null);
+                          window.dispatchEvent(new Event("agork:thread-close"));
+                        }
+                      }}>
+                        <IconTrash size={14} />
+                      </ActionIcon>
+                    </Group>
                   </Group>
-                  <ActionIcon variant="subtle" color="red" size="sm" aria-label={t("Excluir mensagem")} onClick={() => setMessages((current) => current.filter((item, messageIndex) => threadViewId && message.id === threadViewId
-                    ? item.id !== thread.id && item.threadId !== thread.id
-                    : messageIndex !== index))}>
-                    <IconTrash size={14} />
-                  </ActionIcon>
-                </Group>
-                {message.role === "assistant" ? <TextoFormatado text={message.text} temProjeto={Boolean(projetoAtual)} /> : <Text size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "break-word", wordBreak: "normal" }}>{textoVisivelDaMensagem(message.text)}</Text>}
+                  <Box className="chat-message__bubble">
+                    <TextoFormatado
+                      text={message.role === "assistant" ? message.text : textoVisivelDaMensagem(message.text)}
+                      temProjeto={Boolean(projetoAtual)}
+                      agents={agents}
+                    />
+                  </Box>
                 {message.images?.filter((image) => image.root === "attachment").map((image) => <MiniaturaAnexo key={image.path} path={image.path} />)}
                 {!chatOnly && message.changes && message.changes.length > 0 && <ChangesCard changes={message.changes} onUndo={async () => {
                   await restaurarArquivos(message.changes!);
@@ -1153,7 +1780,12 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
                     </Accordion.Item>
                   </Accordion>
                 )}
-                {!threadViewId && <Group className="chat-thread-actions">
+                {mostrarBotaoThread && <Group className="chat-thread-actions" gap="xs">
+                  {running && threadEmExecucao.current === thread.id ? (
+                    <Loader size={14} aria-label={t("In progress")} />
+                  ) : replies.some((reply) => reply.role === "assistant") ? (
+                    <IconCircleCheck size={15} color="var(--mantine-color-green-6)" aria-label={t("Completed")} />
+                  ) : null}
                   <Button size="compact-xs" variant={aberta ? "light" : "subtle"} leftSection={<IconMessageCircle size={14} />} onClick={() => {
                     if (aberta) {
                       setThreadAbertaId(null);
@@ -1165,19 +1797,49 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
                   }}>
                     {aberta ? t("Fechar thread") : t("Abrir thread")} · {replies.length}
                   </Button>
+                  {(() => {
+                    const input = thread.messages.reduce((acc, item) => acc + (item.usage?.inputTokens ?? 0), 0);
+                    const output = thread.messages.reduce((acc, item) => acc + (item.usage?.outputTokens ?? 0), 0);
+                    const total = input + output;
+                    if (total <= 0) return null;
+                    const compacto = total >= 1000 ? `${(total / 1000).toFixed(1)}k tok` : `${total} tok`;
+                    return (
+                      <Tooltip
+                        label={t("Entrada: {input} · Saída: {output} · Total: {total} tokens", {
+                          input: input.toLocaleString(),
+                          output: output.toLocaleString(),
+                          total: total.toLocaleString(),
+                        })}
+                        withinPortal
+                      >
+                        <Badge size="xs" variant="light" color="gray" tt="none">{compacto}</Badge>
+                      </Tooltip>
+                    );
+                  })()}
                   {aberta && <Button size="compact-xs" variant="subtle" leftSection={<IconArrowBackUp size={14} />} onClick={() => { setThreadRespostaId(thread.id); composerRef.current?.focus(); }}>{t("Responder nesta thread")}</Button>}
                 </Group>}
+                </Box>
               </Paper>
               );
             })}
           </Stack>
         )}
-        {running && (
-          <Group className="chat-central__activity" gap="xs" role="status" aria-live="polite">
-            <Loader size={16} color="blue" />
-            <Stack gap={0}>
+        {running && (chatOnly || disableThreads || Boolean(threadViewId)) && (
+          <Group className="chat-central__activity" gap="xs" align="flex-start" role="status" aria-live="polite">
+            <Loader size={16} color="blue" mt={2} />
+            <Stack gap={4} style={{ minWidth: 0, flex: 1 }}>
               <Text size="sm" c="dimmed">{atividadeExecucao?.titulo ?? "Iniciando agente…"}</Text>
               {atividadeExecucao?.detalhe && <Text size="xs" c="dimmed">{atividadeExecucao.detalhe}</Text>}
+              {arquivosEmEdicao.length > 0 && (
+                <Group gap={6} wrap="wrap">
+                  <Text size="xs" c="dimmed">{t("Alterando:")}</Text>
+                  {arquivosEmEdicao.map((arquivo) => (
+                    <Badge key={arquivo} size="xs" variant="light" color="blue" leftSection={<IconFile size={11} />} tt="none">
+                      {arquivo}
+                    </Badge>
+                  ))}
+                </Group>
+              )}
             </Stack>
           </Group>
         )}
@@ -1198,12 +1860,57 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
           </Group>
         )}
         {error && <Alert color="red" mb="sm" withCloseButton onClose={() => setError(null)}>{error}</Alert>}
-        {pendingPlan !== null && (
+        {!compact && !threadViewId && tasks.length > 0 && tasks.some((task) => task.status !== "pending") && (() => {
+          const concluidas = tasks.filter((task) => task.status === "completed").length;
+          const progressoMedio = Math.round(tasks.reduce((acc, task) => acc + Math.max(0, Math.min(100, task.progress)), 0) / tasks.length);
+          const corDaTarefa = (status: string) =>
+            status === "completed" ? "teal" : status === "failed" ? "red" : status === "in-progress" ? "blue" : "gray";
+          const rotuloDoStatus = (status: string) =>
+            status === "completed" ? t("Concluída") : status === "failed" ? t("Falhou") : status === "in-progress" ? t("Em andamento") : t("Pendente");
+          return (
+            <Paper className="chat-tasks-progress" p="sm" radius="lg" withBorder mb="sm">
+              <Group justify="space-between" gap="xs" mb="xs">
+                <Text size="sm" fw={600}>{t("Progresso do desenvolvimento")}</Text>
+                <Badge size="sm" variant="light" color={concluidas === tasks.length ? "teal" : "blue"}>
+                  {`${concluidas}/${tasks.length} · ${progressoMedio}%`}
+                </Badge>
+              </Group>
+              <Progress.Root size="xl" radius="md">
+                {tasks.map((task) => {
+                  const pct = Math.round(Math.max(0, Math.min(100, task.progress)));
+                  return (
+                    <Tooltip
+                      key={task.id}
+                      label={`${task.title} (${task.agentName}) — ${rotuloDoStatus(task.status)} (${pct}%)`}
+                      withinPortal
+                    >
+                      <Progress.Section
+                        value={100 / tasks.length}
+                        color={corDaTarefa(task.status)}
+                        animated={task.status === "in-progress"}
+                      >
+                        <Progress.Label>{`${task.agentName} · ${pct}%`}</Progress.Label>
+                      </Progress.Section>
+                    </Tooltip>
+                  );
+                })}
+              </Progress.Root>
+            </Paper>
+          );
+        })()}
+        {pendingPlan !== null && !pendingPlan.trimStart().startsWith("[PERGUNTAS]") && (
           <Paper className="chat-approval" p="sm" radius="lg" withBorder mb="sm">
             <Group gap="xs" mb="xs">
               <IconClipboardCheck size={18} />
-              <Text size="sm" fw={600}>{t("O plano aguarda sua aprovação")}</Text>
+              <Text size="sm" fw={600}>
+                {pendingStepApproval ? t("Autorização para iniciar tarefa") : t("O plano aguarda sua aprovação")}
+              </Text>
             </Group>
+            {pendingStepApproval && (
+              <ScrollArea.Autosize mah={240} type="auto" mb="xs">
+                <TextoFormatado text={pendingPlan} temProjeto={Boolean(projetoAtual)} agents={agents} />
+              </ScrollArea.Autosize>
+            )}
             <Textarea
               autosize
               minRows={1}
@@ -1226,10 +1933,8 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
         <Paper className="chat-composer" p="sm" radius="lg" withBorder>
           {selectedAgent && (
             <Group gap="xs" mb="xs" className="chat-agent-selection">
-              <Avatar size={28} radius="xl" color="grape" src={selectedAgent.avatar.startsWith("data:image/") ? selectedAgent.avatar : undefined}>
-                {selectedAgent.avatar && !selectedAgent.avatar.startsWith("data:image/")
-                  ? ({ robot: "🤖", fox: "🦊", owl: "🦉", cat: "🐱", astronaut: "👩‍🚀", alien: "👽", plant: "🌱", lightning: "⚡️" } as Record<string, string>)[selectedAgent.avatar] ?? selectedAgent.name.slice(0, 1)
-                  : selectedAgent.name.slice(0, 1)}
+              <Avatar size={28} radius="xl" color="gray" src={selectedAgent.avatar.startsWith("data:image/") ? selectedAgent.avatar : undefined}>
+                <AgentAvatarGlyph id={selectedAgent.avatar} size={16} />
               </Avatar>
               <Text size="xs" c="dimmed">{selectedAgent.name} · {selectedAgent.model}</Text>
               <ActionIcon size="xs" variant="subtle" color="gray" aria-label={t("Remover agente") } onClick={() => { setSelectedAgentId(null); setActiveChatAgentId(null); }}><IconX size={12} /></ActionIcon>
@@ -1252,7 +1957,12 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
             role="textbox"
             aria-multiline="true"
             data-placeholder={threadViewId ? t("Escreva uma mensagem nesta thread…") : chatOnly ? t("Escreva sua mensagem e use @ para escolher um agente…") : projetoAtual ? t("Envie uma mensagem para o Agork…") : t("Abra um projeto para começar")}
-            onInput={atualizarDraftComposer}
+            onInput={() => {
+              atualizarDraftComposer();
+              if (agents.some((agent) => new RegExp(`(?:^|\\s)@${agent.name.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&")}(?=$|\\s|[,!?;:.])`, "i").test(draftRef.current))) {
+                solicitarRenderComposer();
+              }
+            }}
             onCompositionStart={() => { composicaoTecladoAtiva.current = true; }}
             onCompositionEnd={() => {
               composicaoTecladoAtiva.current = false;
@@ -1316,16 +2026,18 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, threadVie
               </Menu>
               <Text size="xs" c="dimmed">{threadRespostaId ? `${t("Respondendo na thread")} · ${t("@ arquivos · / skills")}` : t("@ arquivos · / skills")}</Text>
             </Group>
-            {running && (
-              <ActionIcon color="red" variant="subtle" aria-label={t("Parar")} onClick={() => { filaExecucao.current = []; void cancelarExecucao().catch((e) => setError(textoDoErro(e))); }}>
-                <IconPlayerStop size={18} />
-              </ActionIcon>
-            )}
-            {(!running || hasDraft || files.length > 0) && (
-              <ActionIcon color="blue" variant="filled" aria-label={t("Enviar")} onClick={() => void submit()} disabled={(!hasDraft && files.length === 0) || !eventsReady}>
-                <IconSend2 size={18} />
-              </ActionIcon>
-            )}
+            <Group gap={6} wrap="nowrap">
+              {running && (chatOnly || disableThreads || Boolean(threadViewId)) && (
+                <ActionIcon color="red" variant="subtle" aria-label={t("Parar")} onClick={() => { filaExecucao.current = []; void cancelarExecucao().catch((e) => setError(textoDoErro(e))); }}>
+                  <IconPlayerStop size={18} />
+                </ActionIcon>
+              )}
+              {(!running || hasDraft || files.length > 0) && (
+                <ActionIcon color="blue" variant="filled" aria-label={t("Enviar")} onClick={() => void submit()} disabled={(!hasDraft && files.length === 0) || !eventsReady}>
+                  <IconSend2 size={18} />
+                </ActionIcon>
+              )}
+            </Group>
           </Group>
         </Paper>
       </Box>

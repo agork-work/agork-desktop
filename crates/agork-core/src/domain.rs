@@ -20,15 +20,18 @@ pub enum Tool {
     OpenCode,
     #[serde(rename = "deepseek")]
     DeepSeek,
+    #[serde(rename = "openai-compatible")]
+    OpenAiCompatible,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 5] = [
+    pub const ALL: [Tool; 6] = [
         Tool::ClaudeCode,
         Tool::Codex,
         Tool::Antigravity,
         Tool::OpenCode,
         Tool::DeepSeek,
+        Tool::OpenAiCompatible,
     ];
 
     /// Identificador estável usado no banco e na configuração.
@@ -39,6 +42,7 @@ impl Tool {
             Tool::Antigravity => "antigravity",
             Tool::OpenCode => "opencode",
             Tool::DeepSeek => "deepseek",
+            Tool::OpenAiCompatible => "openai-compatible",
         }
     }
 
@@ -213,9 +217,28 @@ pub struct NodeId(pub String);
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum NodeKind {
     /// Executa um agente configurado.
-    Agent { agent: AgentId },
+    Agent {
+        agent: AgentId,
+        /// Se `true`, pausa antes de executar para pedir autorização humana com o resumo da tarefa.
+        #[serde(default)]
+        require_approval: bool,
+        /// Se `true` e houver tarefas extraídas, pula este nó quando não houver tarefa atribuída a ele.
+        #[serde(default)]
+        only_if_assigned: bool,
+    },
     /// Pausa a execução até o usuário aprovar, comentar ou pedir alterações.
     HumanApproval,
+}
+
+impl NodeKind {
+    /// Cria um nó de agente com as opções padrão (`require_approval = false`, `only_if_assigned = false`).
+    pub fn agent(agent: AgentId) -> Self {
+        Self::Agent {
+            agent,
+            require_approval: false,
+            only_if_assigned: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -305,7 +328,7 @@ impl Workflow {
         }
 
         for node in &self.nodes {
-            if let NodeKind::Agent { agent } = &node.kind {
+            if let NodeKind::Agent { agent, .. } = &node.kind {
                 match agents.iter().find(|candidate| &candidate.id == agent) {
                     None => issues.push(WorkflowIssue::UnknownAgent(agent.clone())),
                     Some(found) => {
@@ -382,9 +405,7 @@ mod tests {
         let mut workflow = Workflow::new("Fluxo");
         workflow.nodes.push(Node {
             id: NodeId("n1".into()),
-            kind: NodeKind::Agent {
-                agent: agent.id.clone(),
-            },
+            kind: NodeKind::agent(agent.id.clone()),
             position: (0.0, 0.0),
         });
         let issues = workflow.issues(std::slice::from_ref(&agent));
@@ -400,9 +421,7 @@ mod tests {
         let missing = AgentId("nao-existe".into());
         workflow.nodes.push(Node {
             id: NodeId("n1".into()),
-            kind: NodeKind::Agent {
-                agent: missing.clone(),
-            },
+            kind: NodeKind::agent(missing.clone()),
             position: (0.0, 0.0),
         });
         assert_eq!(
@@ -417,9 +436,7 @@ mod tests {
         let mut workflow = Workflow::new("Fluxo");
         workflow.nodes.push(Node {
             id: NodeId("manager".into()),
-            kind: NodeKind::Agent {
-                agent: manager.id.clone(),
-            },
+            kind: NodeKind::agent(manager.id.clone()),
             position: (0.0, 0.0),
         });
         workflow.nodes.push(Node {
@@ -443,9 +460,7 @@ mod tests {
         let mut workflow = Workflow::new("Fluxo");
         workflow.nodes.push(Node {
             id: NodeId("manager".into()),
-            kind: NodeKind::Agent {
-                agent: manager.id.clone(),
-            },
+            kind: NodeKind::agent(manager.id.clone()),
             position: (0.0, 0.0),
         });
         workflow.edges.push(Edge {

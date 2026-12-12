@@ -1,14 +1,12 @@
 //! Projetos do agork: um diretório de trabalho no sistema de arquivos.
 //!
-//! Ao criar um projeto, o agork cria a pasta, o diretório `.agork/skills/` e o `AGENTS.md`
-//! padrão (sem sobrescrever um arquivo existente). Caminhos dentro do projeto nunca saem da raiz.
+//! Ao criar um projeto, o agork cria a pasta e o diretório `.agork/skills/`.
+//! Caminhos dentro do projeto nunca saem da raiz.
 
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-
-use crate::skills::ensure_default_agents_md;
 
 /// Diretório de configuração do agork dentro de cada projeto.
 pub const PROJECT_DIR: &str = ".agork";
@@ -29,6 +27,8 @@ pub struct ProjectAppearance {
     pub icon: String,
     pub color: String,
     pub chat_theme: bool,
+    #[serde(default)]
+    pub display_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
@@ -114,7 +114,6 @@ impl Project {
         fs::create_dir(&root)?;
         let root = fs::canonicalize(&root)?;
         fs::create_dir_all(root.join(PROJECT_DIR).join("skills"))?;
-        ensure_default_agents_md(&root)?;
         let git_config = load_git_config(&root);
         let appearance = load_appearance(&root);
         Ok(Project {
@@ -242,9 +241,7 @@ mod tests {
 
         assert_eq!(project.name, "meu-app");
         assert!(project.root.join(PROJECT_DIR).join("skills").is_dir());
-        let agents = fs::read_to_string(project.root.join("AGENTS.md")).expect("AGENTS.md criado");
-        assert!(!agents.contains("grill me"));
-        assert!(!agents.contains("system-design"));
+        assert!(!project.root.join("AGENTS.md").exists());
 
         fs::remove_dir_all(&parent).ok();
     }

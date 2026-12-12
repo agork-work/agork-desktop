@@ -8,7 +8,7 @@ use agork_core::{
 };
 use serde_json::Value;
 
-use crate::process::{check_status, command_for_agent, run_streaming};
+use crate::process::{check_status, command_for_agent, run_streaming_with_env};
 
 /// Tamanho máximo, em caracteres, do resumo de uma chamada de ferramenta.
 const LIMITE_RESUMO: usize = 120;
@@ -54,11 +54,17 @@ impl AgentRunner for ClaudeCodeRunner {
     ) -> Result<RunOutcome, RunError> {
         let (programa, args) = command_for_agent("claude", &build_args(request), Tool::ClaudeCode)?;
         let mut acumulador = Acumulador::default();
-        let processo = run_streaming(
+        let env_pairs: Vec<(&str, &str)> = request
+            .env_vars
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let processo = run_streaming_with_env(
             &programa,
             &args,
             &request.working_dir,
             &request.cancel,
+            &env_pairs,
             |linha| {
                 for evento in acumulador.receber(linha) {
                     // O texto sai em `TextDelta` conforme é gerado. O evento `assistant` repete
@@ -163,24 +169,9 @@ fn modo_de_permissao(modo: PermissionMode) -> &'static str {
     }
 }
 
-/// Texto de `--append-system-prompt`: o papel do agente e os nomes das skills.
-///
-/// O conteúdo completo das skills ainda não entra aqui; por enquanto só os nomes são enviados.
-/// Isso fica para uma etapa futura.
+/// Texto de `--append-system-prompt`: harness genérico, papel e skills (sem duplicação).
 fn texto_de_sistema(request: &RunRequest) -> String {
-    let mut texto = request.role.trim().to_string();
-    if !request.skills.is_empty() {
-        if !texto.is_empty() {
-            texto.push_str("\n\n");
-        }
-        texto.push_str("Skills deste agente (só os nomes por enquanto):\n");
-        for skill in &request.skills {
-            texto.push_str("- ");
-            texto.push_str(skill);
-            texto.push('\n');
-        }
-    }
-    texto.trim_end().to_string()
+    agork_core::harness::system_instructions(request)
 }
 
 /// Acumula o estado da execução enquanto as linhas chegam: id da sessão, último texto do
@@ -483,6 +474,8 @@ mod tests {
             working_dir: PathBuf::from("/projeto"),
             session_id: None,
             mcp_servers: Vec::new(),
+            env_vars: std::collections::BTreeMap::new(),
+            environment_context: None,
             cancel: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -738,6 +731,8 @@ mod tests {
                 "claude-opus-5-5",
                 "--effort",
                 "medium",
+                "--append-system-prompt",
+                agork_core::harness::BASE_HARNESS_PROMPT,
                 "--permission-mode",
                 "plan",
             ]
@@ -752,7 +747,10 @@ mod tests {
         request.skills = vec![String::from("rust-code-review")];
 
         let args = build_args(&request);
-        let sistema = "Você é o revisor.\n\nSkills deste agente (só os nomes por enquanto):\n- rust-code-review";
+        let sistema = format!(
+            "{}\n\nVocê é o revisor.\n\nSkills: rust-code-review",
+            agork_core::harness::BASE_HARNESS_PROMPT
+        );
         assert_eq!(
             args,
             vec![
@@ -771,7 +769,7 @@ mod tests {
                 "--resume",
                 "sessao-42",
                 "--append-system-prompt",
-                sistema,
+                sistema.as_str(),
                 "--permission-mode",
                 "acceptEdits",
             ]

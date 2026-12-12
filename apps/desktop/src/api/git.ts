@@ -29,6 +29,31 @@ export interface SshProfile {
 export interface GitHubRepository {
   nameWithOwner: string;
   url: string;
+  language?: string | null;
+  pushedAt?: string | null;
+  latestTag?: string | null;
+}
+
+export interface GitHubAppStatus {
+  connected: boolean;
+  login: string | null;
+  name: string | null;
+  avatarUrl: string | null;
+  clientId: string | null;
+}
+
+export interface GitHubDeviceFlowStart {
+  deviceCode: string;
+  userCode: string;
+  verificationUri: string;
+  expiresIn: number;
+  interval: number;
+}
+
+export interface GitHubDeviceFlowPoll {
+  status: "pending" | "slow_down" | "authorized" | "expired" | "error";
+  message: string | null;
+  account: GitHubAppStatus | null;
 }
 
 export interface GitHubIssue {
@@ -54,8 +79,17 @@ export interface GitHubRun {
   workflowName: string | null;
 }
 
+export interface GitSubRepo {
+  path: string;
+  name: string;
+  branch: string | null;
+  remoteRepo: string | null;
+}
+
 export interface GitHubDashboard {
   repository: GitHubRepository;
+  branch?: string | null;
+  commitsCount?: number | null;
   issues: GitHubIssue[];
   runs: GitHubRun[];
   pullRequests: GitHubPullRequest[];
@@ -122,7 +156,17 @@ export const lerConfiguracaoGit = () => invoke<GitAuthConfig>("git_auth_config")
 export const salvarConfiguracaoGit = (config: GitAuthConfig) =>
   invoke<GitAuthConfig>("save_git_auth_config", { config });
 export const escolherChaveSsh = () => invoke<string[] | null>("pick_ssh_private_key");
-export const carregarPainelGitHub = () => invoke<GitHubDashboard>("github_dashboard");
+export const carregarPainelGitHub = (subrepoPath?: string) =>
+  invoke<GitHubDashboard>("github_app_dashboard", { subrepoPath: subrepoPath && subrepoPath !== "." ? subrepoPath : null });
+export const listarSubRepositoriosGit = () => invoke<GitSubRepo[]>("github_list_subrepos");
+export const statusGitHubApp = () => invoke<GitHubAppStatus>("github_app_status");
+export const salvarTokenGitHubApp = (token: string) => invoke<GitHubAppStatus>("github_app_save_token", { token });
+export const iniciarDeviceFlowGitHub = (clientId: string) => invoke<GitHubDeviceFlowStart>("github_app_start_device_flow", { clientId });
+export const verificarDeviceFlowGitHub = (clientId: string, deviceCode: string) =>
+  invoke<GitHubDeviceFlowPoll>("github_app_poll_device_flow", { clientId, deviceCode });
+export const desconectarGitHubApp = () => invoke<void>("github_app_disconnect");
+export const criarGitHubAppNoNavegador = () =>
+  invoke<{ clientId: string; appUrl: string | null }>("github_app_create_via_manifest");
 export const carregarStatusDoRepositorio = () => invoke<GitRepositoryStatus>("git_repository_status");
 export const carregarHistoricoRepositorio = () => invoke<GitHistory>("git_repository_history");
 export const criarBranchGit = (name: string) => invoke<GitActionResult>("git_create_branch", { name });

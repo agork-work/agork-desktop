@@ -1,4 +1,4 @@
-//! Skills no formato SKILL.md: leitura, descoberta e AGENTS.md padrão.
+//! Skills no formato SKILL.md: leitura e descoberta.
 //!
 //! Uma skill é uma pasta com um arquivo `SKILL.md`: frontmatter entre linhas `---`
 //! (com `name` e `description`) seguido do corpo em markdown. Skills globais ficam em
@@ -257,40 +257,6 @@ fn read_skills_in(root: &Path, source: SkillSource) -> Vec<Skill> {
             })
         })
         .collect()
-}
-
-/// Conteúdo padrão do AGENTS.md de um projeto novo.
-pub fn default_agents_md() -> String {
-    "# AGENTS.md\n\
-\n\
-Instruções para agentes de IA neste projeto.\n\
-\n\
-## Modo de desenvolvimento\n\
-\n\
-No modo de desenvolvimento, converse com o usuário e faça alterações somente quando ele solicitar.\n\
-Para tarefas autorizadas no workspace, siga o workflow configurado: o primeiro agente prepara o plano, aguarda a aprovação do usuário e encaminha a tarefa aprovada ao próximo agente, que é responsável por implementar. Não comece a implementação durante o planejamento nem peça ao usuário para repetir a tarefa.\n\
-\n\
-Não aplique regras built-in adicionais. Skills associadas ao agente continuam ativas.\n\
-\n\
-Edite este arquivo para personalizar as instruções do projeto.\n"
-        .to_string()
-}
-
-/// Cria o AGENTS.md padrão em `project_dir` só se ele não existir.
-/// Retorna `true` se criou e `false` se já existia (nunca sobrescreve).
-pub fn ensure_default_agents_md(project_dir: &Path) -> io::Result<bool> {
-    let path = project_dir.join("AGENTS.md");
-    let mut file = match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-    {
-        Ok(file) => file,
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
-        Err(err) => return Err(err),
-    };
-    io::Write::write_all(&mut file, default_agents_md().as_bytes())?;
-    Ok(true)
 }
 
 /// Clona `repo_url` (raso) em um diretório temporário, copia as skills encontradas para
@@ -692,30 +658,6 @@ mod tests {
             Some(&teste.raiz.join("tambem-nao")),
         );
         assert!(skills.is_empty());
-    }
-
-    #[test]
-    fn default_agents_md_define_chat_com_alteracoes_sob_solicitacao() {
-        let texto = default_agents_md();
-        assert!(texto.contains("converse com o usuário"));
-        assert!(texto.contains("somente quando ele solicitar"));
-        assert!(texto.contains("Não aplique regras built-in adicionais"));
-        assert!(texto.contains("Skills associadas ao agente continuam ativas"));
-        assert!(!texto.contains("grill me"));
-        assert!(!texto.contains("system-design"));
-    }
-
-    #[test]
-    fn agents_md_e_criado_uma_vez_e_nunca_sobrescrito() {
-        let teste = Teste::novo("agents");
-        assert!(ensure_default_agents_md(&teste.raiz).expect("criar"));
-        let criado = fs::read_to_string(teste.raiz.join("AGENTS.md")).expect("ler");
-        assert_eq!(criado, default_agents_md());
-
-        teste.escrever("AGENTS.md", "conteúdo do usuário");
-        assert!(!ensure_default_agents_md(&teste.raiz).expect("segunda chamada"));
-        let depois = fs::read_to_string(teste.raiz.join("AGENTS.md")).expect("ler");
-        assert_eq!(depois, "conteúdo do usuário");
     }
 
     #[test]

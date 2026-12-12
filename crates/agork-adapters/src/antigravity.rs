@@ -50,10 +50,13 @@ impl AgentRunner for AntigravityRunner {
                 &request.mcp_servers,
             )?)
         };
-        let mcp_env = _mcp_config
+        let mut mcp_env = _mcp_config
             .as_ref()
             .map(ScopedAntigravityMcpConfig::environment)
             .unwrap_or_default();
+        for (k, v) in &request.env_vars {
+            mcp_env.push((k.as_str(), v.as_str()));
+        }
         let (programa, args) =
             command_for_agent(PROGRAMA, &build_args(request), Tool::Antigravity)?;
         let mut acumulador = Acumulador::default();
@@ -134,20 +137,9 @@ fn modo(permissao: PermissionMode) -> &'static str {
     }
 }
 
-/// Junta papel, nomes das skills e tarefa num único prompt.
+/// Monta o prompt enviado ao Antigravity usando o harness genérico do agork-core.
 fn montar_prompt(request: &RunRequest) -> String {
-    let mut partes: Vec<String> = Vec::new();
-    if !request.role.trim().is_empty() {
-        partes.push(request.role.trim().to_owned());
-    }
-    if !request.skills.is_empty() {
-        partes.push(format!(
-            "Skills deste agente (siga as instruções delas quando forem relevantes): {}.",
-            request.skills.join(", ")
-        ));
-    }
-    partes.push(request.prompt.clone());
-    partes.join("\n\n")
+    agork_core::harness::compose_prompt(request)
 }
 
 /// Interpreta uma linha NDJSON do stdout do agy. Linhas inválidas ou desconhecidas viram lista vazia.
@@ -441,6 +433,8 @@ mod tests {
             working_dir: PathBuf::from("/tmp/projeto"),
             session_id: sessao.map(str::to_owned),
             mcp_servers: Vec::new(),
+            env_vars: std::collections::BTreeMap::new(),
+            environment_context: None,
             cancel: Arc::new(AtomicBool::new(false)),
         }
     }

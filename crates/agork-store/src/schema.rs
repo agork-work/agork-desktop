@@ -42,6 +42,24 @@ const MIGRACOES: &[&str] = &[
     ",
     // Versão 3: nível de raciocínio por agente.
     "ALTER TABLE agents ADD COLUMN effort TEXT NOT NULL DEFAULT 'medium';",
+    // Versão 4: histórico e estado de execuções de workflows.
+    "
+    CREATE TABLE runs (
+        id            TEXT PRIMARY KEY NOT NULL,
+        workflow_id   TEXT NOT NULL,
+        workflow_name TEXT NOT NULL,
+        project_root  TEXT NOT NULL,
+        request_text  TEXT NOT NULL,
+        status        TEXT NOT NULL,
+        steps         INTEGER NOT NULL DEFAULT 0,
+        sessions      TEXT NOT NULL DEFAULT '{}',
+        warnings      TEXT NOT NULL DEFAULT '[]',
+        error         TEXT,
+        started_at    INTEGER NOT NULL DEFAULT (CAST(strftime('%s', 'now') AS INTEGER)),
+        finished_at   INTEGER
+    );
+    CREATE INDEX idx_runs_project_started ON runs(project_root, started_at DESC);
+    ",
 ];
 
 /// Aplica as migrações que ainda não foram aplicadas neste banco.

@@ -1,0 +1,772 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ActionIcon,
+  Alert,
+  Anchor,
+  Badge,
+  Box,
+  Button,
+  Card,
+  Center,
+  Code,
+  Group,
+  Loader,
+  Modal,
+  ScrollArea,
+  SegmentedControl,
+  SimpleGrid,
+  Stack,
+  Text,
+  TextInput,
+  Tooltip,
+} from "@mantine/core";
+import {
+  IconAlertTriangle,
+  IconCheck,
+  IconDownload,
+  IconEdit,
+  IconExternalLink,
+  IconPlus,
+  IconRefresh,
+  IconSearch,
+  IconShieldCheck,
+  IconShieldExclamation,
+  IconSparkles,
+  IconStar,
+  IconTrash,
+  IconUser,
+  IconX,
+} from "@tabler/icons-react";
+import {
+  escanearSkillsInstaladas,
+  excluirSkill,
+  instalarSkillMarketplace,
+  listarMarketplaceSkills,
+  type MarketplaceSkill,
+  type SkillInfo,
+  type SkillSecurityReport,
+} from "../api/skills";
+import { SkillEditorWorkspace, type SkillSelection } from "./SkillEditorWorkspace";
+import { useT, useTextoDoErro } from "./i18n";
+
+interface Props {
+  installedSkills: SkillInfo[];
+  editingSkill: SkillSelection | null;
+  onEditSkill: (skill: SkillSelection | null) => void;
+  onOpenNewSkillModal: () => void;
+}
+
+type ActiveTab = "explore" | "installed";
+type RegistryFilter = "all" | "skills.sh" | "clawhub.ai";
+
+function formatCompactNumber(value: number): string {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
+  return String(value);
+}
+
+export function SkillsMarketplaceWorkspace({
+  installedSkills,
+  editingSkill,
+  onEditSkill,
+  onOpenNewSkillModal,
+}: Props) {
+  const t = useT();
+  const textoDoErro = useTextoDoErro();
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>("explore");
+  const [registry, setRegistry] = useState<RegistryFilter>("all");
+  const [searchInput, setSearchInput] = useState("");
+  const [submittedQuery, setSubmittedQuery] = useState("");
+  const [installedFilter, setInstalledFilter] = useState("");
+
+  const [marketplaceItems, setMarketplaceItems] = useState<MarketplaceSkill[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [installingId, setInstallingId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ name: string; path: string } | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [securityByPath, setSecurityByPath] = useState<Record<string, SkillSecurityReport>>({});
+  const [scanningSecurity, setScanningSecurity] = useState(false);
+  const [selectedReport, setSelectedReport] = useState<SkillSecurityReport | null>(null);
+
+  const runSecurityScan = useCallback(async () => {
+    setScanningSecurity(true);
+    try {
+      const reports = await escanearSkillsInstaladas();
+      const map: Record<string, SkillSecurityReport> = {};
+      for (const report of reports) {
+        map[report.path] = report;
+      }
+      setSecurityByPath(map);
+    } catch {
+      // mantém estado anterior caso ocorra erro transitório
+    } finally {
+      setScanningSecurity(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void runSecurityScan();
+  }, [installedSkills, runSecurityScan]);
+
+  const riskyCount = useMemo(
+    () => Object.values(securityByPath).filter((r) => r.status === "danger" || r.status === "warning").length,
+    [securityByPath],
+  );
+
+  const installedByName = useMemo(() => {
+    const map = new Map<string, SkillInfo>();
+    for (const skill of installedSkills) {
+      map.set(skill.name.toLowerCase(), skill);
+    }
+    return map;
+  }, [installedSkills]);
+
+  const loadMarketplace = useCallback(async (src: RegistryFilter, q: string) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const items = await listarMarketplaceSkills(src, q);
+      setMarketplaceItems(items);
+    } catch (failure) {
+      setError(textoDoErro(failure));
+    } finally {
+      setLoading(false);
+    }
+  }, [textoDoErro]);
+
+  useEffect(() => {
+    void loadMarketplace(registry, submittedQuery);
+  }, [registry, submittedQuery, loadMarketplace]);
+
+  const handleSearchSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    setSubmittedQuery(searchInput.trim());
+  };
+
+  const handleClearSearch = () => {
+    setSearchInput("");
+    setSubmittedQuery("");
+  };
+
+  const handleInstall = async (item: MarketplaceSkill) => {
+    setInstallingId(item.id);
+    setError(null);
+    try {
+      await instalarSkillMarketplace(item);
+      window.dispatchEvent(new Event("agork:skills-updated"));
+    } catch (failure) {
+      setError(textoDoErro(failure));
+    } finally {
+      setInstallingId(null);
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setError(null);
+    try {
+      await excluirSkill(deleteTarget.path);
+      if (editingSkill?.path === deleteTarget.path) {
+        onEditSkill(null);
+      }
+      window.dispatchEvent(new Event("agork:skills-updated"));
+      setDeleteTarget(null);
+    } catch (failure) {
+      setError(textoDoErro(failure));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const filteredInstalled = useMemo(() => {
+    const q = installedFilter.trim().toLowerCase();
+    if (!q) return installedSkills;
+    return installedSkills.filter(
+      (s) => s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q),
+    );
+  }, [installedSkills, installedFilter]);
+
+  if (editingSkill) {
+    return (
+      <SkillEditorWorkspace
+        key={editingSkill.path}
+        initialSkill={editingSkill}
+        onClose={() => onEditSkill(null)}
+      />
+    );
+  }
+
+  return (
+    <Box style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+      <Box
+        px="lg"
+        py="md"
+        style={{
+          borderBottom: "1px solid var(--mantine-color-default-border)",
+          flexShrink: 0,
+        }}
+      >
+        <Group justify="space-between" align="center" wrap="wrap" gap="sm">
+          <Group gap="sm" align="center">
+            <IconSparkles size={20} />
+            <Box>
+              <Text fw={600} size="md" lh={1.2}>
+                {t("Skills Marketplace")}
+              </Text>
+              <Text size="xs" c="dimmed">
+                {t("Descubra, instale e gerencie skills de skills.sh e clawhub.ai")}
+              </Text>
+            </Box>
+          </Group>
+
+          <Group gap="sm">
+            <SegmentedControl
+              size="xs"
+              value={activeTab}
+              onChange={(val) => setActiveTab(val as ActiveTab)}
+              data={[
+                { label: t("Explorar"), value: "explore" },
+                { label: `${t("Instaladas")} (${installedSkills.length})`, value: "installed" },
+              ]}
+            />
+            <Button
+              size="xs"
+              variant="light"
+              leftSection={<IconPlus size={14} />}
+              onClick={onOpenNewSkillModal}
+            >
+              {t("Nova skill")}
+            </Button>
+          </Group>
+        </Group>
+      </Box>
+
+      {error && (
+        <Alert
+          color="red"
+          variant="light"
+          withCloseButton
+          onClose={() => setError(null)}
+          mx="lg"
+          mt="sm"
+        >
+          {error}
+        </Alert>
+      )}
+
+      {activeTab === "explore" ? (
+        <Box style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+          <Box px="lg" py="sm" style={{ flexShrink: 0 }}>
+            <form onSubmit={handleSearchSubmit}>
+              <Group gap="sm" wrap="wrap">
+                <TextInput
+                  style={{ flex: 1, minWidth: 240 }}
+                  size="sm"
+                  placeholder={t("Pesquisar skills em skills.sh e clawhub.ai...")}
+                  leftSection={<IconSearch size={15} />}
+                  rightSection={
+                    searchInput ? (
+                      <ActionIcon
+                        size="xs"
+                        variant="subtle"
+                        color="gray"
+                        onClick={handleClearSearch}
+                        aria-label={t("Limpar busca")}
+                      >
+                        <IconX size={13} />
+                      </ActionIcon>
+                    ) : null
+                  }
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.currentTarget.value)}
+                />
+                <Button type="submit" size="sm" loading={loading}>
+                  {t("Pesquisar")}
+                </Button>
+                <SegmentedControl
+                  size="xs"
+                  value={registry}
+                  onChange={(val) => setRegistry(val as RegistryFilter)}
+                  data={[
+                    { label: t("Todos"), value: "all" },
+                    { label: "skills.sh", value: "skills.sh" },
+                    { label: "clawhub.ai", value: "clawhub.ai" },
+                  ]}
+                />
+                <Tooltip label={t("Atualizar")}>
+                  <ActionIcon
+                    size="md"
+                    variant="subtle"
+                    onClick={() => void loadMarketplace(registry, submittedQuery)}
+                    disabled={loading}
+                    aria-label={t("Atualizar")}
+                  >
+                    <IconRefresh size={16} />
+                  </ActionIcon>
+                </Tooltip>
+              </Group>
+            </form>
+
+            <Group justify="space-between" mt="xs">
+              <Text size="xs" c="dimmed" fw={500}>
+                {submittedQuery
+                  ? `${t("Resultados para")} "${submittedQuery}" (${marketplaceItems.length})`
+                  : t("Top 10 skills mais populares")}
+              </Text>
+            </Group>
+          </Box>
+
+          <ScrollArea style={{ flex: 1 }} px="lg" pb="lg">
+            {loading && marketplaceItems.length === 0 ? (
+              <Center py="xl">
+                <Stack align="center" gap="xs">
+                  <Loader size="sm" />
+                  <Text size="xs" c="dimmed">
+                    {t("Carregando skills do marketplace...")}
+                  </Text>
+                </Stack>
+              </Center>
+            ) : marketplaceItems.length === 0 ? (
+              <Center py="xl">
+                <Text size="sm" c="dimmed">
+                  {t("Nenhuma skill encontrada.")}
+                </Text>
+              </Center>
+            ) : (
+              <SimpleGrid cols={{ base: 1, md: 2 }} spacing="sm">
+                {marketplaceItems.map((item, index) => {
+                  const installed =
+                    installedByName.get(item.slug.toLowerCase()) ??
+                    installedByName.get(item.name.toLowerCase());
+                  const isInstalling = installingId === item.id;
+
+                  return (
+                    <Card key={item.id} withBorder radius="md" p="md">
+                      <Stack gap="xs" h="100%" justify="space-between">
+                        <Box>
+                          <Group justify="space-between" align="flex-start" gap="xs" wrap="nowrap">
+                            <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
+                              {!submittedQuery && (
+                                <Badge size="xs" variant="filled" color="gray">
+                                  #{index + 1}
+                                </Badge>
+                              )}
+                              <Text fw={600} size="sm" truncate>
+                                {item.name}
+                              </Text>
+                            </Group>
+                            <Group gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
+                              {item.official && (
+                                <Badge size="xs" variant="light" color="teal">
+                                  Official
+                                </Badge>
+                              )}
+                              <Badge
+                                size="xs"
+                                variant="light"
+                                color={item.registry === "skills.sh" ? "blue" : "violet"}
+                              >
+                                {item.registry}
+                              </Badge>
+                            </Group>
+                          </Group>
+
+                          <Text size="xs" c="dimmed" mt={6} lineClamp={2}>
+                            {item.description || item.repo || item.slug}
+                          </Text>
+                        </Box>
+
+                        <Stack gap="xs">
+                          <Group gap="md" wrap="wrap">
+                            <Group gap={4}>
+                              <IconUser size={13} color="var(--mantine-color-dimmed)" />
+                              <Text size="xs" c="dimmed">
+                                {item.developer}
+                              </Text>
+                            </Group>
+                            <Group gap={4}>
+                              <IconDownload size={13} color="var(--mantine-color-dimmed)" />
+                              <Text size="xs" c="dimmed">
+                                {formatCompactNumber(item.installs)}
+                              </Text>
+                            </Group>
+                            {typeof item.githubStars === "number" && (
+                              <Group gap={4}>
+                                <IconStar size={13} color="var(--mantine-color-yellow-6)" />
+                                <Text size="xs" c="dimmed">
+                                  {formatCompactNumber(item.githubStars)}
+                                </Text>
+                              </Group>
+                            )}
+                            <Anchor
+                              href={item.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              size="xs"
+                              c="dimmed"
+                              style={{ display: "inline-flex", alignItems: "center", gap: 3 }}
+                            >
+                              <IconExternalLink size={12} />
+                            </Anchor>
+                          </Group>
+
+                          <Group justify="flex-end" gap="xs">
+                            {installed && installed.path ? (
+                              <>
+                                <Badge
+                                  size="sm"
+                                  variant="light"
+                                  color="green"
+                                  leftSection={<IconCheck size={12} />}
+                                >
+                                  {t("Instalada")}
+                                </Badge>
+                                <Button
+                                  size="xs"
+                                  variant="light"
+                                  leftSection={<IconEdit size={13} />}
+                                  onClick={() =>
+                                    onEditSkill({ path: installed.path!, name: installed.name })
+                                  }
+                                >
+                                  {t("Editar")}
+                                </Button>
+                                <Tooltip label={t("Excluir")}>
+                                  <ActionIcon
+                                    size="sm"
+                                    variant="subtle"
+                                    color="red"
+                                    onClick={() =>
+                                      setDeleteTarget({
+                                        name: installed.name,
+                                        path: installed.path!,
+                                      })
+                                    }
+                                    aria-label={t("Excluir")}
+                                  >
+                                    <IconTrash size={14} />
+                                  </ActionIcon>
+                                </Tooltip>
+                              </>
+                            ) : (
+                              <Button
+                                size="xs"
+                                variant="filled"
+                                leftSection={<IconDownload size={13} />}
+                                loading={isInstalling}
+                                onClick={() => void handleInstall(item)}
+                              >
+                                {t("Instalar")}
+                              </Button>
+                            )}
+                          </Group>
+                        </Stack>
+                      </Stack>
+                    </Card>
+                  );
+                })}
+              </SimpleGrid>
+            )}
+          </ScrollArea>
+        </Box>
+      ) : (
+        <Box style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+          <Box px="lg" py="sm" style={{ flexShrink: 0 }}>
+            <Group gap="sm">
+              <TextInput
+                style={{ flex: 1 }}
+                size="sm"
+                placeholder={t("Filtrar skills instaladas...")}
+                leftSection={<IconSearch size={15} />}
+                value={installedFilter}
+                onChange={(e) => setInstalledFilter(e.currentTarget.value)}
+              />
+              <Button
+                size="sm"
+                variant="light"
+                leftSection={<IconShieldCheck size={15} />}
+                loading={scanningSecurity}
+                onClick={() => void runSecurityScan()}
+              >
+                {t("Reverificar segurança")}
+              </Button>
+            </Group>
+            {riskyCount > 0 && (
+              <Alert
+                color="orange"
+                variant="light"
+                icon={<IconAlertTriangle size={16} />}
+                mt="sm"
+                py="xs"
+              >
+                <Text size="xs">
+                  {riskyCount === 1
+                    ? t("1 skill instalada apresentou alertas de segurança (comandos de download, execução ou acesso a credenciais). Clique no selo para inspecionar.")
+                    : `${riskyCount} ${t("skills instaladas apresentaram alertas de segurança. Clique no selo de cada skill para inspecionar.")}`}
+                </Text>
+              </Alert>
+            )}
+          </Box>
+
+          <ScrollArea style={{ flex: 1 }} px="lg" pb="lg">
+            {filteredInstalled.length === 0 ? (
+              <Center py="xl">
+                <Stack align="center" gap="xs">
+                  <Text size="sm" c="dimmed">
+                    {installedSkills.length === 0
+                      ? t("Nenhuma skill instalada ainda.")
+                      : t("Nenhuma skill corresponde ao filtro.")}
+                  </Text>
+                  {installedSkills.length === 0 && (
+                    <Button size="xs" variant="light" onClick={() => setActiveTab("explore")}>
+                      {t("Explorar marketplace")}
+                    </Button>
+                  )}
+                </Stack>
+              </Center>
+            ) : (
+              <SimpleGrid cols={{ base: 1, md: 2 }} spacing="sm">
+                {filteredInstalled.map((skill) => {
+                  const report = skill.path ? securityByPath[skill.path] : undefined;
+                  return (
+                    <Card key={skill.path ?? skill.name} withBorder radius="md" p="md">
+                      <Stack gap="xs" h="100%" justify="space-between">
+                        <Box>
+                          <Group justify="space-between" align="center" gap="xs" wrap="nowrap">
+                            <Text fw={600} size="sm" truncate>
+                              {skill.name}
+                            </Text>
+                            <Group gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
+                              {report && (
+                                <Tooltip label={t("Ver relatório de segurança")}>
+                                  <Badge
+                                    size="xs"
+                                    variant="light"
+                                    color={
+                                      report.status === "danger"
+                                        ? "red"
+                                        : report.status === "warning"
+                                          ? "yellow"
+                                          : "green"
+                                    }
+                                    leftSection={
+                                      report.status === "danger" ? (
+                                        <IconAlertTriangle size={11} />
+                                      ) : report.status === "warning" ? (
+                                        <IconShieldExclamation size={11} />
+                                      ) : (
+                                        <IconShieldCheck size={11} />
+                                      )
+                                    }
+                                    style={{ cursor: "pointer" }}
+                                    onClick={() => setSelectedReport(report)}
+                                  >
+                                    {report.status === "danger"
+                                      ? `${t("Risco")} (${report.findings.length})`
+                                      : report.status === "warning"
+                                        ? `${t("Atenção")} (${report.findings.length})`
+                                        : t("Segura")}
+                                  </Badge>
+                                </Tooltip>
+                              )}
+                              <Badge size="xs" variant="light" color="gray">
+                                {skill.source}
+                              </Badge>
+                            </Group>
+                          </Group>
+                          <Text size="xs" c="dimmed" mt={4} lineClamp={2}>
+                            {skill.description}
+                          </Text>
+                        </Box>
+
+                        <Group justify="flex-end" gap="xs">
+                          {skill.path && (
+                            <>
+                              {report && report.findings.length > 0 && (
+                                <Button
+                                  size="xs"
+                                  variant="light"
+                                  color={report.status === "danger" ? "red" : "yellow"}
+                                  leftSection={<IconShieldExclamation size={13} />}
+                                  onClick={() => setSelectedReport(report)}
+                                >
+                                  {t("Alertas")}
+                                </Button>
+                              )}
+                              <Button
+                                size="xs"
+                                variant="light"
+                                leftSection={<IconEdit size={13} />}
+                                onClick={() =>
+                                  onEditSkill({ path: skill.path!, name: skill.name })
+                                }
+                              >
+                                {t("Editar")}
+                              </Button>
+                              <Button
+                                size="xs"
+                                variant="subtle"
+                                color="red"
+                                leftSection={<IconTrash size={13} />}
+                                onClick={() =>
+                                  setDeleteTarget({ name: skill.name, path: skill.path! })
+                                }
+                              >
+                                {t("Excluir")}
+                              </Button>
+                            </>
+                          )}
+                        </Group>
+                      </Stack>
+                    </Card>
+                  );
+                })}
+              </SimpleGrid>
+            )}
+          </ScrollArea>
+        </Box>
+      )}
+
+      <Modal
+        opened={selectedReport !== null}
+        onClose={() => setSelectedReport(null)}
+        title={
+          selectedReport
+            ? `${t("Relatório de segurança")} — ${selectedReport.name}`
+            : t("Relatório de segurança")
+        }
+        centered
+        size="lg"
+      >
+        {selectedReport && (
+          <Stack gap="sm">
+            <Group justify="space-between" align="center">
+              <Badge
+                color={
+                  selectedReport.status === "danger"
+                    ? "red"
+                    : selectedReport.status === "warning"
+                      ? "yellow"
+                      : "green"
+                }
+                variant="light"
+              >
+                {selectedReport.status === "danger"
+                  ? t("Risco detectado")
+                  : selectedReport.status === "warning"
+                    ? t("Atenção recomendada")
+                    : t("Nenhuma vulnerabilidade encontrada")}
+              </Badge>
+              <Text size="xs" c="dimmed">
+                {selectedReport.filesScanned} {t("arquivo(s) analisado(s)")}
+              </Text>
+            </Group>
+
+            {selectedReport.findings.length === 0 ? (
+              <Alert color="green" variant="light" icon={<IconShieldCheck size={16} />}>
+                <Text size="xs">
+                  {t("Nenhum comando suspeito de download remoto, execução ofuscada ou captura de credenciais foi encontrado nesta skill.")}
+                </Text>
+              </Alert>
+            ) : (
+              <ScrollArea.Autosize mah={360}>
+                <Stack gap="xs">
+                  {selectedReport.findings.map((finding, idx) => (
+                    <Card key={`${finding.file}:${finding.line}:${idx}`} withBorder p="xs" radius="sm">
+                      <Stack gap={4}>
+                        <Group justify="space-between" gap="xs">
+                          <Group gap="xs">
+                            <Badge
+                              size="xs"
+                              color={
+                                finding.severity === "critical"
+                                  ? "red"
+                                  : finding.severity === "high"
+                                    ? "orange"
+                                    : "yellow"
+                              }
+                            >
+                              {finding.severity.toUpperCase()}
+                            </Badge>
+                            <Badge size="xs" variant="outline" color="gray">
+                              {finding.category}
+                            </Badge>
+                          </Group>
+                          <Text size="xs" c="dimmed">
+                            {finding.file}:{finding.line}
+                          </Text>
+                        </Group>
+                        <Text size="xs" fw={500}>
+                          {finding.title}
+                        </Text>
+                        <Code block style={{ fontSize: 11, whiteSpace: "pre-wrap" }}>
+                          {finding.snippet}
+                        </Code>
+                      </Stack>
+                    </Card>
+                  ))}
+                </Stack>
+              </ScrollArea.Autosize>
+            )}
+
+            <Group justify="flex-end" gap="xs" mt="xs">
+              <Button
+                size="xs"
+                variant="light"
+                leftSection={<IconEdit size={13} />}
+                onClick={() => {
+                  const target = selectedReport;
+                  setSelectedReport(null);
+                  onEditSkill({ path: target.path, name: target.name });
+                }}
+              >
+                {t("Editar skill")}
+              </Button>
+              <Button
+                size="xs"
+                variant="light"
+                color="red"
+                leftSection={<IconTrash size={13} />}
+                onClick={() => {
+                  const target = selectedReport;
+                  setSelectedReport(null);
+                  setDeleteTarget({ name: target.name, path: target.path });
+                }}
+              >
+                {t("Excluir skill")}
+              </Button>
+              <Button size="xs" variant="subtle" onClick={() => setSelectedReport(null)}>
+                {t("Fechar")}
+              </Button>
+            </Group>
+          </Stack>
+        )}
+      </Modal>
+
+      <Modal
+        opened={deleteTarget !== null}
+        onClose={() => !deleting && setDeleteTarget(null)}
+        title={t("Excluir skill")}
+        centered
+        size="sm"
+      >
+        <Stack gap="md">
+          <Text size="sm">
+            {t("Tem certeza que deseja excluir a skill")} <b>{deleteTarget?.name}</b>?
+          </Text>
+          <Group justify="flex-end" gap="xs">
+            <Button variant="subtle" onClick={() => setDeleteTarget(null)} disabled={deleting}>
+              {t("Cancelar")}
+            </Button>
+            <Button color="red" loading={deleting} onClick={() => void confirmDelete()}>
+              {t("Excluir")}
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
+    </Box>
+  );
+}

@@ -1,17 +1,20 @@
-//! Chaves de API guardadas no cofre do sistema (Keychain no macOS, Secret Service no Linux).
+//! Chaves de API guardadas em arquivo local (`~/.agork/secrets.json`) com permissão restrita (`0600`).
 //!
-//! As chaves nunca são gravadas no banco nem em arquivos do projeto. Este módulo só guarda e
-//! devolve o valor; quem chama decide quando usá-lo.
+//! Evita prompts repetitivos do Keychain do macOS em builds locais não assinados.
 
+use std::collections::BTreeMap;
 use std::fmt;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Mutex;
 
-const SERVICO: &str = "agork";
+static LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug)]
 pub enum SecretError {
     /// Nenhuma chave cadastrada para esta conta.
     NotFound,
-    /// Falha do cofre do sistema (ex.: Secret Service indisponível no Linux).
+    /// Falha ao ler ou gravar o arquivo local de segredos.
     Backend(String),
 }
 
@@ -19,83 +22,113 @@ impl fmt::Display for SecretError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SecretError::NotFound => f.write_str("chave não cadastrada"),
-            SecretError::Backend(detalhe) => write!(f, "cofre do sistema indisponível: {detalhe}"),
+            SecretError::Backend(detalhe) => write!(f, "erro no arquivo de chaves: {detalhe}"),
         }
     }
 }
 
 impl std::error::Error for SecretError {}
 
-fn entrada(conta: &str) -> Result<keyring::Entry, SecretError> {
-    keyring::Entry::new(SERVICO, conta).map_err(|erro| SecretError::Backend(erro.to_string()))
+fn secrets_path() -> Result<PathBuf, SecretError> {
+    if let Ok(custom) = std::env::var("AGORK_SECRETS_PATH") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return Ok(PathBuf::from(trimmed));
+        }
+    }
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .ok_or_else(|| SecretError::Backend("HOME não definido".to_string()))?;
+    Ok(home.join(".agork").join("secrets.json"))
 }
 
-/// Grava (ou substitui) a chave de API de um provedor. Ex.: `conta = "deepseek"`.
+fn read_all(path: &PathBuf) -> Result<BTreeMap<String, String>, SecretError> {
+    match fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text)
+            .map_err(|e| SecretError::Backend(format!("JSON inválido: {e}"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(SecretError::Backend(e.to_string())),
+    }
+}
+
+fn write_all(path: &PathBuf, map: &BTreeMap<String, String>) -> Result<(), SecretError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| SecretError::Backend(e.to_string()))?;
+    }
+    let json =
+        serde_json::to_string_pretty(map).map_err(|e| SecretError::Backend(e.to_string()))?;
+    fs::write(path, json).map_err(|e| SecretError::Backend(e.to_string()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+/// Grava (ou substitui) a chave de API de um provedor. Ex.: `conta = "openrouter"`.
 pub fn set_api_key(conta: &str, chave: &str) -> Result<(), SecretError> {
-    entrada(conta)?
-        .set_password(chave)
-        .map_err(|erro| SecretError::Backend(erro.to_string()))
+    let _guard = LOCK
+        .lock()
+        .map_err(|_| SecretError::Backend("lock envenenado".to_string()))?;
+    let path = secrets_path()?;
+    let mut map = read_all(&path)?;
+    map.insert(conta.to_string(), chave.to_string());
+    write_all(&path, &map)
 }
 
 /// Lê a chave de API de um provedor.
 pub fn get_api_key(conta: &str) -> Result<String, SecretError> {
-    match entrada(conta)?.get_password() {
-        Ok(chave) => Ok(chave),
-        Err(keyring::Error::NoEntry) => Err(SecretError::NotFound),
-        Err(erro) => Err(SecretError::Backend(erro.to_string())),
-    }
+    let _guard = LOCK
+        .lock()
+        .map_err(|_| SecretError::Backend("lock envenenado".to_string()))?;
+    let path = secrets_path()?;
+    let map = read_all(&path)?;
+    map.get(conta).cloned().ok_or(SecretError::NotFound)
 }
 
 /// Remove a chave de API de um provedor. Remover algo inexistente não é erro.
 pub fn delete_api_key(conta: &str) -> Result<(), SecretError> {
-    match entrada(conta)?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(erro) => Err(SecretError::Backend(erro.to_string())),
+    let _guard = LOCK
+        .lock()
+        .map_err(|_| SecretError::Backend("lock envenenado".to_string()))?;
+    let path = secrets_path()?;
+    let mut map = read_all(&path)?;
+    if map.remove(conta).is_some() {
+        write_all(&path, &map)?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Once;
-
-    /// Usa o armazenamento simulado do keyring, para que os testes não toquem no chaveiro real.
-    fn usar_armazenamento_simulado() {
-        static INICIO: Once = Once::new();
-        INICIO.call_once(|| {
-            keyring::set_default_credential_builder(keyring::mock::default_credential_builder())
-        });
-    }
-
-    /// Ida e volta no cofre real. Ignorado por padrão: o armazenamento simulado não persiste
-    /// entre objetos `Entry`, e o chaveiro real pede permissão ao usuário. Rode com
-    /// `cargo test -p agork-store -- --ignored` para validar no Keychain (macOS) ou Secret Service (Linux).
-    #[test]
-    #[ignore = "usa o cofre real do sistema"]
-    fn chave_gravada_volta_igual_no_cofre_real() {
-        set_api_key("teste-ida-volta", "sk-123").expect("grava");
-        assert_eq!(get_api_key("teste-ida-volta").expect("lê"), "sk-123");
-        delete_api_key("teste-ida-volta").expect("limpa");
-    }
 
     #[test]
-    fn chave_inexistente_e_not_found() {
-        usar_armazenamento_simulado();
+    fn gravar_ler_e_remover_chave_em_arquivo_local() {
+        let temp = std::env::temp_dir().join(format!(
+            "agork-secrets-test-{}.json",
+            std::process::id()
+        ));
+        std::env::set_var("AGORK_SECRETS_PATH", &temp);
+
         assert!(matches!(
             get_api_key("teste-inexistente"),
             Err(SecretError::NotFound)
         ));
-    }
 
-    #[test]
-    fn remover_chave_e_idempotente() {
-        usar_armazenamento_simulado();
-        set_api_key("teste-remover", "sk-456").expect("grava");
-        delete_api_key("teste-remover").expect("remove");
-        delete_api_key("teste-remover").expect("remover de novo não falha");
+        set_api_key("teste-conta", "sk-123").expect("grava");
+        assert_eq!(get_api_key("teste-conta").expect("lê"), "sk-123");
+
+        delete_api_key("teste-conta").expect("remove");
+        delete_api_key("teste-conta").expect("remover de novo não falha");
         assert!(matches!(
-            get_api_key("teste-remover"),
+            get_api_key("teste-conta"),
             Err(SecretError::NotFound)
         ));
+
+        let _ = fs::remove_file(&temp);
+        std::env::remove_var("AGORK_SECRETS_PATH");
     }
 }

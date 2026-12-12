@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use agork_core::Project;
-use agork_store::Store;
+use agork_store::{LocalVault, Store};
 
 use crate::erro::ErroApp;
 use crate::run::RunSession;
@@ -18,12 +18,14 @@ use crate::terminal::TerminalSession;
 /// Pasta do agork na pasta pessoal do usuário.
 const PASTA_DO_AGORK: &str = ".agork";
 const ARQUIVO_DO_BANCO: &str = "agork.db";
+const ARQUIVO_DO_VAULT: &str = "vault.enc";
 
 pub struct AppState {
     pub store: Mutex<Store>,
+    pub vault: Mutex<LocalVault>,
     pub project: Mutex<Option<Project>>,
     pub run: Mutex<Option<RunSession>>,
-    pub terminal: Mutex<Option<TerminalSession>>,
+    pub terminals: Mutex<std::collections::HashMap<String, TerminalSession>>,
     /// Motivo pelo qual o banco em disco não pôde ser usado. `Some` = banco em memória.
     pub aviso_banco: Option<String>,
 }
@@ -39,11 +41,15 @@ impl AppState {
         if let Some(aviso) = &aviso_banco {
             eprintln!("agork: {aviso}");
         }
+        let vault_path = pasta_do_agork()
+            .map(|p| p.join(ARQUIVO_DO_VAULT))
+            .unwrap_or_else(|| PathBuf::from(ARQUIVO_DO_VAULT));
         Ok(AppState {
             store: Mutex::new(store),
+            vault: Mutex::new(LocalVault::open(vault_path)),
             project: Mutex::new(None),
             run: Mutex::new(None),
-            terminal: Mutex::new(None),
+            terminals: Mutex::new(std::collections::HashMap::new()),
             aviso_banco,
         })
     }

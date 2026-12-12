@@ -80,11 +80,12 @@ pub struct Profile {
     pub name: String,
 }
 
-/// Padrões aplicados a agentes novos. Podem ser trocados em cada agente.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Padrões aplicados a agentes novos e ao chat. Podem ser trocados em cada agente.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentDefaults {
     pub tool: Option<Tool>,
     pub permission: PermissionMode,
+    pub chat_agent_id: Option<String>,
 }
 
 #[cfg(test)]

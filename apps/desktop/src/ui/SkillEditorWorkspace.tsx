@@ -7,14 +7,10 @@ import {
   Button,
   Group,
   Modal,
-  Paper,
-  ScrollArea,
   Stack,
   Text,
-  TextInput,
   Textarea,
   Tooltip,
-  UnstyledButton,
 } from "@mantine/core";
 import {
   IconBold,
@@ -24,10 +20,8 @@ import {
   IconLink,
   IconList,
   IconMessageCircle,
-  IconPlus,
   IconX,
 } from "@tabler/icons-react";
-import { criarSkillDraft, listarSkills, type SkillInfo } from "../api/skills";
 import { gravarArquivo, lerArquivo } from "../api/project";
 import { useT, useTextoDoErro } from "./i18n";
 import { ChatCentral } from "./ChatCentral";
@@ -48,29 +42,17 @@ type PendingAction = () => void;
 export function SkillEditorWorkspace({ initialSkill, onClose }: Props) {
   const t = useT();
   const textoDoErro = useTextoDoErro();
-  const [skill, setSkill] = useState(initialSkill);
-  const [skills, setSkills] = useState<SkillInfo[]>([]);
+  const skill = initialSkill;
   const [content, setContent] = useState("");
   const [original, setOriginal] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
-  const [newSkillName, setNewSkillName] = useState("");
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
   const [helperOpen, setHelperOpen] = useState(false);
   const [helperMessages, setHelperMessages] = useState<ChatMessage[]>([]);
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const dirty = content !== original;
-
-  const refreshSkills = () => listarSkills().then(setSkills).catch(() => setSkills([]));
-
-  useEffect(() => {
-    void refreshSkills();
-    const update = () => void refreshSkills();
-    window.addEventListener("agork:skills-updated", update);
-    return () => window.removeEventListener("agork:skills-updated", update);
-  }, []);
 
   useEffect(() => {
     let active = true;
@@ -91,17 +73,9 @@ export function SkillEditorWorkspace({ initialSkill, onClose }: Props) {
     return () => { active = false; };
   }, [skill.path, textoDoErro]);
 
-  const filteredSkills = useMemo(() => skills.filter((item) =>
-    `${item.name} ${item.description}`.toLowerCase().includes(search.trim().toLowerCase()),
-  ), [skills, search]);
   const lastSuggestion = [...helperMessages].reverse()
     .find((message) => message.role === "assistant")?.text
     .match(/(`{3,})(?:markdown|md|text)?[ \t]*\r?\n([\s\S]*?)\1/i)?.[2] ?? null;
-
-  const selectSkill = (next: SkillSelection) => {
-    if (next.path === skill.path) return;
-    requestTransition(() => setSkill(next));
-  };
 
   const requestTransition = (action: PendingAction) => {
     if (dirty) {
@@ -133,23 +107,6 @@ export function SkillEditorWorkspace({ initialSkill, onClose }: Props) {
     }
   };
 
-  const createSkill = async () => {
-    const name = newSkillName.trim().replace(/^\//, "");
-    if (!name) return;
-    requestTransition(() => {
-      setBusy(true);
-      setError(null);
-      void criarSkillDraft(name)
-        .then((path) => {
-          setNewSkillName("");
-          window.dispatchEvent(new Event("agork:skills-updated"));
-          setSkill({ path, name });
-        })
-        .catch((failure) => setError(textoDoErro(failure)))
-        .finally(() => setBusy(false));
-    });
-  };
-
   const insertMarkdown = (before: string, after = "") => {
     const textarea = editorRef.current;
     if (!textarea) return;
@@ -171,8 +128,8 @@ export function SkillEditorWorkspace({ initialSkill, onClose }: Props) {
   ].join("\n\n"), [skill.name, content]);
 
   return (
-    <Box style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(260px, 320px)", height: "100%", minHeight: 0, overflow: "hidden", border: "1px solid var(--mantine-color-default-border)", borderRadius: "var(--mantine-radius-md)" }}>
-      <Stack gap={0} mih={0} style={{ minWidth: 0, overflow: "hidden" }}>
+    <Box style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "hidden", border: "1px solid var(--mantine-color-default-border)", borderRadius: "var(--mantine-radius-md)" }}>
+      <Stack gap={0} mih={0} style={{ flex: 1, minWidth: 0, overflow: "hidden" }}>
         <Group justify="space-between" wrap="nowrap" px="md" py="xs" style={{ borderBottom: "1px solid var(--mantine-color-default-border)" }}>
           <Box miw={0}>
             <Text size="xs" c="dimmed">{t("Markdown skill editor")}</Text>
@@ -213,41 +170,6 @@ export function SkillEditorWorkspace({ initialSkill, onClose }: Props) {
             styles={{ wrapper: { height: "100%" }, input: { height: "100%", minHeight: "100%", resize: "none", fontFamily: "var(--agork-terminal-font)", fontSize: 13, lineHeight: 1.65 } }}
           />
         </Box>
-      </Stack>
-
-      <Stack gap="sm" p="sm" style={{ minWidth: 0, borderLeft: "1px solid var(--mantine-color-default-border)", background: "var(--mantine-color-body)" }}>
-        <Box>
-          <Text fw={600}>{t("Your skills")}</Text>
-          <Text size="xs" c="dimmed">{t("Choose a skill to open it in the editor.")}</Text>
-        </Box>
-        <Group gap="xs" wrap="nowrap">
-          <TextInput flex={1} size="xs" aria-label={t("Search skills")} placeholder={t("Search skills")} value={search} onChange={(event) => setSearch(event.currentTarget.value)} />
-        </Group>
-        <Group gap="xs" wrap="nowrap">
-          <TextInput flex={1} size="xs" aria-label={t("New skill name")} placeholder={t("New skill name")} value={newSkillName} onChange={(event) => setNewSkillName(event.currentTarget.value)} onKeyDown={(event) => event.key === "Enter" && createSkill()} />
-          <Tooltip label={t("Create skill")}>
-            <ActionIcon variant="light" aria-label={t("Create skill")} onClick={createSkill} loading={busy} disabled={!newSkillName.trim()}><IconPlus size={16} /></ActionIcon>
-          </Tooltip>
-        </Group>
-        <ScrollArea type="auto" style={{ flex: 1, minHeight: 0 }}>
-          <Stack gap={6} pr="xs">
-            {filteredSkills.map((item) => {
-              const selected = item.path === skill.path;
-              return (
-                <UnstyledButton key={`${item.source}:${item.name}`} onClick={() => item.path && selectSkill({ path: item.path, name: item.name })} disabled={!item.path || busy}>
-                  <Paper withBorder p="xs" radius="sm" bg={selected ? "var(--mantine-color-blue-light)" : undefined}>
-                    <Group justify="space-between" wrap="nowrap" gap="xs">
-                      <Text size="sm" fw={selected ? 600 : 450} truncate>/{item.name}</Text>
-                      <Badge size="xs" variant="light" color="gray">{t(item.source)}</Badge>
-                    </Group>
-                    <Text size="xs" c="dimmed" lineClamp={2}>{item.description}</Text>
-                  </Paper>
-                </UnstyledButton>
-              );
-            })}
-            {filteredSkills.length === 0 && <Text size="sm" c="dimmed" ta="center" py="md">{t("No skills found yet.")}</Text>}
-          </Stack>
-        </ScrollArea>
       </Stack>
 
       <Modal opened={confirmDiscard} onClose={() => setConfirmDiscard(false)} title={t("Unsaved changes")} centered>

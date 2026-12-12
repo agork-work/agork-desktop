@@ -11,6 +11,7 @@ export interface ChatMessage {
   tool?: Tool | null;
   agentRole?: string;
   tools?: { name: string; summary: string }[];
+  usage?: { inputTokens: number; outputTokens: number };
   images?: { root: string; path: string }[];
   /** Arquivos anexados pelo usuário, preservados para respostas futuras na mesma thread. */
   attachments?: string[];

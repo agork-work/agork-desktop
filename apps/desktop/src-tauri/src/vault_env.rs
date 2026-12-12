@@ -1,0 +1,616 @@
+//! Comandos Tauri para o Vault Local criptografado e Ambientes Configuráveis por projeto,
+//! além do wrapper `EnvironmentRunner` que injeta variáveis/contexto e redige segredos.
+
+use std::collections::BTreeMap;
+
+use agork_core::{
+    harness::{format_verification_feedback, run_verification_commands},
+    normalize_project_environments, AgentEvent, AgentRunner, McpServerConfig, PermissionMode,
+    ProjectEnvironments, RunError, RunOutcome, RunRequest, Tool,
+};
+use agork_store::{VaultError, VaultStatus};
+use tauri::State;
+
+use crate::erro::ErroApp;
+use crate::state::{bloquear, AppState};
+
+fn erro_vault(err: VaultError) -> ErroApp {
+    ErroApp::new("vault.error", err.to_string())
+}
+
+#[tauri::command]
+pub fn vault_status(state: State<'_, AppState>) -> Result<VaultStatus, ErroApp> {
+    let vault = bloquear(&state.vault)?;
+    Ok(vault.status())
+}
+
+#[tauri::command]
+pub fn vault_init(master_password: String, state: State<'_, AppState>) -> Result<VaultStatus, ErroApp> {
+    let mut vault = bloquear(&state.vault)?;
+    vault.init(&master_password).map_err(erro_vault)?;
+    Ok(vault.status())
+}
+
+#[tauri::command]
+pub fn vault_unlock(master_password: String, state: State<'_, AppState>) -> Result<VaultStatus, ErroApp> {
+    let mut vault = bloquear(&state.vault)?;
+    vault.unlock(&master_password).map_err(erro_vault)?;
+    Ok(vault.status())
+}
+
+#[tauri::command]
+pub fn vault_lock(state: State<'_, AppState>) -> Result<VaultStatus, ErroApp> {
+    let mut vault = bloquear(&state.vault)?;
+    vault.lock();
+    Ok(vault.status())
+}
+
+#[tauri::command]
+pub fn vault_list_keys(state: State<'_, AppState>) -> Result<Vec<String>, ErroApp> {
+    let vault = bloquear(&state.vault)?;
+    vault.list_keys().map_err(erro_vault)
+}
+
+#[tauri::command]
+pub fn vault_set_secret(
+    key: String,
+    value: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, ErroApp> {
+    let mut vault = bloquear(&state.vault)?;
+    vault.set_secret(&key, &value).map_err(erro_vault)?;
+    vault.list_keys().map_err(erro_vault)
+}
+
+#[tauri::command]
+pub fn vault_delete_secret(key: String, state: State<'_, AppState>) -> Result<Vec<String>, ErroApp> {
+    let mut vault = bloquear(&state.vault)?;
+    vault.delete_secret(&key).map_err(erro_vault)?;
+    vault.list_keys().map_err(erro_vault)
+}
+
+#[tauri::command]
+pub fn get_project_environments(
+    project_root: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<ProjectEnvironments, ErroApp> {
+    let root = match project_root {
+        Some(r) if !r.trim().is_empty() => r,
+        _ => {
+            let projeto = bloquear(&state.project)?;
+            match projeto.as_ref() {
+                Some(p) => p.root.to_string_lossy().to_string(),
+                None => return Ok(ProjectEnvironments::default()),
+            }
+        }
+    };
+    let store = bloquear(&state.store)?;
+    store
+        .project_environments(&root)
+        .map_err(|e| ErroApp::new("environments.load_failed", e.to_string()))
+}
+
+#[tauri::command]
+pub fn save_project_environments(
+    project_root: Option<String>,
+    config: ProjectEnvironments,
+    state: State<'_, AppState>,
+) -> Result<ProjectEnvironments, ErroApp> {
+    let root = match project_root {
+        Some(r) if !r.trim().is_empty() => r,
+        _ => {
+            let projeto = bloquear(&state.project)?;
+            match projeto.as_ref() {
+                Some(p) => p.root.to_string_lossy().to_string(),
+                None => {
+                    return Err(ErroApp::new(
+                        "environments.no_project",
+                        "nenhum projeto aberto para salvar ambientes",
+                    ))
+                }
+            }
+        }
+    };
+    let normalized = normalize_project_environments(config)
+        .map_err(|e| ErroApp::new("environments.invalid", e.to_string()))?;
+    let store = bloquear(&state.store)?;
+    store
+        .set_project_environments(&root, &normalized)
+        .map_err(|e| ErroApp::new("environments.save_failed", e.to_string()))?;
+    Ok(normalized)
+}
+
+#[tauri::command]
+pub fn set_active_environment(
+    project_root: Option<String>,
+    active_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<ProjectEnvironments, ErroApp> {
+    let mut current = get_project_environments(project_root.clone(), state.clone())?;
+    current.active_id = active_id;
+    let saved = save_project_environments(project_root, current, state)?;
+    if let Some(kube_ctx) = saved
+        .active()
+        .and_then(|env| env.kube_context.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let _ = crate::aws_sso::kube_use_context(kube_ctx.to_string());
+    }
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn test_mcp_server(server: McpServerConfig) -> Result<String, ErroApp> {
+    if server.transport != "stdio" {
+        return Ok("Servidor HTTP configurado (validação de conexão ocorre na execução).".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/tmp"));
+        let env = BTreeMap::new();
+        let mut status_msg = String::new();
+        let pool = agork_adapters::mcp_client::McpSessionPool::connect(
+            &[server],
+            &cwd,
+            &env,
+            &mut |msg| {
+                status_msg = msg;
+            },
+        );
+        let count = pool.openai_tool_definitions().len();
+        if count > 0 {
+            Ok(if status_msg.is_empty() {
+                format!("Conectado com sucesso ({count} ferramentas).")
+            } else {
+                status_msg
+            })
+        } else {
+            Err(ErroApp::new(
+                "mcp.test_failed",
+                if status_msg.is_empty() {
+                    "não foi possível conectar ao servidor MCP".to_string()
+                } else {
+                    status_msg
+                },
+            ))
+        }
+    })
+    .await
+    .map_err(|e| ErroApp::new("mcp.test_failed", e.to_string()))?
+}
+
+/// Dados resolvidos do ambiente ativo para injetar numa execução de agente.
+#[derive(Clone, Default)]
+pub struct ResolvedRunEnvironment {
+    pub env_vars: BTreeMap<String, String>,
+    pub environment_context: Option<String>,
+    pub secret_values: Vec<String>,
+    pub mcp_servers: Vec<McpServerConfig>,
+    pub verification_commands: Vec<String>,
+}
+
+/// Resolve o ambiente ativo do projeto (se houver), combinando env vars, segredos do Vault e MCPs.
+pub fn resolve_run_environment(
+    state: &AppState,
+    project_root: Option<&str>,
+    default_mcps: Vec<McpServerConfig>,
+    participating_agents: &[agork_core::Agent],
+) -> Result<ResolvedRunEnvironment, ErroApp> {
+    let Some(root) = project_root else {
+        return Ok(ResolvedRunEnvironment {
+            mcp_servers: default_mcps,
+            ..Default::default()
+        });
+    };
+
+    let envs = {
+        let store = bloquear(&state.store)?;
+        store
+            .project_environments(root)
+            .map_err(|e| ErroApp::new("environments.load_failed", e.to_string()))?
+    };
+
+    let Some(active) = envs.active() else {
+        return Ok(ResolvedRunEnvironment {
+            mcp_servers: default_mcps,
+            ..Default::default()
+        });
+    };
+
+    // Enforcement rígido de escopo de ambiente por agente + mapa de delegação entre agentes.
+    let mut delegation_lines: Vec<String> = Vec::new();
+    {
+        let store = bloquear(&state.store)?;
+        let env_name_by_id: std::collections::HashMap<&str, &str> = envs
+            .environments
+            .iter()
+            .map(|e| (e.id.as_str(), e.name.as_str()))
+            .collect();
+
+        for agente in participating_agents {
+            let allowed: Vec<String> = store
+                .setting(&format!("agent.allowed_envs.{}", agente.id.0))
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+                .unwrap_or_default();
+            if !allowed.is_empty() && !allowed.iter().any(|id| id == &active.id) {
+                let allowed_names: Vec<&str> = allowed
+                    .iter()
+                    .map(|id| env_name_by_id.get(id.as_str()).copied().unwrap_or(id.as_str()))
+                    .collect();
+                return Err(ErroApp::new(
+                    "agent.environment_forbidden",
+                    format!(
+                        "O agente '{}' não tem permissão para atuar no ambiente '{}' (escopo permitido: {}). Acione o agente responsável por '{}' ou habilite este ambiente nas configurações do agente.",
+                        agente.name,
+                        active.name,
+                        allowed_names.join(", "),
+                        active.name
+                    ),
+                ));
+            }
+        }
+
+        if let Ok(all_agents) = store.list_agents() {
+            let participating_ids: std::collections::HashSet<&str> = participating_agents
+                .iter()
+                .map(|a| a.id.0.as_str())
+                .collect();
+            for ag in all_agents {
+                let allowed: Vec<String> = store
+                    .setting(&format!("agent.allowed_envs.{}", ag.id.0))
+                    .ok()
+                    .flatten()
+                    .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+                    .unwrap_or_default();
+                let parent_id = store
+                    .setting(&format!("agent.parent.{}", ag.id.0))
+                    .ok()
+                    .flatten()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let is_direct_child = parent_id
+                    .as_deref()
+                    .is_some_and(|pid| participating_ids.contains(pid));
+                let env_label = if allowed.is_empty() {
+                    "ambiente ativo".to_string()
+                } else {
+                    allowed
+                        .iter()
+                        .map(|id| env_name_by_id.get(id.as_str()).copied().unwrap_or(id.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                if is_direct_child {
+                    let skills_str = if ag.skills.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · skills: {}", ag.skills.join(", "))
+                    };
+                    delegation_lines.push(format!(
+                        "- @{} [SUBAGENTE DIRETO] (papel: {} · env: {}{})",
+                        ag.name, ag.role, env_label, skills_str
+                    ));
+                } else if !allowed.is_empty() {
+                    delegation_lines.push(format!("- @{} (papel: {} · env: {})", ag.name, ag.role, env_label));
+                }
+            }
+        }
+    }
+
+    let mut env_vars = active.env_vars.clone();
+    let mut all_secret_bindings = active.secret_bindings.clone();
+    let mut default_kube_context = active
+        .kube_context
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let accounts = active.effective_cloud_accounts();
+    let mut seen_providers = std::collections::HashSet::new();
+    for acc in &accounts {
+        for (env_key, vault_key) in &acc.secret_bindings {
+            all_secret_bindings
+                .entry(env_key.clone())
+                .or_insert_with(|| vault_key.clone());
+        }
+        let is_primary = acc.is_default || seen_providers.insert(acc.provider);
+        let provider_slug = match acc.provider {
+            agork_core::CloudProvider::Aws => "AWS",
+            agork_core::CloudProvider::Digitalocean => "DIGITALOCEAN",
+            agork_core::CloudProvider::Linode => "LINODE",
+            agork_core::CloudProvider::Cloudflare => "CLOUDFLARE",
+            agork_core::CloudProvider::Gcp => "GCP",
+            agork_core::CloudProvider::Azure => "AZURE",
+            agork_core::CloudProvider::Cloudamqp => "CLOUDAMQP",
+        };
+        let alias_slug: String = acc
+            .label
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
+            .collect();
+        let alias_slug = alias_slug.trim_matches('_');
+        if !alias_slug.is_empty() {
+            if let Some(p) = acc.profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                env_vars.insert(format!("AGORK_{provider_slug}_{alias_slug}_PROFILE"), p.to_string());
+            }
+            if let Some(id) = acc.account_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                env_vars.insert(format!("AGORK_{provider_slug}_{alias_slug}_ACCOUNT_ID"), id.to_string());
+            }
+            if let Some(r) = acc.region.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                env_vars.insert(format!("AGORK_{provider_slug}_{alias_slug}_REGION"), r.to_string());
+            }
+            if let Some(c) = acc.cluster.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                env_vars.insert(format!("AGORK_{provider_slug}_{alias_slug}_CLUSTER"), c.to_string());
+            }
+            if let Some(k) = acc.kube_context.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                env_vars.insert(format!("AGORK_{provider_slug}_{alias_slug}_KUBE_CONTEXT"), k.to_string());
+            }
+        }
+        if is_primary {
+            match acc.provider {
+                agork_core::CloudProvider::Aws => {
+                    if let Some(p) = acc.profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        env_vars.entry("AWS_PROFILE".to_string()).or_insert_with(|| p.to_string());
+                    }
+                    if let Some(r) = acc.region.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        env_vars.entry("AWS_REGION".to_string()).or_insert_with(|| r.to_string());
+                    }
+                }
+                agork_core::CloudProvider::Digitalocean => {
+                    if let Some(p) = acc.profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        env_vars.entry("DIGITALOCEAN_CONTEXT".to_string()).or_insert_with(|| p.to_string());
+                    }
+                }
+                agork_core::CloudProvider::Linode => {
+                    if let Some(r) = acc.region.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        env_vars.entry("LINODE_CLI_DEFAULT_REGION".to_string()).or_insert_with(|| r.to_string());
+                    }
+                }
+                agork_core::CloudProvider::Cloudflare => {
+                    if let Some(id) = acc.account_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        env_vars.entry("CLOUDFLARE_ACCOUNT_ID".to_string()).or_insert_with(|| id.to_string());
+                    }
+                }
+                agork_core::CloudProvider::Gcp => {
+                    if let Some(p) = acc.profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        env_vars.entry("CLOUDSDK_ACTIVE_CONFIG_NAME".to_string()).or_insert_with(|| p.to_string());
+                    }
+                    if let Some(id) = acc.account_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        env_vars.entry("CLOUDSDK_CORE_PROJECT".to_string()).or_insert_with(|| id.to_string());
+                        env_vars.entry("GOOGLE_CLOUD_PROJECT".to_string()).or_insert_with(|| id.to_string());
+                    }
+                    if let Some(r) = acc.region.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        env_vars.entry("CLOUDSDK_COMPUTE_REGION".to_string()).or_insert_with(|| r.to_string());
+                    }
+                }
+                agork_core::CloudProvider::Azure => {
+                    if let Some(id) = acc.account_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        env_vars.entry("AZURE_SUBSCRIPTION_ID".to_string()).or_insert_with(|| id.to_string());
+                    }
+                }
+                agork_core::CloudProvider::Cloudamqp => {}
+            }
+            if default_kube_context.is_none() {
+                default_kube_context = acc
+                    .kube_context
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+            }
+        }
+    }
+
+    if let Some(kube_ctx) = default_kube_context {
+        let _ = crate::aws_sso::kube_use_context(kube_ctx.clone());
+        env_vars
+            .entry("KUBE_CONTEXT".to_string())
+            .or_insert(kube_ctx);
+    }
+    let mut secret_values = Vec::new();
+    if !all_secret_bindings.is_empty() {
+        let vault = bloquear(&state.vault)?;
+        let resolved_secrets = vault
+            .resolve_env_map(&all_secret_bindings)
+            .map_err(|e| {
+                ErroApp::new(
+                    "vault.locked_for_environment",
+                    format!(
+                        "o ambiente '{}' usa segredos do Vault, mas o cofre não está destrancado: {e}",
+                        active.name
+                    ),
+                )
+            })?;
+        for (env_name, secret_val) in resolved_secrets {
+            if secret_val.len() >= 4 {
+                secret_values.push(secret_val.clone());
+            }
+            env_vars.insert(env_name, secret_val);
+        }
+    }
+
+    let mcp_servers = if active.mcp_server_ids.is_empty() {
+        default_mcps
+    } else {
+        default_mcps
+            .into_iter()
+            .filter(|m| active.mcp_server_ids.iter().any(|id| id == &m.id))
+            .collect()
+    };
+
+    let mut harness_ctx = active.harness_context();
+    harness_ctx.push_str(&format!(
+        "\n\nREGRA DE ISOLAMENTO DE AMBIENTE: Você está estritamente restrito ao ambiente '{}'. NUNCA acesse, consulte ou manipule contas, profiles, clusters, bancos ou credenciais de outros ambientes. Se precisar de qualquer ação ou informação em outro ambiente, solicite explicitamente ao agente responsável por aquele ambiente.",
+        active.name
+    ));
+    if !delegation_lines.is_empty() {
+        harness_ctx.push_str("\nAgentes e seus ambientes autorizados (delegue para o agente correspondente quando precisar de outro ambiente):\n");
+        harness_ctx.push_str(&delegation_lines.join("\n"));
+    }
+
+    Ok(ResolvedRunEnvironment {
+        env_vars,
+        environment_context: Some(harness_ctx),
+        secret_values,
+        mcp_servers,
+        verification_commands: active.verification_commands.clone(),
+    })
+}
+
+const MAX_VERIFICATION_RETRIES: usize = 2;
+
+/// Decorator de `AgentRunner` que injeta variáveis/contexto do ambiente, redige segredos
+/// e executa o `VerificationGate` automático após etapas de escrita.
+pub struct EnvironmentRunner {
+    inner: Box<dyn AgentRunner>,
+    env_vars: BTreeMap<String, String>,
+    environment_context: Option<String>,
+    secret_values: Vec<String>,
+    verification_commands: Vec<String>,
+}
+
+impl EnvironmentRunner {
+    pub fn wrap(inner: Box<dyn AgentRunner>, resolved: &ResolvedRunEnvironment) -> Box<dyn AgentRunner> {
+        if resolved.env_vars.is_empty()
+            && resolved.environment_context.is_none()
+            && resolved.secret_values.is_empty()
+            && resolved.verification_commands.is_empty()
+        {
+            return inner;
+        }
+        Box::new(Self {
+            inner,
+            env_vars: resolved.env_vars.clone(),
+            environment_context: resolved.environment_context.clone(),
+            secret_values: resolved.secret_values.clone(),
+            verification_commands: resolved.verification_commands.clone(),
+        })
+    }
+
+    fn redact(&self, text: &str) -> String {
+        if self.secret_values.is_empty() || text.is_empty() {
+            return text.to_string();
+        }
+        let mut out = text.to_string();
+        for secret in &self.secret_values {
+            if out.contains(secret.as_str()) {
+                out = out.replace(secret.as_str(), "***");
+            }
+        }
+        out
+    }
+
+    fn redact_event(&self, event: AgentEvent) -> AgentEvent {
+        if self.secret_values.is_empty() {
+            return event;
+        }
+        match event {
+            AgentEvent::Text(t) => AgentEvent::Text(self.redact(&t)),
+            AgentEvent::TextDelta(t) => AgentEvent::TextDelta(self.redact(&t)),
+            AgentEvent::ToolUse { name, summary } => AgentEvent::ToolUse {
+                name,
+                summary: self.redact(&summary),
+            },
+            AgentEvent::Limit { message } => AgentEvent::Limit {
+                message: self.redact(&message),
+            },
+            AgentEvent::Error(e) => AgentEvent::Error(self.redact(&e)),
+            other => other,
+        }
+    }
+}
+
+impl AgentRunner for EnvironmentRunner {
+    fn tool(&self) -> Tool {
+        self.inner.tool()
+    }
+
+    fn run(
+        &self,
+        request: &RunRequest,
+        on_event: &mut dyn FnMut(AgentEvent),
+    ) -> Result<RunOutcome, RunError> {
+        let mut enriched = request.clone();
+        for (k, v) in &self.env_vars {
+            enriched.env_vars.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        if enriched.environment_context.is_none() {
+            enriched.environment_context = self.environment_context.clone();
+        }
+
+        let mut current_request = enriched;
+        let should_verify = !self.verification_commands.is_empty()
+            && current_request.permission != PermissionMode::Plan;
+
+        for attempt in 0..=MAX_VERIFICATION_RETRIES {
+            let mut wrapped_cb = |event: AgentEvent| {
+                on_event(self.redact_event(event));
+            };
+
+            let outcome = match self.inner.run(&current_request, &mut wrapped_cb) {
+                Ok(mut out) => {
+                    out.final_text = self.redact(&out.final_text);
+                    out
+                }
+                Err(RunError::Failed { code, stderr }) => {
+                    return Err(RunError::Failed {
+                        code,
+                        stderr: self.redact(&stderr),
+                    })
+                }
+                Err(RunError::Protocol(detail)) => {
+                    return Err(RunError::Protocol(self.redact(&detail)))
+                }
+                Err(other) => return Err(other),
+            };
+
+            if !should_verify
+                || current_request
+                    .cancel
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                return Ok(outcome);
+            }
+
+            let results = run_verification_commands(
+                &current_request.working_dir,
+                &self.verification_commands,
+                &current_request.env_vars,
+            );
+            let passed_count = results.iter().filter(|r| r.passed).count();
+            on_event(AgentEvent::ToolUse {
+                name: "verification-gate".to_string(),
+                summary: format!(
+                    "VerificationGate: {passed_count}/{} comandos aprovados (tentativa {})",
+                    results.len(),
+                    attempt + 1
+                ),
+            });
+
+            let Some(raw_feedback) = format_verification_feedback(&results) else {
+                return Ok(outcome);
+            };
+            let feedback = self.redact(&raw_feedback);
+
+            if attempt == MAX_VERIFICATION_RETRIES {
+                let mut final_outcome = outcome;
+                if !final_outcome.final_text.is_empty() {
+                    final_outcome.final_text.push_str("\n\n");
+                }
+                final_outcome.final_text.push_str(&format!(
+                    "[VerificationGate falhou após {} tentativas]\n{feedback}",
+                    MAX_VERIFICATION_RETRIES + 1
+                ));
+                return Ok(final_outcome);
+            }
+
+            current_request.session_id = outcome.session_id.or(current_request.session_id);
+            current_request.prompt = feedback;
+        }
+
+        unreachable!("o laço de verificação sempre retorna")
+    }
+}

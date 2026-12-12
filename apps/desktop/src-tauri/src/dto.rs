@@ -26,11 +26,13 @@ impl From<Profile> for ProfileDto {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentDefaultsDto {
     pub tool: Option<Tool>,
     pub permission: PermissionMode,
+    #[serde(default)]
+    pub chat_agent_id: Option<String>,
 }
 
 impl From<AgentDefaults> for AgentDefaultsDto {
@@ -38,6 +40,7 @@ impl From<AgentDefaults> for AgentDefaultsDto {
         AgentDefaultsDto {
             tool: defaults.tool,
             permission: defaults.permission,
+            chat_agent_id: defaults.chat_agent_id,
         }
     }
 }
@@ -47,6 +50,7 @@ impl From<AgentDefaultsDto> for AgentDefaults {
         AgentDefaults {
             tool: dto.tool,
             permission: dto.permission,
+            chat_agent_id: dto.chat_agent_id,
         }
     }
 }
@@ -67,6 +71,10 @@ pub struct AgentDto {
     pub effort: ReasoningEffort,
     #[serde(default)]
     pub skills: Vec<String>,
+    #[serde(default)]
+    pub allowed_environment_ids: Vec<String>,
+    #[serde(default)]
+    pub parent_id: Option<String>,
     pub permission: PermissionMode,
     #[serde(default)]
     pub issues: Vec<String>,
@@ -83,6 +91,8 @@ impl From<&Agent> for AgentDto {
             model: agent.model.clone(),
             effort: agent.effort,
             skills: agent.skills.clone(),
+            allowed_environment_ids: Vec::new(),
+            parent_id: None,
             permission: agent.permission,
             issues: agent.issues().iter().map(ToString::to_string).collect(),
         }
@@ -124,6 +134,37 @@ pub struct ToolStatusDto {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RunRecordDto {
+    pub id: String,
+    pub workflow_id: String,
+    pub workflow_name: String,
+    pub project_root: String,
+    pub request_text: String,
+    pub status: String,
+    pub steps: usize,
+    pub sessions: std::collections::HashMap<String, String>,
+    pub warnings: Vec<String>,
+    pub error: Option<String>,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowSummaryDto {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowListDto {
+    pub active_id: Option<String>,
+    pub workflows: Vec<WorkflowSummaryDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkflowPreviewDto {
     pub nodes: Vec<WorkflowNodeDto>,
     pub edges: Vec<WorkflowEdgeDto>,
@@ -148,6 +189,10 @@ pub struct WorkflowNodeDto {
     pub avatar: String,
     /// O que impede o nó de rodar (ex.: papel sem agente completo).
     pub issue: Option<String>,
+    #[serde(default)]
+    pub require_approval: bool,
+    #[serde(default)]
+    pub only_if_assigned: bool,
 }
 
 /// Posição de um nó no canvas.
@@ -182,5 +227,6 @@ pub struct WorkflowEdgeRuleDto {
 /// Payload de `terminal-data`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TerminalDataDto {
+    pub id: String,
     pub data: String,
 }

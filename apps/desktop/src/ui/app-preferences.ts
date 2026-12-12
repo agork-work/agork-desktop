@@ -2,7 +2,7 @@ import type { Language } from "./i18n";
 
 export type AppTheme = "default" | "dark" | "light" | "claude-light" | "claude-dark" | "codex-light" | "codex-dark" | "sublime-mariana";
 export type PanelSide = "left" | "right";
-export type PanelSideKey = "terminal" | "documento" | "explorador" | "workflow" | "git" | "google-docs";
+export type PanelSideKey = "terminal" | "workflow" | "git";
 
 export interface AppPreferences {
   language: Language;
@@ -22,7 +22,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   sidebarSide: "left",
   sidebarWidth: 260,
   panelWidth: 420,
-  panelSides: { terminal: "right", documento: "right", explorador: "right", workflow: "right", git: "right", "google-docs": "right" },
+  panelSides: { terminal: "right", workflow: "right", git: "right" },
   theme: "default",
   appFont: "Fira Sans",
   appFontSize: 14,

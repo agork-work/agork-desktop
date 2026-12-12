@@ -25,7 +25,8 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::dto::{
     AgentDefaultsDto, AgentDto, FileEntryDto, PositionDto, ProfileDto, ProjectInfoDto,
-    ToolStatusDto, WorkflowEdgeRuleDto, WorkflowPreviewDto,
+    RunRecordDto, ToolStatusDto, WorkflowEdgeRuleDto, WorkflowListDto, WorkflowPreviewDto,
+    WorkflowSummaryDto,
 };
 use crate::erro::{erro_das_pendencias, ErroApp};
 use crate::files;
@@ -322,6 +323,16 @@ pub fn list_agents(state: State<'_, AppState>) -> Result<Vec<AgentDto>, ErroApp>
                 .setting(&format!("agent.avatar.{}", agente.id.0))
                 .map_err(erro_interno)?
                 .unwrap_or_default();
+            dto.allowed_environment_ids = store
+                .setting(&format!("agent.allowed_envs.{}", agente.id.0))
+                .map_err(erro_interno)?
+                .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+                .unwrap_or_default();
+            dto.parent_id = store
+                .setting(&format!("agent.parent.{}", agente.id.0))
+                .map_err(erro_interno)?
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
             Ok(dto)
         })
         .collect()
@@ -379,8 +390,32 @@ pub(crate) fn salvar_agente(store: &Store, dto: AgentDto) -> Result<AgentDto, Er
     store
         .set_setting(&format!("agent.avatar.{}", agente.id.0), avatar)
         .map_err(erro_interno)?;
+    let allowed_envs: Vec<String> = dto
+        .allowed_environment_ids
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let allowed_envs_json = serde_json::to_string(&allowed_envs).unwrap_or_else(|_| "[]".to_string());
+    store
+        .set_setting(&format!("agent.allowed_envs.{}", agente.id.0), &allowed_envs_json)
+        .map_err(erro_interno)?;
+    let parent_id = dto
+        .parent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != agente.id.0)
+        .map(str::to_string);
+    store
+        .set_setting(
+            &format!("agent.parent.{}", agente.id.0),
+            parent_id.as_deref().unwrap_or(""),
+        )
+        .map_err(erro_interno)?;
     let mut salvo = AgentDto::from(&agente);
     salvo.avatar = avatar.to_string();
+    salvo.allowed_environment_ids = allowed_envs;
+    salvo.parent_id = parent_id;
     Ok(salvo)
 }
 
@@ -444,7 +479,7 @@ pub fn clear_agork_data(state: State<'_, AppState>) -> Result<(), ErroApp> {
     if let Some(run) = bloquear(&state.run)?.take() {
         run.cancelar();
     }
-    if let Some(terminal) = bloquear(&state.terminal)?.take() {
+    for terminal in std::mem::take(&mut *bloquear(&state.terminals)?).into_values() {
         terminal.encerrar();
     }
     *bloquear(&state.project)? = None;
@@ -509,8 +544,58 @@ fn cli_da_ferramenta(tool: Tool) -> Option<&'static str> {
         Tool::Codex => Some("codex"),
         Tool::Antigravity => Some("agy"),
         Tool::OpenCode => Some("opencode"),
-        Tool::DeepSeek => None,
+        Tool::DeepSeek | Tool::OpenAiCompatible => None,
     }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenAiCompatibleConfigDto {
+    pub provider: String,
+    pub base_url: String,
+    pub has_api_key: bool,
+}
+
+#[tauri::command]
+pub fn get_openai_compatible_config(provider: Option<String>) -> OpenAiCompatibleConfigDto {
+    let cfg = agork_adapters::openai_compatible::load_config(provider.as_deref());
+    let has_api_key =
+        agork_adapters::openai_compatible::load_api_key(Some(&cfg.provider)).is_some();
+    OpenAiCompatibleConfigDto {
+        provider: cfg.provider,
+        base_url: cfg.base_url,
+        has_api_key,
+    }
+}
+
+#[tauri::command]
+pub fn set_openai_compatible_config(
+    provider: Option<String>,
+    base_url: String,
+    api_key: Option<String>,
+) -> Result<OpenAiCompatibleConfigDto, ErroApp> {
+    let cfg = agork_adapters::openai_compatible::save_config(provider.as_deref(), &base_url)
+        .map_err(|e| ErroApp::new("openai_compatible.save_failed", e))?;
+    if let Some(key) = api_key {
+        agork_adapters::openai_compatible::save_api_key(Some(&cfg.provider), Some(&key))
+            .map_err(|e| ErroApp::new("openai_compatible.save_failed", e))?;
+    }
+    let has_api_key =
+        agork_adapters::openai_compatible::load_api_key(Some(&cfg.provider)).is_some();
+    Ok(OpenAiCompatibleConfigDto {
+        provider: cfg.provider,
+        base_url: cfg.base_url,
+        has_api_key,
+    })
+}
+
+#[tauri::command]
+pub async fn list_openai_compatible_models(provider: Option<String>) -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        agork_adapters::openai_compatible::list_models_for_provider(provider.as_deref())
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -520,8 +605,9 @@ pub async fn tool_statuses() -> Vec<ToolStatusDto> {
             .into_iter()
             .map(|tool| ToolStatusDto {
                 tool,
-                installed: cli_da_ferramenta(tool)
-                    .is_some_and(|nome| find_executable(nome, tool).is_ok()),
+                installed: tool == Tool::OpenAiCompatible
+                    || cli_da_ferramenta(tool)
+                        .is_some_and(|nome| find_executable(nome, tool).is_ok()),
             })
             .collect()
     })
@@ -1553,7 +1639,7 @@ fn arquivo_da_integracao_rtk(tool: Tool) -> Option<PathBuf> {
             .join("hooks.json"),
         Tool::Antigravity => home.join(".gemini/config/plugins/rtk/hooks.json"),
         Tool::OpenCode => home.join(".config/opencode/plugins/rtk.ts"),
-        Tool::DeepSeek => return None,
+        Tool::DeepSeek | Tool::OpenAiCompatible => return None,
     })
 }
 
@@ -1563,7 +1649,7 @@ fn comando_hook_rtk(tool: Tool) -> Option<&'static str> {
         Tool::Codex => Some("rtk hook codex"),
         Tool::Antigravity => Some("rtk hook antigravity"),
         Tool::OpenCode => Some("rtk hook opencode"),
-        Tool::DeepSeek => None,
+        Tool::DeepSeek | Tool::OpenAiCompatible => None,
     }
 }
 
@@ -1643,7 +1729,7 @@ pub async fn configure_rtk_tool(tool: Tool) -> Result<RtkToolStatusDto, ErroApp>
             Tool::Codex => &["init", "--global", "--codex"],
             Tool::Antigravity => &["init", "--global", "--agent", "antigravity", "--auto-patch"],
             Tool::OpenCode => &["init", "--global", "--opencode", "--auto-patch"],
-            Tool::DeepSeek => {
+            Tool::DeepSeek | Tool::OpenAiCompatible => {
                 return Err(ErroApp::new(
                     "rtk.tool_unsupported",
                     "A ferramenta DeepSeek ainda não tem uma integração de execução no Agork",
@@ -1860,6 +1946,9 @@ fn detectar_modelos(tool: Tool) -> Vec<String> {
             "claude-opus-5", "claude-opus-4-8", "claude-opus-4-6", "claude-haiku-4-5-20251001",
         ].into_iter().map(str::to_owned).collect(),
         Tool::DeepSeek => return Vec::new(),
+        Tool::OpenAiCompatible => {
+            return agork_adapters::openai_compatible::list_models_for_provider(None);
+        }
     };
     let Ok(executable) = find_executable(programa, tool) else {
         return Vec::new();
@@ -2526,7 +2615,7 @@ fn preparar_troca_de_projeto(state: &AppState, proximo: &Project) -> Result<(), 
     if let Some(run) = bloquear(&state.run)?.as_ref() {
         run.cancelar();
     }
-    if let Some(terminal) = bloquear(&state.terminal)?.take() {
+    for terminal in std::mem::take(&mut *bloquear(&state.terminals)?).into_values() {
         terminal.encerrar();
     }
     Ok(())
@@ -2717,9 +2806,9 @@ pub struct SkillInfoDto {
 
 #[derive(serde::Serialize)]
 pub struct SkillFileDto {
-    name: String,
-    description: String,
-    path: String,
+    pub name: String,
+    pub description: String,
+    pub path: String,
 }
 
 #[tauri::command]
@@ -2786,6 +2875,34 @@ pub fn install_skills_from_repo(repo_url: String) -> Result<Vec<SkillFileDto>, E
             })
         })
         .collect()
+}
+
+#[tauri::command]
+pub fn delete_skill(path: String) -> Result<(), ErroApp> {
+    let resolved = resolver_skill_global(&path)?;
+    let skills_root = pasta_skills_global()?;
+    let skill_dir = resolved.parent().ok_or_else(|| {
+        ErroApp::new("skill.invalid_path", "caminho de skill inválido")
+    })?;
+    if !skill_dir.starts_with(&skills_root) || skill_dir == skills_root {
+        return Err(ErroApp::new(
+            "skill.invalid_path",
+            "não é permitido remover diretórios fora da pasta global de skills",
+        ));
+    }
+    if !skill_dir.exists() {
+        return Err(ErroApp::new("skill.not_found", "skill não encontrada"));
+    }
+    fs::remove_dir_all(skill_dir).map_err(erro_interno)?;
+    Ok(())
+}
+
+pub(crate) fn pasta_skills_global_pub() -> Result<PathBuf, ErroApp> {
+    pasta_skills_global()
+}
+
+pub(crate) fn resolver_skill_global_pub(path: &str) -> Result<PathBuf, ErroApp> {
+    resolver_skill_global(path)
 }
 
 fn gravar_nova_skill_global(folder_name: &str, content: &str) -> Result<String, ErroApp> {
@@ -2995,21 +3112,245 @@ pub fn save_plan(state: State<'_, AppState>, content: String) -> Result<String, 
 // Workflow e execução
 // ---------------------------------------------------------------------------------------------
 
+const CHAVE_WORKFLOW_ATIVO: &str = "workflow.active_id";
+
+fn carregar_workflow_ativo(store: &Store, chave: &str) -> Result<Option<Workflow>, ErroApp> {
+    let Some(id) = store.setting(chave).map_err(erro_interno)? else {
+        return Ok(None);
+    };
+    if id.trim().is_empty() {
+        return Ok(None);
+    }
+    store.get_workflow(&id).map_err(erro_interno)
+}
+
+#[tauri::command]
+pub fn list_workflows(state: State<'_, AppState>) -> Result<WorkflowListDto, ErroApp> {
+    let chave_ativo = chave_do_workflow(&state, CHAVE_WORKFLOW_ATIVO)?;
+    let store = bloquear(&state.store)?;
+    let workflows = store
+        .list_workflows()
+        .map_err(erro_interno)?
+        .into_iter()
+        .map(|wf| WorkflowSummaryDto {
+            id: wf.id,
+            name: wf.name,
+        })
+        .collect::<Vec<_>>();
+    let active_id = store
+        .setting(&chave_ativo)
+        .map_err(erro_interno)?
+        .filter(|id| workflows.iter().any(|wf| &wf.id == id));
+    Ok(WorkflowListDto {
+        active_id,
+        workflows,
+    })
+}
+
+#[tauri::command]
+pub fn create_workflow(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<WorkflowSummaryDto, ErroApp> {
+    let nome = name.trim().to_string();
+    if nome.is_empty() {
+        return Err(ErroApp::new(
+            "workflow.name_empty",
+            "informe um nome para o workflow",
+        ));
+    }
+    let chave_ativo = chave_do_workflow(&state, CHAVE_WORKFLOW_ATIVO)?;
+    let chave_ordem = chave_do_workflow(&state, CHAVE_ORDEM_WORKFLOW)?;
+    let store = bloquear(&state.store)?;
+    let ordem = ordem_efetiva(&store, &chave_ordem)?;
+    let agentes = agentes_do_pedido_com_ordem(&store, &ordem).unwrap_or_default();
+    let wf = sequential_workflow(&agentes, &nome);
+    store.save_workflow(&wf).map_err(erro_interno)?;
+    store
+        .set_setting(&chave_ativo, &wf.id)
+        .map_err(erro_interno)?;
+    Ok(WorkflowSummaryDto {
+        id: wf.id,
+        name: wf.name,
+    })
+}
+
+#[tauri::command]
+pub fn set_active_workflow(state: State<'_, AppState>, id: Option<String>) -> Result<(), ErroApp> {
+    let chave_ativo = chave_do_workflow(&state, CHAVE_WORKFLOW_ATIVO)?;
+    let store = bloquear(&state.store)?;
+    match id.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        Some(wf_id) => {
+            if store.get_workflow(wf_id).map_err(erro_interno)?.is_none() {
+                return Err(ErroApp::new(
+                    "workflow.not_found",
+                    "workflow não encontrado",
+                ));
+            }
+            store.set_setting(&chave_ativo, wf_id).map_err(erro_interno)
+        }
+        None => store.set_setting(&chave_ativo, "").map_err(erro_interno),
+    }
+}
+
+#[tauri::command]
+pub fn delete_workflow(state: State<'_, AppState>, id: String) -> Result<(), ErroApp> {
+    let chave_ativo = chave_do_workflow(&state, CHAVE_WORKFLOW_ATIVO)?;
+    let store = bloquear(&state.store)?;
+    store.delete_workflow(&id).map_err(erro_interno)?;
+    if store
+        .setting(&chave_ativo)
+        .map_err(erro_interno)?
+        .as_deref()
+        == Some(id.as_str())
+    {
+        store.set_setting(&chave_ativo, "").map_err(erro_interno)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn add_workflow_node(
+    state: State<'_, AppState>,
+    kind: String,
+    agent_id: Option<String>,
+) -> Result<(), ErroApp> {
+    let chave_ativo = chave_do_workflow(&state, CHAVE_WORKFLOW_ATIVO)?;
+    let store = bloquear(&state.store)?;
+    let mut wf = carregar_workflow_ativo(&store, &chave_ativo)?.ok_or_else(|| {
+        ErroApp::new(
+            "workflow.default_readonly",
+            "crie ou selecione um workflow salvo para adicionar nós",
+        )
+    })?;
+    let node_kind = match kind.as_str() {
+        "approval" => NodeKind::HumanApproval,
+        "agent" => {
+            let id = agent_id.ok_or_else(|| {
+                ErroApp::new("workflow.agent_required", "selecione um agente para o nó")
+            })?;
+            NodeKind::Agent {
+                agent: AgentId(id),
+                require_approval: false,
+                only_if_assigned: false,
+            }
+        }
+        _ => {
+            return Err(ErroApp::new(
+                "workflow.node_kind_invalid",
+                "tipo de nó inválido",
+            ))
+        }
+    };
+    let pos_x = (wf.nodes.len() as f32) * 240.0 + 60.0;
+    wf.nodes.push(Node {
+        id: NodeId(format!("no-{}", uuid::Uuid::new_v4())),
+        kind: node_kind,
+        position: (pos_x, 120.0),
+    });
+    store.save_workflow(&wf).map_err(erro_interno)
+}
+
+#[tauri::command]
+pub fn remove_workflow_node(state: State<'_, AppState>, node_id: String) -> Result<(), ErroApp> {
+    let chave_ativo = chave_do_workflow(&state, CHAVE_WORKFLOW_ATIVO)?;
+    let store = bloquear(&state.store)?;
+    let mut wf = carregar_workflow_ativo(&store, &chave_ativo)?.ok_or_else(|| {
+        ErroApp::new(
+            "workflow.default_readonly",
+            "crie ou selecione um workflow salvo para remover nós",
+        )
+    })?;
+    if wf.nodes.len() <= 1 {
+        return Err(ErroApp::new(
+            "workflow.min_nodes",
+            "o workflow precisa ter pelo menos um nó",
+        ));
+    }
+    wf.nodes.retain(|node| node.id.0 != node_id);
+    wf.edges
+        .retain(|edge| edge.from.0 != node_id && edge.to.0 != node_id);
+    store.save_workflow(&wf).map_err(erro_interno)
+}
+
+#[tauri::command]
+pub fn update_workflow_node(
+    state: State<'_, AppState>,
+    node_id: String,
+    require_approval: bool,
+    only_if_assigned: bool,
+) -> Result<(), ErroApp> {
+    let chave_ativo = chave_do_workflow(&state, CHAVE_WORKFLOW_ATIVO)?;
+    let store = bloquear(&state.store)?;
+    let mut wf = carregar_workflow_ativo(&store, &chave_ativo)?.ok_or_else(|| {
+        ErroApp::new(
+            "workflow.default_readonly",
+            "crie ou selecione um workflow salvo para editar propriedades do nó",
+        )
+    })?;
+    let Some(node) = wf.nodes.iter_mut().find(|node| node.id.0 == node_id) else {
+        return Err(ErroApp::new("workflow.node_not_found", "etapa não encontrada"));
+    };
+    if let NodeKind::Agent {
+        require_approval: ref mut req,
+        only_if_assigned: ref mut only,
+        ..
+    } = node.kind
+    {
+        *req = require_approval;
+        *only = only_if_assigned;
+    }
+    store.save_workflow(&wf).map_err(erro_interno)
+}
+
+#[tauri::command]
+pub fn list_workflow_runs(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<RunRecordDto>, ErroApp> {
+    let project_root = {
+        let projeto = bloquear(&state.project)?;
+        projeto.as_ref().map(|p| p.root.display().to_string())
+    };
+    let store = bloquear(&state.store)?;
+    let runs = store
+        .list_runs(project_root.as_deref(), limit.unwrap_or(30))
+        .map_err(erro_interno)?;
+    Ok(runs
+        .into_iter()
+        .map(|run| RunRecordDto {
+            id: run.id,
+            workflow_id: run.workflow_id,
+            workflow_name: run.workflow_name,
+            project_root: run.project_root,
+            request_text: run.request_text,
+            status: run.status,
+            steps: run.steps,
+            sessions: run.sessions,
+            warnings: run.warnings,
+            error: run.error,
+            started_at: run.started_at,
+            finished_at: run.finished_at,
+        })
+        .collect())
+}
+
 #[tauri::command]
 pub fn workflow_preview(state: State<'_, AppState>) -> Result<WorkflowPreviewDto, ErroApp> {
+    let chave_ativo = chave_do_workflow(&state, CHAVE_WORKFLOW_ATIVO)?;
     let chave_arestas = chave_do_workflow(&state, CHAVE_ARESTAS_WORKFLOW)?;
     let chave_ordem = chave_do_workflow(&state, CHAVE_ORDEM_WORKFLOW)?;
     let store = bloquear(&state.store)?;
     let agentes = store.list_agents().map_err(erro_interno)?;
-    let papeis = store.roles().map_err(erro_interno)?;
-    let ordem = ordem_efetiva(&store, &chave_ordem)?;
-    let customizadas = carregar_arestas_workflow(&store, &agentes, &papeis, &ordem, &chave_arestas)?;
-    let mut preview = workflow::previa(
-        &agentes,
-        &papeis,
-        &ordem,
-        customizadas.as_deref(),
-    );
+    let mut preview = if let Some(wf) = carregar_workflow_ativo(&store, &chave_ativo)? {
+        workflow::previa_do_workflow(&wf, &agentes)
+    } else {
+        let papeis = store.roles().map_err(erro_interno)?;
+        let ordem = ordem_efetiva(&store, &chave_ordem)?;
+        let customizadas =
+            carregar_arestas_workflow(&store, &agentes, &papeis, &ordem, &chave_arestas)?;
+        workflow::previa(&agentes, &papeis, &ordem, customizadas.as_deref())
+    };
     let profile = store.profile().map_err(erro_interno)?;
     for node in &mut preview.nodes {
         if node.kind == "approval" {
@@ -3029,13 +3370,11 @@ pub fn set_workflow_edges(
     state: State<'_, AppState>,
     edges: Vec<WorkflowEdgeRuleDto>,
 ) -> Result<(), ErroApp> {
+    let chave_ativo = chave_do_workflow(&state, CHAVE_WORKFLOW_ATIVO)?;
     let chave_arestas = chave_do_workflow(&state, CHAVE_ARESTAS_WORKFLOW)?;
     let chave_ordem = chave_do_workflow(&state, CHAVE_ORDEM_WORKFLOW)?;
     let store = bloquear(&state.store)?;
     let agentes = store.list_agents().map_err(erro_interno)?;
-    let papeis = store.roles().map_err(erro_interno)?;
-    let ordem = ordem_efetiva(&store, &chave_ordem)?;
-    let previa = workflow::previa(&agentes, &papeis, &ordem, None);
     let arestas = edges
         .into_iter()
         .map(|edge| Edge {
@@ -3046,6 +3385,15 @@ pub fn set_workflow_edges(
             when_contains: edge.when_contains,
         })
         .collect::<Vec<_>>();
+    if let Some(mut wf) = carregar_workflow_ativo(&store, &chave_ativo)? {
+        let previa = workflow::previa_do_workflow(&wf, &agentes);
+        validar_arestas_workflow(&arestas, &previa)?;
+        wf.edges = arestas;
+        return store.save_workflow(&wf).map_err(erro_interno);
+    }
+    let papeis = store.roles().map_err(erro_interno)?;
+    let ordem = ordem_efetiva(&store, &chave_ordem)?;
+    let previa = workflow::previa(&agentes, &papeis, &ordem, None);
     validar_arestas_workflow(&arestas, &previa)?;
     let json = serde_json::to_string(&arestas).map_err(erro_interno)?;
     store
@@ -3074,7 +3422,13 @@ fn carregar_arestas_workflow(
     };
     let arestas: Vec<Edge> = serde_json::from_str(&json).map_err(erro_interno)?;
     let previa = workflow::previa(agentes, papeis, ordem, None);
-    if validar_arestas_workflow(&arestas, &previa).is_err() {
+    let tem_etapa_tarefas = previa.nodes.iter().any(|no| no.id == workflow::ID_TAREFAS);
+    let referencia_tarefas = arestas
+        .iter()
+        .any(|edge| edge.from.0 == workflow::ID_TAREFAS || edge.to.0 == workflow::ID_TAREFAS);
+    if (tem_etapa_tarefas && !referencia_tarefas)
+        || validar_arestas_workflow(&arestas, &previa).is_err()
+    {
         return Ok(None);
     }
     if chave != CHAVE_ARESTAS_WORKFLOW {
@@ -3145,7 +3499,11 @@ fn erro_aresta_workflow(detalhe: &str) -> ErroApp {
 
 fn arestas_para_runtime(arestas: &[Edge], agentes: &[Agent]) -> Result<Vec<Edge>, ErroApp> {
     let id_runtime = |id: &NodeId| -> Result<NodeId, ErroApp> {
-        if id.0 == workflow::ID_APROVACAO {
+        if id.0 == workflow::ID_APROVACAO
+            || id.0 == workflow::ID_EXECUTOR
+            || id.0 == workflow::ID_TAREFAS
+            || id.0 == workflow::ID_FECHAMENTO
+        {
             return Ok(id.clone());
         }
         let agent_id = id.0.strip_prefix("agente:").ok_or_else(|| {
@@ -3262,15 +3620,29 @@ pub fn start_run(
             "escreva o pedido antes de executar",
         ));
     }
-    if plan_mode && !chat_only {
+    let cumprimento_simples = eh_cumprimento_simples(&pedido);
+    let modo_conversa = chat_only || cumprimento_simples;
+    if plan_mode && !modo_conversa {
         pedido.push_str(
-            "\n\nInstrução para o primeiro agente do workflow: prepare o plano e termine com uma seção `## Tarefas` contendo ações independentes no formato `- [ ] @Nome do agente: Título — descrição detalhada`. Dê a cada tarefa um título curto e uma descrição clara, incluindo contexto técnico suficiente para o agente executá-la. Use os nomes exatos da lista de agentes disponíveis quando atribuir uma tarefa; se não houver responsável claro, omita `@Nome:` para o Agork distribuir entre os agentes seguintes. Cada item deve ser executável por um único agente.",
+            "\n\n[Modo Plano] Prepare um plano objetivo para aprovação antes de editar arquivos. Se precisar esclarecer requisitos, inicie com `[PERGUNTAS]`.",
         );
     }
-    let selected_agent = if chat_only && selected_agent.is_none() {
+    let selected_agent = if modo_conversa && selected_agent.is_none() {
         let store = bloquear(&state.store)?;
         let agentes = store.list_agents().map_err(erro_interno)?;
-        if agentes.len() == 1 {
+        let default_chat_agent = store
+            .agent_defaults()
+            .map_err(erro_interno)?
+            .chat_agent_id
+            .and_then(|id| {
+                agentes
+                    .iter()
+                    .find(|agente| agente.id.0 == id)
+                    .map(|agente| agente.id.0.clone())
+            });
+        if default_chat_agent.is_some() {
+            default_chat_agent
+        } else if agentes.len() == 1 {
             agentes.first().map(|agente| agente.id.0.clone())
         } else {
             None
@@ -3281,7 +3653,7 @@ pub fn start_run(
     if chat_only && selected_agent.is_none() {
         return Err(ErroApp::new(
             "run.chat_needs_agent",
-            "marque um agente com @ para iniciar um novo chat",
+            "marque um agente com @ ou defina o agente padrão do chat em Configurações > Agentes",
         ));
     }
     let raiz = if let Some(workspace_root) = editor_workspace_root {
@@ -3357,11 +3729,12 @@ pub fn start_run(
     }
 
     let (mut agentes, workflow) = {
+        let chave_ativo = chave_do_workflow(&state, CHAVE_WORKFLOW_ATIVO)?;
         let chave_arestas = chave_do_workflow(&state, CHAVE_ARESTAS_WORKFLOW)?;
         let chave_ordem = chave_do_workflow(&state, CHAVE_ORDEM_WORKFLOW)?;
         let store = bloquear(&state.store)?;
         let ordem = ordem_efetiva(&store, &chave_ordem)?;
-        if chat_only || !plan_mode {
+        if modo_conversa || !plan_mode {
             let mut agente = if let Some(id) = selected_agent {
                 let agent_id = AgentId(id);
                 store
@@ -3411,12 +3784,19 @@ pub fn start_run(
             let mut workflow = Workflow::new("Conversa com agente");
             workflow.nodes.push(Node {
                 id: NodeId("chat-agent".into()),
-                kind: NodeKind::Agent {
-                    agent: agente.id.clone(),
-                },
+                kind: NodeKind::agent(agente.id.clone()),
                 position: (0.0, 0.0),
             });
             (vec![agente], workflow)
+        } else if let Some(wf) = carregar_workflow_ativo(&store, &chave_ativo)? {
+            let papeis = store.roles().map_err(erro_interno)?;
+            let agentes = store
+                .list_agents()
+                .map_err(erro_interno)?
+                .into_iter()
+                .map(|agente| agork_core::roles::with_role_skills(agente, &papeis))
+                .collect();
+            (agentes, wf)
         } else {
             let agentes = agentes_do_pedido_com_ordem(&store, &ordem)?;
             let mut workflow = sequential_workflow(&agentes, NOME_DO_PEDIDO);
@@ -3434,7 +3814,7 @@ pub fn start_run(
             agente.permission = PermissionMode::Plan;
         }
     }
-    let mcp_servers = {
+    let default_mcps = {
         let store = bloquear(&state.store)?;
         ler_mcp_servers(&store)?
             .into_iter()
@@ -3448,6 +3828,18 @@ pub fn start_run(
             })
             .collect::<Vec<_>>()
     };
+    let project_root_str = if chat_only {
+        None
+    } else {
+        Some(raiz.display().to_string())
+    };
+    let resolved_env = crate::vault_env::resolve_run_environment(
+        &state,
+        project_root_str.as_deref(),
+        default_mcps,
+        &agentes,
+    )?;
+    let mcp_servers = resolved_env.mcp_servers.clone();
     // Conversas no modo Código precisam poder editar o workspace. `plan_mode` continua
     // respeitando a permissão configurada para cada agente durante o planejamento.
     if !plan_mode {
@@ -3457,7 +3849,10 @@ pub fn start_run(
             }
         }
     }
-    injetar_conteudo_das_skills(&mut agentes, &raiz)?;
+    injetar_conteudo_das_skills(&mut agentes, &raiz, &pedido)?;
+    if !chat_only {
+        garantir_trust_diretorio(&raiz);
+    }
     if agentes.is_empty() {
         return Err(ErroApp::new(
             "run.no_agents",
@@ -3476,6 +3871,9 @@ pub fn start_run(
             )
             .param("name", &agente.name)
         })?;
+        if tool == Tool::OpenAiCompatible {
+            continue;
+        }
         let cli = cli_da_ferramenta(tool).ok_or_else(|| {
             ErroApp::new(
                 "run.tool_not_supported",
@@ -3498,9 +3896,6 @@ pub fn start_run(
     }
 
     fs::create_dir_all(&raiz).map_err(erro_interno)?;
-    if chat_only && !editor_mode {
-        agork_core::skills::ensure_default_agents_md(&raiz).map_err(erro_interno)?;
-    }
     let id_thread = thread_id
         .as_deref()
         .map(|id| {
@@ -3720,13 +4115,17 @@ pub fn start_run(
     }
     *slot = Some(run::iniciar(
         app,
-        pedido,
-        workflow,
-        agentes,
-        raiz,
-        id_thread,
-        mcp_servers,
-        false,
+        run::RunConfig {
+            pedido,
+            workflow,
+            agentes,
+            pasta_de_trabalho: raiz,
+            thread_id: id_thread,
+            run_id: id_execucao,
+            mcp_servers,
+            resolved_env,
+            remover_pasta_de_trabalho: false,
+        },
     ));
     Ok(())
 }
@@ -3734,30 +4133,158 @@ pub fn start_run(
 /// Inclui o corpo das skills atribuídas no contexto de cada agente desta execução.
 /// Os adaptadores recebem os nomes para descoberta nativa; isto também disponibiliza
 /// skills importadas pelo Agork para ferramentas que não leem esses arquivos diretamente.
-fn injetar_conteudo_das_skills(agentes: &mut [Agent], raiz: &Path) -> Result<(), ErroApp> {
+/// Registra o diretório do projeto como confiável no `~/.claude.json` para evitar bloqueios de
+/// trust dialog quando o Claude Code roda em modo headless (`-p`).
+fn garantir_trust_diretorio(raiz: &Path) {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return;
+    };
+    let claude_json = home.join(".claude.json");
+    garantir_trust_claude_em(&claude_json, raiz);
+}
+
+fn garantir_trust_claude_em(arquivo: &Path, raiz: &Path) {
+    let Ok(conteudo) = fs::read_to_string(arquivo) else {
+        return;
+    };
+    let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&conteudo) else {
+        return;
+    };
+    let Some(root_obj) = json.as_object_mut() else {
+        return;
+    };
+    let projects_val = root_obj
+        .entry("projects")
+        .or_insert_with(|| serde_json::json!({}));
+    let Some(projects_obj) = projects_val.as_object_mut() else {
+        return;
+    };
+    let canonica = fs::canonicalize(raiz).unwrap_or_else(|_| raiz.to_path_buf());
+    let chave = canonica.to_string_lossy().to_string();
+    let ja_confiado = projects_obj
+        .get(&chave)
+        .and_then(|v| v.get("hasTrustDialogAccepted"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if ja_confiado {
+        return;
+    }
+    let entry = projects_obj
+        .entry(chave)
+        .or_insert_with(|| serde_json::json!({}));
+    if let Some(entry_obj) = entry.as_object_mut() {
+        entry_obj.insert("hasTrustDialogAccepted".to_string(), serde_json::Value::Bool(true));
+        if let Ok(atualizado) = serde_json::to_string_pretty(&json) {
+            let _ = fs::write(arquivo, atualizado);
+        }
+    }
+}
+
+fn injetar_conteudo_das_skills(
+    agentes: &mut [Agent],
+    raiz: &Path,
+    pedido: &str,
+) -> Result<(), ErroApp> {
     let skills_globais = pasta_skills_global()?;
     let skills_projeto = raiz.join(".agork/skills");
     let skills = agork_core::skills::discover_skills(&skills_globais, Some(&skills_projeto));
 
-    for agente in agentes {
-        let instrucoes = agente
-            .skills
-            .iter()
-            .filter_map(|nome| {
-                skills
+    let mut invocadas: Vec<String> = Vec::new();
+    if let Some(primeiro) = agentes.first_mut() {
+        for token in pedido.split_whitespace() {
+            let Some(nome) = token
+                .strip_prefix('/')
+                .map(|parte| parte.trim_end_matches(|c: char| ".,;:!?)]}\"'".contains(c)))
+                .filter(|parte| !parte.is_empty())
+            else {
+                continue;
+            };
+            if let Some(skill) = skills
+                .iter()
+                .find(|skill| skill.name.eq_ignore_ascii_case(nome))
+            {
+                if !invocadas
                     .iter()
-                    .find(|skill| skill.name.eq_ignore_ascii_case(nome))
-            })
-            .map(|skill| format!("## Skill: {}\n{}", skill.name, skill.body))
-            .collect::<Vec<_>>();
-        if !instrucoes.is_empty() {
-            agente.role.push_str(&format!(
-                "\n\nSiga estas instruções de skill quando forem relevantes:\n\n{}",
-                instrucoes.join("\n\n")
-            ));
+                    .any(|item| item.eq_ignore_ascii_case(&skill.name))
+                {
+                    invocadas.push(skill.name.clone());
+                }
+                if !primeiro
+                    .skills
+                    .iter()
+                    .any(|atual| atual.eq_ignore_ascii_case(&skill.name))
+                {
+                    primeiro.skills.push(skill.name.clone());
+                }
+            }
+        }
+    }
+
+    for agente in agentes {
+        let mut completas = Vec::new();
+        let mut catalogo = Vec::new();
+        for nome in &agente.skills {
+            let Some(skill) = skills
+                .iter()
+                .find(|skill| skill.name.eq_ignore_ascii_case(nome))
+            else {
+                continue;
+            };
+            let carregar_completa = invocadas
+                .iter()
+                .any(|item| item.eq_ignore_ascii_case(&skill.name));
+            if carregar_completa {
+                completas.push(format!("## Skill: {}\n{}", skill.name, skill.body));
+            } else {
+                let desc = skill.description.trim();
+                let caminho = skill.path.join("SKILL.md");
+                if desc.is_empty() {
+                    catalogo.push(format!("- `{}`: `{}`", skill.name, caminho.display()));
+                } else {
+                    catalogo.push(format!("- `{}`: {} (`{}`)", skill.name, desc, caminho.display()));
+                }
+            }
+        }
+        if !completas.is_empty() || !catalogo.is_empty() {
+            let mut blocos = Vec::new();
+            if !completas.is_empty() {
+                blocos.push(completas.join("\n\n"));
+            }
+            if !catalogo.is_empty() {
+                blocos.push(format!(
+                    "Skills disponíveis (leia o SKILL.md só se necessário):\n{}",
+                    catalogo.join("\n")
+                ));
+            }
+            agente.role.push_str(&format!("\n\n{}", blocos.join("\n\n")));
         }
     }
     Ok(())
+}
+
+fn eh_cumprimento_simples(pedido: &str) -> bool {
+    let limpo = pedido
+        .trim()
+        .trim_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace())
+        .to_lowercase();
+    matches!(
+        limpo.as_str(),
+        "oi" | "ola"
+            | "olá"
+            | "hello"
+            | "hi"
+            | "hey"
+            | "opa"
+            | "e ai"
+            | "e aí"
+            | "bom dia"
+            | "boa tarde"
+            | "boa noite"
+            | "tudo bem"
+            | "oi tudo bem"
+            | "ola tudo bem"
+            | "olá tudo bem"
+    )
 }
 
 fn arquivo_e_imagem(path: &str) -> bool {
@@ -3905,6 +4432,7 @@ fn instrucao_de_imagem(antigravity: bool, pasta_resultado: &Path, imagens: &[Str
 #[tauri::command]
 pub fn decide_plan(
     state: State<'_, AppState>,
+    approval_id: String,
     approved: bool,
     feedback: String,
 ) -> Result<(), ErroApp> {
@@ -3919,7 +4447,7 @@ pub fn decide_plan(
             feedback: feedback.trim().to_string(),
         }
     };
-    sessao.decidir(decisao)
+    sessao.decidir(&approval_id, decisao)
 }
 
 #[tauri::command]
@@ -3950,41 +4478,41 @@ fn pasta_do_terminal(state: &AppState) -> Result<PathBuf, ErroApp> {
 pub fn terminal_start(
     app: AppHandle,
     state: State<'_, AppState>,
+    id: String,
     cols: u16,
     rows: u16,
 ) -> Result<(), ErroApp> {
     let cwd = pasta_do_terminal(&state)?;
-    let sessao = TerminalSession::iniciar(app, cwd, cols, rows)?;
-    let mut slot = bloquear(&state.terminal)?;
-    if let Some(anterior) = slot.take() {
+    let sessao = TerminalSession::iniciar(app, id.clone(), cwd, cols, rows)?;
+    let mut terminais = bloquear(&state.terminals)?;
+    if let Some(anterior) = terminais.insert(id, sessao) {
         anterior.encerrar();
     }
-    *slot = Some(sessao);
     Ok(())
 }
 
 #[tauri::command]
-pub fn terminal_write(state: State<'_, AppState>, data: String) -> Result<(), ErroApp> {
-    let mut slot = bloquear(&state.terminal)?;
-    let sessao = slot
-        .as_mut()
+pub fn terminal_write(state: State<'_, AppState>, id: String, data: String) -> Result<(), ErroApp> {
+    let mut terminais = bloquear(&state.terminals)?;
+    let sessao = terminais
+        .get_mut(&id)
         .ok_or_else(|| ErroApp::new("terminal.not_open", "o terminal não está aberto"))?;
     sessao.escrever(data.as_bytes())
 }
 
 #[tauri::command]
-pub fn terminal_resize(state: State<'_, AppState>, cols: u16, rows: u16) -> Result<(), ErroApp> {
-    let slot = bloquear(&state.terminal)?;
-    match slot.as_ref() {
+pub fn terminal_resize(state: State<'_, AppState>, id: String, cols: u16, rows: u16) -> Result<(), ErroApp> {
+    let terminais = bloquear(&state.terminals)?;
+    match terminais.get(&id) {
         Some(sessao) => sessao.redimensionar(cols, rows),
         None => Ok(()),
     }
 }
 
 #[tauri::command]
-pub fn terminal_stop(state: State<'_, AppState>) -> Result<(), ErroApp> {
-    let mut slot = bloquear(&state.terminal)?;
-    if let Some(sessao) = slot.take() {
+pub fn terminal_stop(state: State<'_, AppState>, id: String) -> Result<(), ErroApp> {
+    let mut terminais = bloquear(&state.terminals)?;
+    if let Some(sessao) = terminais.remove(&id) {
         sessao.encerrar();
     }
     Ok(())

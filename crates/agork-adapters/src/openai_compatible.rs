@@ -1,0 +1,816 @@
+//! Adaptador nativo para endpoints OpenAI-compatible (`/v1`).
+//!
+//! Suporta múltiplos provedores independentes (cada um com sua própria Base URL
+//! e API key no cofre do sistema): FreeLLMAPI/Custom, Google AI Studio, NVIDIA NIM,
+//! Z.ai, Cloudflare Workers AI e OpenRouter.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use agork_core::domain::{PermissionMode, Tool};
+use agork_core::harness::system_instructions;
+use agork_core::runner::{AgentEvent, AgentRunner, RunError, RunOutcome, RunRequest, Usage};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+/// URL padrão (Google AI Studio).
+pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta/openai";
+pub const DEFAULT_PROVIDER: &str = "google-ai-studio";
+
+const CONFIG_FILE_NAME: &str = "openai-compatible.json";
+const SECRET_ACCOUNT_BASE: &str = "openai-compatible";
+const MAX_TOOL_ROUNDS: usize = 16;
+const MAX_TOOL_OUTPUT_CHARS: usize = 12_000;
+
+/// Provedores OpenAI-compatible diretos com seus endpoints padrão.
+pub const KNOWN_PROVIDERS: &[(&str, &str)] = &[
+    (
+        "google-ai-studio",
+        "https://generativelanguage.googleapis.com/v1beta/openai",
+    ),
+    ("nvidia", "https://integrate.api.nvidia.com/v1"),
+    ("zai", "https://api.z.ai/api/paas/v4"),
+    (
+        "cloudflare",
+        "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
+    ),
+    ("openrouter", "https://openrouter.ai/api/v1"),
+];
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredConfig {
+    #[serde(default)]
+    base_url: Option<String>,
+    #[serde(default)]
+    providers: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenAiCompatibleConfig {
+    pub provider: String,
+    pub base_url: String,
+}
+
+fn config_path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)?;
+    Some(home.join(".agork").join(CONFIG_FILE_NAME))
+}
+
+pub fn normalize_provider(raw: Option<&str>) -> String {
+    let candidate = raw.unwrap_or(DEFAULT_PROVIDER).trim().to_lowercase();
+    if KNOWN_PROVIDERS.iter().any(|(id, _)| *id == candidate) {
+        candidate
+    } else {
+        DEFAULT_PROVIDER.to_string()
+    }
+}
+
+pub fn default_base_url_for(provider: &str) -> &'static str {
+    KNOWN_PROVIDERS
+        .iter()
+        .find(|(id, _)| *id == provider)
+        .map(|(_, url)| *url)
+        .unwrap_or(DEFAULT_BASE_URL)
+}
+
+/// Normaliza a base URL removendo barras finais extras.
+pub fn normalize_base_url(raw: &str, provider: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        default_base_url_for(provider).to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn read_stored_config() -> StoredConfig {
+    if let Some(path) = config_path() {
+        if let Ok(text) = fs::read_to_string(path) {
+            if let Ok(cfg) = serde_json::from_str::<StoredConfig>(&text) {
+                return cfg;
+            }
+        }
+    }
+    StoredConfig::default()
+}
+
+/// Lê a configuração de um provedor específico (ou `freellmapi` por padrão).
+pub fn load_config(provider: Option<&str>) -> OpenAiCompatibleConfig {
+    let provider = normalize_provider(provider);
+    if provider == DEFAULT_PROVIDER {
+        if let Ok(env_url) = std::env::var("AGORK_OPENAI_BASE_URL") {
+            let trimmed = env_url.trim();
+            if !trimmed.is_empty() {
+                return OpenAiCompatibleConfig {
+                    provider: provider.clone(),
+                    base_url: normalize_base_url(trimmed, &provider),
+                };
+            }
+        }
+    }
+    let stored = read_stored_config();
+    let saved = stored.providers.get(&provider).cloned().or_else(|| {
+        if provider == DEFAULT_PROVIDER {
+            stored.base_url.clone()
+        } else {
+            None
+        }
+    });
+    let base_url = saved
+        .as_deref()
+        .map(|u| normalize_base_url(u, &provider))
+        .unwrap_or_else(|| default_base_url_for(&provider).to_string());
+    OpenAiCompatibleConfig { provider, base_url }
+}
+
+/// Salva a base URL de um provedor em `~/.agork/openai-compatible.json`.
+pub fn save_config(provider: Option<&str>, base_url: &str) -> Result<OpenAiCompatibleConfig, String> {
+    let provider = normalize_provider(provider);
+    let normalized = normalize_base_url(base_url, &provider);
+    let mut stored = read_stored_config();
+    stored.providers.insert(provider.clone(), normalized.clone());
+    if provider == DEFAULT_PROVIDER {
+        stored.base_url = Some(normalized.clone());
+    }
+    let path = config_path().ok_or_else(|| "HOME não definido".to_string())?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let json = serde_json::to_string_pretty(&stored).map_err(|e| e.to_string())?;
+    fs::write(path, json).map_err(|e| e.to_string())?;
+    Ok(OpenAiCompatibleConfig {
+        provider,
+        base_url: normalized,
+    })
+}
+
+fn secret_account_for(provider: &str) -> String {
+    if provider == DEFAULT_PROVIDER {
+        SECRET_ACCOUNT_BASE.to_string()
+    } else {
+        format!("{SECRET_ACCOUNT_BASE}:{provider}")
+    }
+}
+
+/// Lê a API key de um provedor no cofre do sistema (com fallback para env / chave openrouter).
+pub fn load_api_key(provider: Option<&str>) -> Option<String> {
+    let provider = normalize_provider(provider);
+    if provider == DEFAULT_PROVIDER {
+        if let Ok(key) = std::env::var("AGORK_OPENAI_API_KEY") {
+            let trimmed = key.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    let account = secret_account_for(&provider);
+    if let Some(key) = agork_store::get_api_key(&account)
+        .ok()
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
+    {
+        return Some(key);
+    }
+    if provider == "openrouter" {
+        return agork_store::get_api_key("openrouter")
+            .ok()
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty());
+    }
+    None
+}
+
+/// Salva ou remove a API key de um provedor no cofre do sistema.
+pub fn save_api_key(provider: Option<&str>, api_key: Option<&str>) -> Result<(), String> {
+    let provider = normalize_provider(provider);
+    let account = secret_account_for(&provider);
+    match api_key.map(str::trim).filter(|k| !k.is_empty()) {
+        Some(key) => agork_store::set_api_key(&account, key).map_err(|e| e.to_string()),
+        None => agork_store::delete_api_key(&account).map_err(|e| e.to_string()),
+    }
+}
+
+/// Extrai `(provider_id, actual_model)` a partir do ID salvo no agente.
+pub fn resolve_provider_and_model(raw_model: &str) -> (String, String) {
+    let trimmed = raw_model.trim();
+    for (id, _) in KNOWN_PROVIDERS {
+        let prefix = format!("{id}/");
+        if let Some(rest) = trimmed.strip_prefix(&prefix) {
+            if !rest.is_empty() {
+                // Modelos da própria NVIDIA NIM têm o formato `nvidia/<modelo>` (sempre org/modelo).
+                // Se `rest` não contém `/`, o `nvidia/` faz parte do ID real do modelo na API.
+                let actual = if *id == "nvidia" && !rest.contains('/') {
+                    trimmed.to_string()
+                } else {
+                    rest.to_string()
+                };
+                return ((*id).to_string(), actual);
+            }
+        }
+    }
+    (DEFAULT_PROVIDER.to_string(), trimmed.to_string())
+}
+
+fn fallback_models_for(provider: &str) -> &'static [&'static str] {
+    match provider {
+        "google-ai-studio" => &[
+            "gemini-2.5-pro",
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash",
+        ],
+        "nvidia" => &[
+            "meta/llama-3.3-70b-instruct",
+            "deepseek-ai/deepseek-r1",
+            "qwen/qwen2.5-coder-32b-instruct",
+            "nvidia/llama-3.1-nemotron-70b-instruct",
+        ],
+        "zai" => &["glm-4.5", "glm-4.5-air", "glm-4-plus", "glm-4-air"],
+        "cloudflare" => &[
+            "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+            "@cf/qwen/qwen2.5-coder-32b-instruct",
+            "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b",
+            "@cf/openai/gpt-oss-120b",
+        ],
+        "openrouter" => &[
+            "anthropic/claude-sonnet-4",
+            "openai/gpt-4.1",
+            "google/gemini-2.5-flash",
+            "deepseek/deepseek-r1:free",
+        ],
+        _ => &[],
+    }
+}
+
+fn format_model_id(provider: &str, model_id: &str) -> String {
+    let clean = model_id.trim().trim_start_matches("models/");
+    format!("{provider}/{clean}")
+}
+
+/// Lista dinamicamente os modelos disponíveis via `GET {base_url}/models`.
+pub fn list_models(base_url: &str, api_key: Option<&str>) -> Result<Vec<String>, String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let url = format!("{}/models", base_url.trim().trim_end_matches('/'));
+    let mut req = client.get(&url);
+    if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+        req = req.bearer_auth(key);
+    }
+    let resp = req
+        .send()
+        .map_err(|e| format!("falha ao conectar em {url}: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("GET {url} retornou HTTP {}", resp.status()));
+    }
+    let body: Value = resp.json().map_err(|e| e.to_string())?;
+    let mut models: Vec<String> = body
+        .get("data")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get("id").and_then(Value::as_str))
+                .map(|id| id.trim().to_string())
+                .filter(|id| !id.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    models.sort();
+    models.dedup();
+    Ok(models)
+}
+
+/// Lista modelos de um provedor específico (com prefixo `<provider>/` e fallback curado).
+pub fn list_models_for_provider(provider: Option<&str>) -> Vec<String> {
+    let provider = normalize_provider(provider);
+    let cfg = load_config(Some(&provider));
+    let key = load_api_key(Some(&provider));
+    let fetched = if cfg.base_url.contains("{account_id}") {
+        Vec::new()
+    } else {
+        list_models(&cfg.base_url, key.as_deref()).unwrap_or_default()
+    };
+    let source: Vec<String> = if fetched.is_empty() {
+        fallback_models_for(&provider)
+            .iter()
+            .map(|m| (*m).to_string())
+            .collect()
+    } else {
+        fetched
+    };
+    let mut out: Vec<String> = source
+        .into_iter()
+        .map(|m| format_model_id(&provider, &m))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+#[derive(Debug, Default)]
+pub struct OpenAiCompatibleRunner;
+
+impl AgentRunner for OpenAiCompatibleRunner {
+    fn tool(&self) -> Tool {
+        Tool::OpenAiCompatible
+    }
+
+    fn run(
+        &self,
+        request: &RunRequest,
+        on_event: &mut dyn FnMut(AgentEvent),
+    ) -> Result<RunOutcome, RunError> {
+        let (provider, actual_model) = resolve_provider_and_model(&request.model);
+        let cfg = load_config(Some(&provider));
+        let api_key = load_api_key(Some(&provider));
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(180))
+            .build()
+            .map_err(|e| RunError::Protocol(e.to_string()))?;
+
+        let endpoint = format!(
+            "{}/chat/completions",
+            normalize_base_url(&cfg.base_url, &provider)
+        );
+        let mut messages: Vec<Value> = vec![
+            json!({
+                "role": "system",
+                "content": system_instructions(request),
+            }),
+            json!({
+                "role": "user",
+                "content": request.prompt,
+            }),
+        ];
+
+        let mut mcp_pool = crate::mcp_client::McpSessionPool::connect(
+            &request.mcp_servers,
+            &request.working_dir,
+            &request.env_vars,
+            &mut |summary| {
+                on_event(AgentEvent::ToolUse {
+                    name: "mcp".to_string(),
+                    summary,
+                });
+            },
+        );
+        let mut use_tools = true;
+        let mut total_usage = Usage::default();
+        let mut final_text = String::new();
+
+        for _ in 0..MAX_TOOL_ROUNDS {
+            if request.cancel.load(Ordering::Relaxed) {
+                return Err(RunError::Cancelled);
+            }
+
+            let mut payload = json!({
+                "model": actual_model,
+                "messages": messages,
+            });
+            if use_tools {
+                let mut all_tools = tool_definitions(request.permission)
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                all_tools.extend(mcp_pool.openai_tool_definitions());
+                payload["tools"] = Value::Array(all_tools);
+                payload["tool_choice"] = json!("auto");
+            }
+
+            let mut http_req = client.post(&endpoint).json(&payload);
+            if let Some(ref key) = api_key {
+                http_req = http_req.bearer_auth(key);
+            }
+
+            let resp = http_req.send().map_err(|e| RunError::Failed {
+                code: None,
+                stderr: format!("erro ao chamar {endpoint}: {e}"),
+            })?;
+            let status = resp.status();
+            let text_body = resp.text().unwrap_or_default();
+
+            if !status.is_success() {
+                if use_tools && matches!(status.as_u16(), 400 | 422 | 500 | 502 | 503) {
+                    use_tools = false;
+                    continue;
+                }
+                if status.as_u16() == 429 {
+                    on_event(AgentEvent::Limit {
+                        message: format!("Limite de taxa (HTTP 429): {}", truncate(&text_body, 240)),
+                    });
+                }
+                return Err(RunError::Failed {
+                    code: Some(status.as_u16() as i32),
+                    stderr: truncate(&text_body, 600),
+                });
+            }
+
+            let parsed: Value = serde_json::from_str(&text_body)
+                .map_err(|e| RunError::Protocol(format!("JSON inválido: {e}")))?;
+
+            if let Some(usage) = parse_usage(&parsed) {
+                // Em loops de tool-calling, prompt_tokens de cada rodada já inclui o histórico
+                // acumulado; somar prompt_tokens entre rodadas infla artificialmente o medidor de contexto.
+                total_usage.input_tokens = usage.input_tokens;
+                total_usage.output_tokens = usage.output_tokens;
+                on_event(AgentEvent::Usage(total_usage));
+            }
+
+            let message = parsed
+                .pointer("/choices/0/message")
+                .cloned()
+                .ok_or_else(|| RunError::Protocol("resposta sem choices[0].message".to_string()))?;
+
+            let content = extract_message_text(&message);
+
+            let tool_calls = message
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+
+            if tool_calls.is_empty() {
+                if !content.is_empty() {
+                    final_text = content.clone();
+                    on_event(AgentEvent::Text(content));
+                }
+                break;
+            }
+
+            messages.push(message);
+
+            for call in tool_calls {
+                if request.cancel.load(Ordering::Relaxed) {
+                    return Err(RunError::Cancelled);
+                }
+                let call_id = call
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("call_0")
+                    .to_string();
+                let name = call
+                    .pointer("/function/name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let args_str = call
+                    .pointer("/function/arguments")
+                    .and_then(Value::as_str)
+                    .unwrap_or("{}");
+                let args: Value = serde_json::from_str(args_str).unwrap_or_else(|_| json!({}));
+
+                let (summary, output) = if mcp_pool.is_mcp_tool(&name) {
+                    mcp_pool.call_tool(&name, &args)
+                } else {
+                    execute_tool(&name, &args, &request.working_dir, request.permission)
+                };
+                on_event(AgentEvent::ToolUse {
+                    name: name.clone(),
+                    summary,
+                });
+
+                messages.push(json!({
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "content": truncate(&output, MAX_TOOL_OUTPUT_CHARS),
+                }));
+            }
+        }
+
+        Ok(RunOutcome {
+            session_id: request.session_id.clone(),
+            final_text,
+            usage: total_usage,
+        })
+    }
+}
+
+fn tool_definitions(permission: PermissionMode) -> Value {
+    let mut defs = vec![
+        json!({
+            "type": "function",
+            "function": {
+                "name": "list_dir",
+                "description": "Lista arquivos e pastas dentro do workspace.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Caminho relativo opcional." }
+                    }
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "description": "Lê um arquivo do workspace.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        }),
+    ];
+
+    if permission != PermissionMode::Plan {
+        defs.push(json!({
+            "type": "function",
+            "function": {
+                "name": "write_file",
+                "description": "Cria ou sobrescreve um arquivo no workspace.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string" },
+                        "content": { "type": "string" }
+                    },
+                    "required": ["path", "content"]
+                }
+            }
+        }));
+        defs.push(json!({
+            "type": "function",
+            "function": {
+                "name": "run_command",
+                "description": "Executa um comando shell na raiz do workspace.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string" }
+                    },
+                    "required": ["command"]
+                }
+            }
+        }));
+    }
+
+    Value::Array(defs)
+}
+
+fn resolve_inside(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let mut out = root.to_path_buf();
+    for comp in Path::new(relative.trim()).components() {
+        match comp {
+            Component::CurDir => {}
+            Component::Normal(part) => out.push(part),
+            _ => return Err(format!("caminho fora do workspace: {relative}")),
+        }
+    }
+    Ok(out)
+}
+
+fn execute_tool(
+    name: &str,
+    args: &Value,
+    working_dir: &Path,
+    permission: PermissionMode,
+) -> (String, String) {
+    match name {
+        "list_dir" => {
+            let rel = args.get("path").and_then(Value::as_str).unwrap_or(".");
+            let summary = format!("listar {rel}");
+            let output = match resolve_inside(working_dir, rel) {
+                Ok(dir) => match fs::read_dir(&dir) {
+                    Ok(entries) => {
+                        let mut names: Vec<String> = entries
+                            .filter_map(Result::ok)
+                            .map(|e| {
+                                let suffix = if e.path().is_dir() { "/" } else { "" };
+                                format!("{}{suffix}", e.file_name().to_string_lossy())
+                            })
+                            .collect();
+                        names.sort();
+                        names.join("\n")
+                    }
+                    Err(e) => format!("erro: {e}"),
+                },
+                Err(e) => e,
+            };
+            (summary, output)
+        }
+        "read_file" => {
+            let rel = args.get("path").and_then(Value::as_str).unwrap_or("");
+            let summary = format!("ler {rel}");
+            let output = match resolve_inside(working_dir, rel) {
+                Ok(path) => fs::read_to_string(&path).unwrap_or_else(|e| format!("erro: {e}")),
+                Err(e) => e,
+            };
+            (summary, output)
+        }
+        "write_file" => {
+            let rel = args.get("path").and_then(Value::as_str).unwrap_or("");
+            let content = args.get("content").and_then(Value::as_str).unwrap_or("");
+            let summary = format!("escrever {rel}");
+            if permission == PermissionMode::Plan {
+                return (summary, "bloqueado no modo Plan".to_string());
+            }
+            let output = match resolve_inside(working_dir, rel) {
+                Ok(path) => {
+                    if let Some(parent) = path.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    match fs::write(&path, content) {
+                        Ok(()) => format!("ok: {} bytes gravados em {rel}", content.len()),
+                        Err(e) => format!("erro: {e}"),
+                    }
+                }
+                Err(e) => e,
+            };
+            (summary, output)
+        }
+        "run_command" => {
+            let cmd = args.get("command").and_then(Value::as_str).unwrap_or("");
+            let summary = truncate(cmd, 80);
+            if permission == PermissionMode::Plan {
+                return (summary, "bloqueado no modo Plan".to_string());
+            }
+            let output = match Command::new("sh")
+                .arg("-lc")
+                .arg(cmd)
+                .current_dir(working_dir)
+                .output()
+            {
+                Ok(out) => {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    format!(
+                        "exit={}\n{}{}",
+                        out.status.code().unwrap_or(-1),
+                        stdout,
+                        if stderr.is_empty() {
+                            String::new()
+                        } else {
+                            format!("\nstderr:\n{stderr}")
+                        }
+                    )
+                }
+                Err(e) => format!("erro: {e}"),
+            };
+            (summary, output)
+        }
+        other => (
+            other.to_string(),
+            format!("ferramenta desconhecida: {other}"),
+        ),
+    }
+}
+
+fn extract_message_text(message: &Value) -> String {
+    if let Some(s) = message.get("content").and_then(Value::as_str) {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if let Some(parts) = message.get("content").and_then(Value::as_array) {
+        let joined: String = parts
+            .iter()
+            .filter_map(|part| {
+                part.get("text")
+                    .and_then(Value::as_str)
+                    .or_else(|| part.get("content").and_then(Value::as_str))
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !joined.is_empty() {
+            return joined;
+        }
+    }
+    if let Some(reasoning) = message
+        .get("reasoning_content")
+        .or_else(|| message.get("reasoning"))
+        .and_then(Value::as_str)
+    {
+        let trimmed = reasoning.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    String::new()
+}
+
+fn parse_usage(parsed: &Value) -> Option<Usage> {
+    let usage = parsed.get("usage")?;
+    let input_tokens = usage
+        .get("prompt_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let output_tokens = usage
+        .get("completion_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if input_tokens == 0 && output_tokens == 0 {
+        None
+    } else {
+        Some(Usage {
+            input_tokens,
+            output_tokens,
+        })
+    }
+}
+
+fn truncate(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else {
+        let head: String = s.chars().take(max_chars).collect();
+        format!("{head}…")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normaliza_base_url_padrao_e_custom() {
+        assert_eq!(normalize_base_url("", DEFAULT_PROVIDER), DEFAULT_BASE_URL);
+        assert_eq!(
+            normalize_base_url("http://localhost:3001/v1/", DEFAULT_PROVIDER),
+            "http://localhost:3001/v1"
+        );
+        assert_eq!(
+            normalize_base_url("", "google-ai-studio"),
+            "https://generativelanguage.googleapis.com/v1beta/openai"
+        );
+    }
+
+    #[test]
+    fn resolve_provider_e_modelo_por_prefixo() {
+        assert_eq!(
+            resolve_provider_and_model("google-ai-studio/gemini-2.5-flash"),
+            (
+                "google-ai-studio".to_string(),
+                "gemini-2.5-flash".to_string()
+            )
+        );
+        assert_eq!(
+            resolve_provider_and_model("nvidia/meta/llama-3.3-70b-instruct"),
+            (
+                "nvidia".to_string(),
+                "meta/llama-3.3-70b-instruct".to_string()
+            )
+        );
+        assert_eq!(
+            resolve_provider_and_model("zai/glm-4.5"),
+            ("zai".to_string(), "glm-4.5".to_string())
+        );
+        assert_eq!(
+            resolve_provider_and_model("cloudflare/@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
+            (
+                "cloudflare".to_string(),
+                "@cf/meta/llama-3.3-70b-instruct-fp8-fast".to_string()
+            )
+        );
+        assert_eq!(
+            resolve_provider_and_model("openrouter/anthropic/claude-sonnet-4"),
+            (
+                "openrouter".to_string(),
+                "anthropic/claude-sonnet-4".to_string()
+            )
+        );
+        assert_eq!(
+            resolve_provider_and_model("gemini-2.5-flash"),
+            (
+                "google-ai-studio".to_string(),
+                "gemini-2.5-flash".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn resolve_inside_recusa_escape_do_workspace() {
+        let root = Path::new("/tmp/workspace");
+        assert!(resolve_inside(root, "../segredo.txt").is_err());
+        assert!(resolve_inside(root, "/etc/passwd").is_err());
+        assert_eq!(
+            resolve_inside(root, "src/main.rs").unwrap(),
+            PathBuf::from("/tmp/workspace/src/main.rs")
+        );
+    }
+
+    #[test]
+    fn plan_mode_expoe_apenas_tools_de_leitura() {
+        let plan_tools = tool_definitions(PermissionMode::Plan);
+        assert_eq!(plan_tools.as_array().unwrap().len(), 2);
+
+        let edit_tools = tool_definitions(PermissionMode::AcceptEdits);
+        assert_eq!(edit_tools.as_array().unwrap().len(), 4);
+    }
+}

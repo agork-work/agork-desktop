@@ -34,3 +34,35 @@ export const listarModelosDaFerramenta = (tool: Agent["tool"]) =>
 export const listarModelosOpenRouter = () => invoke<string[]>("list_openrouter_models");
 export const openRouterConfigurado = () => invoke<boolean>("openrouter_api_key_configured");
 export const salvarChaveOpenRouter = (apiKey: string) => invoke<void>("save_openrouter_api_key", { apiKey });
+
+export type OpenAiCompatibleProvider =
+  | "google-ai-studio"
+  | "nvidia"
+  | "zai"
+  | "cloudflare"
+  | "openrouter";
+
+export interface OpenAiCompatibleConfig {
+  provider: OpenAiCompatibleProvider;
+  baseUrl: string;
+  hasApiKey: boolean;
+}
+
+export const obterConfigOpenAiCompatible = (provider?: OpenAiCompatibleProvider) =>
+  invoke<OpenAiCompatibleConfig>("get_openai_compatible_config", {
+    provider: provider ?? null,
+  });
+
+export const salvarConfigOpenAiCompatible = (
+  provider: OpenAiCompatibleProvider,
+  baseUrl: string,
+  apiKey?: string,
+) =>
+  invoke<OpenAiCompatibleConfig>("set_openai_compatible_config", {
+    provider,
+    baseUrl,
+    apiKey: apiKey !== undefined ? apiKey : null,
+  });
+
+export const listarModelosOpenAiCompatible = (provider: OpenAiCompatibleProvider) =>
+  invoke<string[]>("list_openai_compatible_models", { provider });

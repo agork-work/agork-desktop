@@ -28,6 +28,7 @@ impl TerminalSession {
     /// Abre o shell do usuário no `cwd` informado, com o tamanho pedido.
     pub fn iniciar(
         app: AppHandle,
+        id: String,
         cwd: PathBuf,
         cols: u16,
         rows: u16,
@@ -49,7 +50,8 @@ impl TerminalSession {
         let leitor = par.master.try_clone_reader().map_err(erro_interno)?;
         let escrita = par.master.take_writer().map_err(erro_interno)?;
 
-        thread::spawn(move || ler_saida(app, leitor));
+        // ID da sessão filtra a saída no frontend quando há várias abas abertas.
+        thread::spawn(move || ler_saida(app, id, leitor));
 
         Ok(TerminalSession {
             mestre: par.master,
@@ -104,7 +106,7 @@ fn shell() -> String {
 }
 
 /// Lê a saída do PTY até o fim e a emite em trechos de texto.
-fn ler_saida(app: AppHandle, mut leitor: Box<dyn Read + Send>) {
+fn ler_saida(app: AppHandle, id: String, mut leitor: Box<dyn Read + Send>) {
     let mut buffer = [0u8; TAMANHO_DE_LEITURA];
     let mut pendente: Vec<u8> = Vec::new();
     loop {
@@ -113,22 +115,22 @@ fn ler_saida(app: AppHandle, mut leitor: Box<dyn Read + Send>) {
             Ok(lidos) => {
                 pendente.extend_from_slice(&buffer[..lidos]);
                 let texto = decodificar_trecho(&mut pendente);
-                emitir_saida(&app, texto);
+                emitir_saida(&app, &id, texto);
             }
             Err(erro) if erro.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         }
     }
     if !pendente.is_empty() {
-        emitir_saida(&app, String::from_utf8_lossy(&pendente).into_owned());
+        emitir_saida(&app, &id, String::from_utf8_lossy(&pendente).into_owned());
     }
 }
 
-fn emitir_saida(app: &AppHandle, texto: String) {
+fn emitir_saida(app: &AppHandle, id: &str, texto: String) {
     if texto.is_empty() {
         return;
     }
-    let _ = app.emit(EVENTO_TERMINAL, TerminalDataDto { data: texto });
+    let _ = app.emit(EVENTO_TERMINAL, TerminalDataDto { id: id.to_owned(), data: texto });
 }
 
 /// Converte bytes em texto UTF-8 sem perder caracteres partidos entre dois trechos.

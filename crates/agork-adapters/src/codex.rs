@@ -30,7 +30,7 @@ use agork_core::{
 use serde_json::Value;
 use std::path::Path;
 
-use crate::process::{check_status, command_for_agent, run_streaming};
+use crate::process::{check_status, command_for_agent, run_streaming_with_env};
 
 /// Adaptador do Codex CLI.
 pub struct CodexRunner;
@@ -48,11 +48,17 @@ impl AgentRunner for CodexRunner {
         let (programa, args) = command_for_agent("codex", &build_args(request), Tool::Codex)?;
         let mut acumulador = Accumulator::default();
 
-        let processo = run_streaming(
+        let env_pairs: Vec<(&str, &str)> = request
+            .env_vars
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let processo = run_streaming_with_env(
             &programa,
             &args,
             &request.working_dir,
             &request.cancel,
+            &env_pairs,
             |linha| {
                 for evento in parse_line(linha) {
                     acumulador.registrar(&evento);
@@ -268,24 +274,9 @@ fn imagens_no_prompt(prompt: &str) -> Vec<String> {
     imagens
 }
 
-/// Monta o prompt enviado ao Codex: papel, nomes das skills e, por último, a tarefa.
+/// Monta o prompt enviado ao Codex usando o harness genérico do agork-core.
 pub fn build_prompt(request: &RunRequest) -> String {
-    let mut partes: Vec<String> = Vec::new();
-
-    let papel = request.role.trim();
-    if !papel.is_empty() {
-        partes.push(papel.to_owned());
-    }
-
-    if !request.skills.is_empty() {
-        partes.push(format!(
-            "Skills disponíveis para este agente: {}.",
-            request.skills.join(", ")
-        ));
-    }
-
-    partes.push(format!("Tarefa:\n{}", request.prompt));
-    partes.join("\n\n")
+    agork_core::harness::compose_prompt(request)
 }
 
 /// Modo de sandbox do Codex para cada permissão. Nenhum modo usa acesso total ao sistema.
@@ -477,6 +468,8 @@ mod tests {
             working_dir: PathBuf::from("."),
             session_id: sessao.map(str::to_owned),
             mcp_servers: Vec::new(),
+            env_vars: std::collections::BTreeMap::new(),
+            environment_context: None,
             cancel: Arc::new(AtomicBool::new(false)),
         }
     }

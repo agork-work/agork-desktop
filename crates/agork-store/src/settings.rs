@@ -3,7 +3,9 @@
 //! Quando uma chave não existe, vale o padrão de `agork-core`. Um valor guardado fora do
 //! intervalo aceito é tratado como erro, para não mascarar dados corrompidos.
 
-use agork_core::{AgentDefaults, AgentLimit, PermissionMode, Profile, Role, Tool};
+use agork_core::{
+    AgentDefaults, AgentLimit, PermissionMode, Profile, ProjectEnvironments, Role, Tool,
+};
 
 use crate::{Store, StoreError, StoreResult};
 
@@ -126,7 +128,15 @@ impl Store {
                 valor: texto,
             })?,
         };
-        Ok(AgentDefaults { tool, permission })
+        let chat_agent_id = self
+            .valor_de("agents.default_chat_agent_id")?
+            .map(|texto| texto.trim().to_owned())
+            .filter(|texto| !texto.is_empty());
+        Ok(AgentDefaults {
+            tool,
+            permission,
+            chat_agent_id,
+        })
     }
 
     pub fn set_agent_defaults(&self, defaults: AgentDefaults) -> StoreResult<()> {
@@ -134,7 +144,11 @@ impl Store {
             "agents.default_tool",
             defaults.tool.map_or("", Tool::as_str),
         )?;
-        self.gravar_valor("agents.default_permission", defaults.permission.as_str())
+        self.gravar_valor("agents.default_permission", defaults.permission.as_str())?;
+        self.gravar_valor(
+            "agents.default_chat_agent_id",
+            defaults.chat_agent_id.as_deref().unwrap_or("").trim(),
+        )
     }
 
     /// Papéis cadastrados, em JSON. A validação dos nomes é do domínio (`roles::normalize_roles`).
@@ -160,6 +174,36 @@ impl Store {
     pub fn set_workflow_order(&self, order: &[String]) -> StoreResult<()> {
         self.gravar_valor(CHAVE_ORDEM, &serde_json::to_string(order)?)
     }
+    /// Ambientes configurados para um projeto específico.
+    pub fn project_environments(&self, project_root: &str) -> StoreResult<ProjectEnvironments> {
+        let key = format!("project.environments::{project_root}");
+        let Some(texto) = self.valor_de(&key)? else {
+            return Ok(ProjectEnvironments::default());
+        };
+        serde_json::from_str(&texto).map_err(|_| StoreError::ValorInvalido {
+            campo: "project.environments",
+            valor: texto,
+        })
+    }
+
+    /// Salva os ambientes configurados para um projeto específico.
+    pub fn set_project_environments(
+        &self,
+        project_root: &str,
+        config: &ProjectEnvironments,
+    ) -> StoreResult<()> {
+        let key = format!("project.environments::{project_root}");
+        let json = serde_json::to_string(config).map_err(|_| StoreError::ValorInvalido {
+            campo: "project.environments",
+            valor: "<json>".into(),
+        })?;
+        self.conexao().execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (&key, &json),
+        )?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -184,8 +228,9 @@ mod tests {
         let padroes = AgentDefaults {
             tool: Some(Tool::Codex),
             permission: PermissionMode::Plan,
+            chat_agent_id: Some("agente-chat".into()),
         };
-        store.set_agent_defaults(padroes).expect("grava padrões");
+        store.set_agent_defaults(padroes.clone()).expect("grava padrões");
         assert_eq!(store.agent_defaults().expect("lê"), padroes);
     }
 

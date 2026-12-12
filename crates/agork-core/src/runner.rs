@@ -49,6 +49,10 @@ pub struct RunRequest {
     pub session_id: Option<String>,
     /// Servidores MCP habilitados globalmente ou para a pasta desta execução.
     pub mcp_servers: Vec<McpServerConfig>,
+    /// Variáveis de ambiente (contexto + segredos do Vault) injetadas apenas no processo da CLI.
+    pub env_vars: BTreeMap<String, String>,
+    /// Resumo seguro do ambiente ativo e sua política de segurança (sem valores de segredos).
+    pub environment_context: Option<String>,
     /// Sinalizado pelo usuário para cancelar a execução. Adaptadores devem verificar e encerrar
     /// o processo filho quando estiver `true`.
     pub cancel: Arc<AtomicBool>,

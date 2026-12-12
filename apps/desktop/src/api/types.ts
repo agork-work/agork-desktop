@@ -1,7 +1,7 @@
 // Tipos espelhando apps/desktop/CONTRATO.md. Nomes de tipos seguem o contrato.
 // Qualquer mudança aqui exige mudança no contrato e no backend Rust.
 
-export type Tool = "claude-code" | "codex" | "antigravity" | "opencode" | "deepseek";
+export type Tool = "claude-code" | "codex" | "antigravity" | "opencode" | "deepseek" | "openai-compatible";
 export type Permission = "plan" | "accept-edits" | "auto";
 export type ReasoningEffort = "low" | "medium" | "high";
 
@@ -13,6 +13,7 @@ export interface Profile {
 export interface AgentDefaults {
   tool: Tool | null;
   permission: Permission;
+  chatAgentId: string | null;
 }
 
 export interface Agent {
@@ -24,6 +25,8 @@ export interface Agent {
   model: string;
   effort: ReasoningEffort;
   skills: string[];
+  allowedEnvironmentIds?: string[];
+  parentId?: string | null;
   permission: Permission;
   issues: string[]; // pendências em texto; vazio = completo
 }
@@ -58,6 +61,7 @@ export interface ProjectAppearance {
   icon: "folder" | "code" | "device" | "globe" | "database" | "palette" | "rocket" | "briefcase";
   color: "blue" | "cyan" | "grape" | "green" | "orange" | "pink" | "red" | "teal" | "violet" | "yellow";
   chatTheme: boolean;
+  displayName?: string | null;
 }
 
 export interface ProjectGitConfig {
@@ -94,6 +98,8 @@ export interface WorkflowNode {
   model: string | null;
   avatar: string;
   issue: string | null; // o que impede o nó de rodar
+  requireApproval?: boolean;
+  onlyIfAssigned?: boolean;
 }
 
 export interface Position {
@@ -140,7 +146,7 @@ export interface FileChange {
   diffAvailable?: boolean;
 }
 
-export type RunEvent =
+export type RunEvent = (
   | { kind: "log"; text: string }
   // Pedaço do texto do modelo enquanto ele é gerado; junta-se ao anterior sem quebra de linha.
   | { kind: "text-delta"; text: string }
@@ -148,12 +154,22 @@ export type RunEvent =
   | { kind: "node-finished"; nodeId: string }
   | { kind: "agent"; id: string; name: string; avatar: string; model: string; tool: Tool | null; role: string }
   | { kind: "tool-use"; name: string; summary: string }
-  | { kind: "approval"; plan: string }
+  | { kind: "usage"; inputTokens: number; outputTokens: number; tool: Tool; mode: "delta" | "snapshot" }
+  | { kind: "approval"; plan: string; approvalId: string; nodeId: string; stepApproval: boolean }
+  | { kind: "tasks-awaiting-release"; approvalId: string }
   | { kind: "task-update"; batchId: string; threadId: string; taskId: string; title: string; description: string; context: string; agentId: string; agentName: string; status: WorkflowTask["status"]; progress: number; closingLog: string | null }
   // Aviso do Agork, traduzido pela chave `event.<code>` (ver CONTRATO.md).
   | { kind: "notice"; code: string; params: Record<string, string>; message: string }
   // `error` segue o formato dos erros dos comandos; `text` é o resumo em português (reserva).
-  | { kind: "done"; status: "completed" | "cancelled" | "failed"; error: ErroBackend | null; warnings: string[]; text: string; changes: FileChange[] };
+  | { kind: "done"; status: "completed" | "cancelled" | "failed"; error: ErroBackend | null; warnings: string[]; text: string; changes: FileChange[] }
+) & {
+  /** Metadados aditivos do envelope versionado do backend. */
+  schemaVersion?: 1;
+  runId?: string;
+  threadId?: string;
+  sequence?: number;
+  nodeId?: string;
+};
 
 /** Erro dos comandos e motivo de falha da execução (ver "Erros" no CONTRATO.md). */
 export interface ErroBackend {
@@ -164,6 +180,7 @@ export interface ErroBackend {
 }
 
 export interface TerminalDataPayload {
+  id: string;
   data: string;
 }
 
@@ -174,6 +191,7 @@ export const FERRAMENTAS: { valor: Tool; rotulo: string }[] = [
   { valor: "antigravity", rotulo: "Antigravity" },
   { valor: "opencode", rotulo: "OpenCode" },
   { valor: "deepseek", rotulo: "DeepSeek" },
+  { valor: "openai-compatible", rotulo: "Provedores de API (OpenAI)" },
 ];
 
 export const PERMISSOES: { valor: Permission; rotulo: string }[] = [
@@ -181,3 +199,13 @@ export const PERMISSOES: { valor: Permission; rotulo: string }[] = [
   { valor: "accept-edits", rotulo: "Editar" },
   { valor: "auto", rotulo: "Auto" },
 ];
+
+export interface WorkflowSummary {
+  id: string;
+  name: string;
+}
+
+export interface WorkflowList {
+  activeId: string | null;
+  workflows: WorkflowSummary[];
+}

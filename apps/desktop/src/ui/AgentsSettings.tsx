@@ -21,9 +21,11 @@ import {
 import { IconPencil, IconPlus, IconTrash, IconUpload } from "@tabler/icons-react";
 import type { Agent, Role, Tool, ToolStatus } from "../api/types";
 import { FERRAMENTAS } from "../api/types";
-import { excluirAgente, listarModelosDaFerramenta, listarModelosOpenRouter, openRouterConfigurado, salvarAgente, salvarChaveOpenRouter } from "../api/agents";
+import { excluirAgente, listarModelosDaFerramenta, listarModelosOpenAiCompatible, listarModelosOpenRouter, obterConfigOpenAiCompatible, openRouterConfigurado, salvarAgente, salvarChaveOpenRouter, type OpenAiCompatibleProvider } from "../api/agents";
+import { getProjectEnvironments, type EnvironmentProfile } from "../api/vault";
 import { lerPadroesAgente } from "../api/settings";
 import type { SkillInfo } from "../api/skills";
+import { AGENT_AVATAR_OPTIONS, AgentAvatarGlyph } from "./agentAvatars";
 import { useT, useTextoDoErro } from "./i18n";
 
 interface Props {
@@ -51,33 +53,9 @@ const effortOptions: { value: Agent["effort"]; label: string }[] = [
   { value: "high", label: "High" },
 ];
 
-const avatarOptions = [
-  { id: "robot", label: "Robot", face: "🤖", color: "blue" },
-  { id: "fox", label: "Fox", face: "🦊", color: "orange" },
-  { id: "owl", label: "Owl", face: "🦉", color: "grape" },
-  { id: "cat", label: "Cat", face: "🐱", color: "pink" },
-  { id: "astronaut", label: "Astronaut", face: "👩‍🚀", color: "cyan" },
-  { id: "alien", label: "Alien", face: "👽", color: "lime" },
-  { id: "plant", label: "Plant", face: "🌱", color: "green" },
-  { id: "lightning", label: "Lightning", face: "⚡️", color: "yellow" },
-];
+const avatarOptions = AGENT_AVATAR_OPTIONS;
 
-const emptyAgent: Agent = { id: "", name: "", avatar: "robot", role: "", tool: null, model: "", effort: "medium", skills: [], permission: "plan", issues: [] };
-
-const skillSuggestions = [
-  { name: "grill-me", keywords: ["plan", "product", "requirement", "discovery", "planej", "produto", "requisito", "descoberta", "planif", "producto", "requisito"] },
-  { name: "system-design", keywords: ["architect", "system", "architecture", "arquitet", "sistema", "arquitect", "arquitectura", "sistema"] },
-  { name: "rust-api-design", keywords: ["rust", "api", "crate"] },
-  { name: "nodejs-expert", keywords: ["node", "javascript", "backend", "back-end", "nestjs", "express"] },
-  { name: "frontend-design", keywords: ["frontend", "front-end", "design", "ui", "interface", "visual", "acessibilidade", "accessibility"] },
-];
-
-function sugerirSkills(role: string) {
-  const normalizedRole = role.trim().toLowerCase();
-  const relevant = skillSuggestions.filter(({ keywords }) => keywords.some((keyword) => normalizedRole.includes(keyword)));
-  const suggestions = relevant.length > 0 ? relevant : skillSuggestions;
-  return suggestions.slice(0, 2).map(({ name }) => name);
-}
+const emptyAgent: Agent = { id: "", name: "", avatar: "robot", role: "", tool: null, model: "", effort: "medium", skills: [], allowedEnvironmentIds: [], permission: "plan", issues: [] };
 
 function AvatarAgente({ value, size = "md" }: { value: string; size?: "md" | "lg" }) {
   const t = useT();
@@ -88,7 +66,7 @@ function AvatarAgente({ value, size = "md" }: { value: string; size?: "md" | "lg
     <Avatar size={size} radius="xl" color={option.color} aria-label={importedImage ? t("Imported avatar") : t(option.label)}>
       {importedImage
         ? <img src={avatarValue} alt="" draggable={false} style={{ display: "block", width: "100%", height: "100%", objectFit: "cover" }} />
-        : option.face}
+        : <AgentAvatarGlyph id={option.id} size={size === "lg" ? 22 : 16} />}
     </Avatar>
   );
 }
@@ -104,7 +82,37 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
   const [openRouterReady, setOpenRouterReady] = useState(false);
   const [openRouterKey, setOpenRouterKey] = useState("");
   const [savingOpenRouterKey, setSavingOpenRouterKey] = useState(false);
+  const [openAiProvider, setOpenAiProvider] = useState<OpenAiCompatibleProvider>("google-ai-studio");
+  const [openAiBaseUrl, setOpenAiBaseUrl] = useState("https://generativelanguage.googleapis.com/v1beta/openai");
+  const [openAiHasKey, setOpenAiHasKey] = useState(false);
+  const [projectEnvs, setProjectEnvs] = useState<EnvironmentProfile[]>([]);
   const selectedTool = draft?.tool;
+
+  useEffect(() => {
+    void getProjectEnvironments()
+      .then((cfg) => setProjectEnvs(cfg.environments))
+      .catch(() => setProjectEnvs([]));
+  }, []);
+
+  useEffect(() => {
+    if (selectedTool !== "openai-compatible") return;
+    let canceled = false;
+    setModelsLoading(true);
+    void obterConfigOpenAiCompatible(openAiProvider).then((cfg) => {
+      if (canceled) return;
+      setOpenAiBaseUrl(cfg.baseUrl);
+      setOpenAiHasKey(cfg.hasApiKey);
+    }).catch(() => {});
+    void listarModelosOpenAiCompatible(openAiProvider).then((models) => {
+      if (canceled) return;
+      setModelOptions(models);
+    }).catch(() => {
+      if (!canceled) setModelOptions([]);
+    }).finally(() => {
+      if (!canceled) setModelsLoading(false);
+    });
+    return () => { canceled = true; };
+  }, [selectedTool, openAiProvider]);
 
   useEffect(() => {
     let canceled = false;
@@ -294,7 +302,7 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
                         aria-label={t("{name} avatar", { name: t(avatar.label) })}
                         onClick={() => set("avatar", avatar.id)}
                       >
-                        <Avatar size="md" radius="xl" color={avatar.color}>{avatar.face}</Avatar>
+                        <Avatar size="md" radius="xl" color={avatar.color}><AgentAvatarGlyph id={avatar.id} size={18} /></Avatar>
                       </ActionIcon>
                     </Tooltip>
                   ))}
@@ -395,6 +403,35 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
                 </Stack>
               </Paper>
             )}
+            {draft.tool === "openai-compatible" && (
+              <Paper p="sm" radius="md" withBorder>
+                <Stack gap="xs">
+                  <Group justify="space-between">
+                    <Text size="sm" fw={550}>Provedor</Text>
+                    <Badge variant="light" color={openAiHasKey ? "green" : "gray"}>
+                      {openAiHasKey ? t("API key saved") : "Configuração global"}
+                    </Badge>
+                  </Group>
+                  <Select
+                    value={openAiProvider}
+                    onChange={(value) => {
+                      if (!value) return;
+                      setOpenAiProvider(value as OpenAiCompatibleProvider);
+                    }}
+                    data={[
+                      { value: "google-ai-studio", label: "Google AI Studio" },
+                      { value: "nvidia", label: "NVIDIA NIM" },
+                      { value: "zai", label: "Z.ai (GLM)" },
+                      { value: "cloudflare", label: "Cloudflare Workers AI" },
+                      { value: "openrouter", label: "OpenRouter" },
+                    ]}
+                  />
+                  <Text size="xs" c="dimmed" ff="monospace">
+                    Endpoint compartilhado: {openAiBaseUrl} (altere acima em "Provedores de API (OpenAI)")
+                  </Text>
+                </Stack>
+              </Paper>
+            )}
             <Group grow align="flex-start">
               <Box>
                 <Text size="sm" fw={500} mb={4}>{t("Reasoning effort")}</Text>
@@ -407,13 +444,6 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
             </Group>
             <Stack gap={4}>
               <MultiSelect label={t("Agent-specific skills")} description={t("Optional additions for this agent; role skills are inherited automatically.")} placeholder={t("No agent-specific skills")} searchable data={skills.map((skill) => ({ value: skill.name, label: `/${skill.name}` }))} value={draft.skills} onChange={(value) => set("skills", value)} />
-              <Box>
-                <Text size="xs" fw={500}>{t("Suggestions for this role")}</Text>
-                <Group gap={4} mt={4}>
-                  {sugerirSkills(draft.role).map((skill) => <Badge key={skill} size="sm" variant="light" color="gray">/{skill}</Badge>)}
-                </Group>
-                <Text size="xs" c="dimmed" mt={4}>{t("Suggested skills are examples. Import them in Settings > Skills before assigning.")}</Text>
-              </Box>
               {draft.role.trim() && (
                 <Group gap={4}>
                   <Text size="xs" c="dimmed">{t("Inherited from {role}:", { role: draft.role.trim() })}</Text>
@@ -423,6 +453,16 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
                 </Group>
               )}
             </Stack>
+            <MultiSelect
+              label="Ambientes permitidos (escopo do agente)"
+              description="Recomendado: 1 ambiente por agente. O agente ficará bloqueado fora dos ambientes selecionados e será instruído a delegar ações de outros ambientes ao agente responsável."
+              placeholder={projectEnvs.length > 0 ? "Sem restrição (herda ambiente ativo)" : "Nenhum ambiente configurado no projeto atual"}
+              searchable
+              clearable
+              data={projectEnvs.map((env) => ({ value: env.id, label: `${env.name} (${env.safetyPolicy})` }))}
+              value={draft.allowedEnvironmentIds ?? []}
+              onChange={(value) => set("allowedEnvironmentIds", value)}
+            />
             <Text size="xs" c="dimmed">{t("An agent can be saved incomplete, but it only joins a workflow once it has a role, a tool and a model.")}</Text>
             <Group justify="flex-end" gap="xs">
               <Button variant="subtle" onClick={() => setDraft(null)} disabled={busy}>{t("Cancel")}</Button>

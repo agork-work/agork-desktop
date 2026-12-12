@@ -54,6 +54,9 @@ impl AgentRunner for OpenCodeRunner {
         if let Some(key) = openrouter_key.as_deref() {
             env.push(("OPENROUTER_API_KEY", key));
         }
+        for (k, v) in &request.env_vars {
+            env.push((k.as_str(), v.as_str()));
+        }
         let mut result = StreamResult::default();
 
         let process = run_streaming_with_env(
@@ -123,15 +126,7 @@ pub fn build_args(request: &RunRequest) -> Vec<String> {
 }
 
 fn prompt_for(request: &RunRequest) -> String {
-    let mut parts = Vec::new();
-    if !request.role.trim().is_empty() {
-        parts.push(format!("Papel do agente: {}", request.role.trim()));
-    }
-    if !request.skills.is_empty() {
-        parts.push(format!("Skills relevantes: {}.", request.skills.join(", ")));
-    }
-    parts.push(request.prompt.clone());
-    parts.join("\n\n")
+    agork_core::harness::compose_prompt(request)
 }
 
 #[cfg(test)]
@@ -152,6 +147,8 @@ mod tests {
             working_dir: PathBuf::from("/tmp/project"),
             session_id: None,
             mcp_servers: Vec::new(),
+            env_vars: std::collections::BTreeMap::new(),
+            environment_context: None,
             cancel: Arc::new(AtomicBool::new(false)),
         }
     }

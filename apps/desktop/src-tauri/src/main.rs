@@ -3,6 +3,34 @@
 
 use agork_desktop::commands;
 use agork_desktop::state::AppState;
+#[cfg(target_os = "macos")]
+use tauri::Manager;
+
+#[cfg(target_os = "macos")]
+fn configurar_barra_titulo_macos(app: &tauri::App) {
+    use objc2::{MainThreadMarker, MainThreadOnly};
+    use objc2_app_kit::{NSToolbar, NSWindow, NSWindowToolbarStyle};
+    use objc2_foundation::NSString;
+
+    let Some(janela) = app.get_webview_window("main") else {
+        return;
+    };
+    let Ok(ns_window_ptr) = janela.ns_window() else {
+        return;
+    };
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+
+    // SAFETY: `ns_window()` retorna o ponteiro válido da NSWindow principal na main thread.
+    unsafe {
+        let ns_window = &*(ns_window_ptr as *const NSWindow);
+        let id = NSString::from_str("agork.unified.toolbar");
+        let toolbar = NSToolbar::initWithIdentifier(NSToolbar::alloc(mtm), &id);
+        ns_window.setToolbar(Some(&toolbar));
+        ns_window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+    }
+}
 
 fn main() {
     let estado = match AppState::new() {
@@ -15,6 +43,12 @@ fn main() {
 
     let aplicativo = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            configurar_barra_titulo_macos(app);
+            let _ = app;
+            Ok(())
+        })
         .manage(estado)
         .invoke_handler(tauri::generate_handler![
             commands::app_version,
@@ -35,11 +69,22 @@ fn main() {
             commands::get_agent_limit,
             commands::set_agent_limit,
             commands::tool_statuses,
+            commands::get_openai_compatible_config,
+            commands::set_openai_compatible_config,
+            commands::list_openai_compatible_models,
             commands::git_dependency_statuses,
             commands::git_auth_config,
             commands::save_git_auth_config,
             commands::pick_ssh_private_key,
             commands::github_dashboard,
+            agork_desktop::github::github_app_status,
+            agork_desktop::github::github_app_save_token,
+            agork_desktop::github::github_app_start_device_flow,
+            agork_desktop::github::github_app_poll_device_flow,
+            agork_desktop::github::github_app_disconnect,
+            agork_desktop::github::github_app_create_via_manifest,
+            agork_desktop::github::github_list_subrepos,
+            agork_desktop::github::github_app_dashboard,
             commands::git_repository_status,
             commands::git_repository_history,
             commands::git_create_branch,
@@ -67,14 +112,6 @@ fn main() {
             commands::save_project_appearance,
             commands::list_mcp_servers,
             commands::save_mcp_servers,
-            agork_desktop::google_docs::google_docs_status,
-            agork_desktop::google_docs::google_docs_set_enabled,
-            agork_desktop::google_docs::google_docs_set_client_id,
-            agork_desktop::google_docs::google_docs_connect,
-            agork_desktop::google_docs::google_docs_disconnect,
-            agork_desktop::google_docs::google_drive_create_project,
-            agork_desktop::google_docs::google_docs_list,
-            agork_desktop::google_docs::google_docs_read,
             commands::pick_folder,
             commands::pick_files,
             commands::save_pasted_image,
@@ -87,6 +124,11 @@ fn main() {
             commands::create_skill_draft,
             commands::import_skill_content,
             commands::install_skills_from_repo,
+            commands::delete_skill,
+            agork_desktop::skills_marketplace::list_marketplace_skills,
+            agork_desktop::skills_marketplace::install_marketplace_skill,
+            agork_desktop::skills_security::scan_installed_skills,
+            agork_desktop::skills_security::scan_skill,
             commands::read_file,
             commands::write_file,
             commands::create_project_file,
@@ -94,6 +136,14 @@ fn main() {
             commands::transfer_project_item,
             commands::restore_files,
             commands::save_plan,
+            commands::list_workflows,
+            commands::create_workflow,
+            commands::set_active_workflow,
+            commands::delete_workflow,
+            commands::add_workflow_node,
+            commands::remove_workflow_node,
+            commands::update_workflow_node,
+            commands::list_workflow_runs,
             commands::workflow_preview,
             commands::set_workflow_edges,
             commands::get_canvas_layout,
@@ -105,8 +155,37 @@ fn main() {
             commands::terminal_write,
             commands::terminal_resize,
             commands::terminal_stop,
-            agork_desktop::editor_bridge::editor_bridge_set_consent,
-            agork_desktop::editor_bridge::editor_bridge_set_settings_consent,
+            agork_desktop::docker::docker_list_stacks,
+            agork_desktop::docker::docker_start_container,
+            agork_desktop::docker::docker_stop_container,
+            agork_desktop::docker::docker_remove_container,
+            agork_desktop::docker::docker_container_logs,
+            agork_desktop::docker::docker_stack_logs,
+            agork_desktop::docker::docker_exec_command,
+            agork_desktop::docker::docker_list_images,
+            agork_desktop::docker::docker_prune_images,
+            agork_desktop::docker::docker_pull_image,
+            agork_desktop::docker::docker_inspect_network,
+            agork_desktop::vault_env::vault_status,
+            agork_desktop::vault_env::vault_init,
+            agork_desktop::vault_env::vault_unlock,
+            agork_desktop::vault_env::vault_lock,
+            agork_desktop::vault_env::vault_list_keys,
+            agork_desktop::vault_env::vault_set_secret,
+            agork_desktop::vault_env::vault_delete_secret,
+            agork_desktop::vault_env::get_project_environments,
+            agork_desktop::vault_env::save_project_environments,
+            agork_desktop::vault_env::set_active_environment,
+            agork_desktop::vault_env::test_mcp_server,
+            agork_desktop::aws_sso::aws_list_profiles,
+            agork_desktop::aws_sso::aws_sso_status,
+            agork_desktop::aws_sso::aws_sso_login,
+            agork_desktop::aws_sso::cloud_sso_status,
+            agork_desktop::aws_sso::cloud_sso_login,
+            agork_desktop::aws_sso::aws_eks_update_kubeconfig,
+            agork_desktop::aws_sso::do_list_contexts,
+            agork_desktop::aws_sso::kube_list_contexts,
+            agork_desktop::aws_sso::kube_use_context,
         ])
         .build(tauri::generate_context!());
 
@@ -117,8 +196,5 @@ fn main() {
             std::process::exit(1);
         }
     };
-    if let Err(erro) = agork_desktop::editor_bridge::start(aplicativo.handle().clone()) {
-        eprintln!("agork: integração com o Editor indisponível: {erro}");
-    }
     aplicativo.run(|_, _| {});
 }

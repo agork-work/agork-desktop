@@ -15,6 +15,10 @@ const NOME_DO_WORKFLOW: &str = "padrao";
 const ROTULO_APROVACAO: &str = "Aprovação do plano";
 /// Id do nó de aprovação no canvas (fixo, para a posição salva valer entre aberturas).
 pub const ID_APROVACAO: &str = "aprovacao";
+/// Id do nó executor quando há apenas um agente no workflow.
+pub const ID_EXECUTOR: &str = "agente-executor";
+pub const ID_TAREFAS: &str = agork_core::engine::ID_TAREFAS;
+pub const ID_FECHAMENTO: &str = agork_core::engine::ID_FECHAMENTO;
 const SEM_AGENTE: &str = "nenhum agente completo tem este papel";
 
 /// Uma etapa da sequência, identificada por uma chave estável usada como id do nó.
@@ -82,15 +86,22 @@ pub fn previa(
         .collect();
     let workflow = sequential_workflow(&marcadores, NOME_DO_WORKFLOW);
 
+    let id_do_no = |node: &agork_core::Node| -> String {
+        match &node.kind {
+            NodeKind::Agent { .. } if node.id.0 == ID_EXECUTOR => ID_EXECUTOR.to_string(),
+            NodeKind::Agent { .. } if node.id.0 == ID_TAREFAS => ID_TAREFAS.to_string(),
+            NodeKind::Agent { .. } if node.id.0 == ID_FECHAMENTO => ID_FECHAMENTO.to_string(),
+            NodeKind::Agent { agent, .. } => agent.0.clone(),
+            NodeKind::HumanApproval => ID_APROVACAO.to_string(),
+        }
+    };
+
     let id_no_canvas = |id: &NodeId| -> String {
         workflow
             .nodes
             .iter()
             .find(|node| &node.id == id)
-            .map(|node| match &node.kind {
-                NodeKind::Agent { agent } => agent.0.clone(),
-                NodeKind::HumanApproval => ID_APROVACAO.to_string(),
-            })
+            .map(id_do_no)
             .unwrap_or_else(|| id.0.clone())
     };
 
@@ -98,11 +109,15 @@ pub fn previa(
         .nodes
         .iter()
         .map(|node| match &node.kind {
-            NodeKind::Agent { agent } => {
+            NodeKind::Agent {
+                agent,
+                require_approval,
+                only_if_assigned,
+            } => {
                 let etapa = etapas.iter().find(|etapa| etapa.chave == agent.0);
                 let agente = etapa.and_then(|etapa| etapa.agente.as_ref());
                 WorkflowNodeDto {
-                    id: agent.0.clone(),
+                    id: id_do_no(node),
                     label: agente.map_or_else(|| "Sem agente".into(), |a| a.name.clone()),
                     kind: "agent".into(),
                     agent_id: agente.map(|a| a.id.0.clone()),
@@ -111,6 +126,8 @@ pub fn previa(
                     model: agente.map(|a| a.model.clone()),
                     avatar: String::new(),
                     issue: etapa.and_then(|etapa| etapa.pendencia.clone()),
+                    require_approval: *require_approval,
+                    only_if_assigned: *only_if_assigned,
                 }
             }
             NodeKind::HumanApproval => WorkflowNodeDto {
@@ -123,6 +140,8 @@ pub fn previa(
                 model: None,
                 avatar: String::new(),
                 issue: None,
+                require_approval: false,
+                only_if_assigned: false,
             },
         })
         .collect();
@@ -133,6 +152,67 @@ pub fn previa(
         .map(|edge| WorkflowEdgeDto {
             from: id_no_canvas(&edge.from),
             to: id_no_canvas(&edge.to),
+            label: rotulo_da_condicao(edge.condition).into(),
+            condition: edge.condition,
+            max_loops: edge.max_loops,
+            when_contains: edge.when_contains.clone(),
+        })
+        .collect();
+
+    WorkflowPreviewDto { nodes, edges }
+}
+
+/// Constrói a prévia do canvas para um workflow salvo explicitamente no banco.
+pub fn previa_do_workflow(workflow: &agork_core::Workflow, agentes: &[Agent]) -> WorkflowPreviewDto {
+    let nodes = workflow
+        .nodes
+        .iter()
+        .map(|node| match &node.kind {
+            NodeKind::Agent {
+                agent: agent_id,
+                require_approval,
+                only_if_assigned,
+            } => {
+                let agente = agentes.iter().find(|a| &a.id == agent_id);
+                WorkflowNodeDto {
+                    id: node.id.0.clone(),
+                    label: agente.map_or_else(|| "Agente removido".into(), |a| a.name.clone()),
+                    kind: "agent".into(),
+                    agent_id: agente.map(|a| a.id.0.clone()),
+                    role: None,
+                    agent_role: agente.map(|a| a.role.clone()),
+                    model: agente.map(|a| a.model.clone()),
+                    avatar: String::new(),
+                    issue: agente.map_or_else(
+                        || Some("agente não encontrado".into()),
+                        pendencia_do_agente,
+                    ),
+                    require_approval: *require_approval,
+                    only_if_assigned: *only_if_assigned,
+                }
+            }
+            NodeKind::HumanApproval => WorkflowNodeDto {
+                id: node.id.0.clone(),
+                label: ROTULO_APROVACAO.into(),
+                kind: "approval".into(),
+                agent_id: None,
+                role: None,
+                agent_role: None,
+                model: None,
+                avatar: String::new(),
+                issue: None,
+                require_approval: false,
+                only_if_assigned: false,
+            },
+        })
+        .collect();
+
+    let edges = workflow
+        .edges
+        .iter()
+        .map(|edge| WorkflowEdgeDto {
+            from: edge.from.0.clone(),
+            to: edge.to.0.clone(),
             label: rotulo_da_condicao(edge.condition).into(),
             condition: edge.condition,
             max_loops: edge.max_loops,
@@ -266,6 +346,8 @@ mod tests {
                     Some("Planner"),
                     false
                 ),
+                ("aprovacao", "Aprovação do plano", None, false),
+                (ID_TAREFAS, "Planejador", Some("Planner"), false),
                 (
                     format!("agente:{}", dev.id.0).as_str(),
                     "Dev",
@@ -273,11 +355,11 @@ mod tests {
                     false
                 ),
                 ("papel:reviewer", "Sem agente", Some("Reviewer"), true),
-                ("aprovacao", "Aprovação do plano", None, false),
+                (ID_FECHAMENTO, "Planejador", Some("Planner"), false),
             ]
         );
         assert_eq!(visao.nodes[0].agent_id, Some(planejador.id.0.clone()));
-        assert_eq!(visao.nodes[2].agent_id, None);
+        assert_eq!(visao.nodes[4].agent_id, None);
         assert_eq!(
             arestas(&visao),
             vec![
@@ -291,16 +373,18 @@ mod tests {
                     format!("agente:{}", planejador.id.0).as_str(),
                     "Reprovado"
                 ),
+                ("aprovacao", ID_TAREFAS, "Aprovado"),
                 (
-                    "aprovacao",
+                    ID_TAREFAS,
                     format!("agente:{}", dev.id.0).as_str(),
-                    "Aprovado"
+                    "Sempre"
                 ),
                 (
                     format!("agente:{}", dev.id.0).as_str(),
                     "papel:reviewer",
                     "Sempre"
                 ),
+                ("papel:reviewer", ID_FECHAMENTO, "Sempre"),
             ]
         );
     }
@@ -321,8 +405,8 @@ mod tests {
         let ordem = ["Dev".to_string()];
         let visao = previa(&agentes, &papeis, &ordem, None);
         assert_eq!(visao.nodes[0].label, "Dev A");
-        assert_eq!(visao.nodes[1].label, "Dev B");
-        assert_ne!(visao.nodes[0].id, visao.nodes[1].id);
+        assert_eq!(visao.nodes[3].label, "Dev B");
+        assert_ne!(visao.nodes[0].id, visao.nodes[3].id);
     }
 
     #[test]
@@ -334,13 +418,13 @@ mod tests {
 
         assert_eq!(visao.nodes[0].id, format!("agente:{}", gerente.id.0));
         assert_eq!(visao.nodes[0].issue, None);
-        assert_eq!(visao.nodes[1].label, "Rascunho");
-        let pendencia = visao.nodes[1].issue.as_deref().expect("incompleto");
+        assert_eq!(visao.nodes[1].id, "aprovacao");
+        assert_eq!(visao.nodes[3].label, "Rascunho");
+        let pendencia = visao.nodes[3].issue.as_deref().expect("incompleto");
         assert!(
             pendencia.contains("falta o papel"),
             "pendência: {pendencia}"
         );
-        assert_eq!(visao.nodes[2].id, "aprovacao");
     }
 
     #[test]
@@ -361,5 +445,22 @@ mod tests {
         assert!(texto.contains("'Rascunho' incompleto"), "texto: {texto}");
         assert!(texto.contains("falta o papel"), "texto: {texto}");
         assert!(texto.contains("falta a ferramenta"), "texto: {texto}");
+    }
+
+    #[test]
+    fn com_um_agente_o_executor_tem_id_proprio_no_canvas() {
+        let dev = agente_completo("Solo");
+        let visao = previa(std::slice::from_ref(&dev), &[], &[], None);
+        let ids: Vec<&str> = visao.nodes.iter().map(|n| n.id.as_str()).collect();
+        let inicio = format!("agente:{}", dev.id.0);
+        assert_eq!(ids, vec![inicio.as_str(), ID_APROVACAO, ID_EXECUTOR]);
+        assert_eq!(
+            arestas(&visao),
+            vec![
+                (inicio.as_str(), ID_APROVACAO, "Sempre"),
+                (ID_APROVACAO, inicio.as_str(), "Reprovado"),
+                (ID_APROVACAO, ID_EXECUTOR, "Aprovado"),
+            ]
+        );
     }
 }

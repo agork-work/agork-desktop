@@ -10,6 +10,7 @@
   --agork-chat-border: var(--mantine-color-default-border);
   --agork-user-message: color-mix(in srgb, var(--mantine-primary-color-filled) 11%, var(--mantine-color-body));
   --agork-user-border: color-mix(in srgb, var(--mantine-primary-color-filled) 24%, var(--mantine-color-default-border));
+  --agork-sidebar-bg: color-mix(in srgb, var(--mantine-color-body) 92%, black);
 }
 
 .sidebar-resize-handle {
@@ -209,31 +210,96 @@ body {
   background-color: var(--mantine-color-body);
 }
 
+.mantine-AppShell-navbar,
+.mantine-AppShell-aside {
+  top: 0;
+  bottom: 0;
+}
+
+.agork-shell-with-rail {
+  --agork-rail-width: 92px;
+}
+
+.agork-shell-with-rail .mantine-AppShell-header,
+.agork-shell-with-rail .mantine-AppShell-navbar,
+.agork-shell-with-rail .mantine-AppShell-main {
+  background-color: var(--agork-sidebar-bg);
+}
+
+.agork-shell-with-rail .mantine-AppShell-header {
+  left: var(--agork-rail-width);
+  border-bottom: 0;
+}
+
+.agork-shell-with-rail .mantine-AppShell-navbar {
+  left: var(--agork-rail-width);
+  border-right: 0;
+}
+
+.agork-shell-with-rail .mantine-AppShell-main {
+  padding-left: calc(var(--agork-rail-width) + var(--app-shell-navbar-offset, 0px));
+}
+
 /* O chat fica sempre em primeiro plano; painéis e threads ocupam a coluna ao lado. */
 .app-content-frame--panel-left,
 .app-content-frame--panel-right {
   display: flex;
   align-items: stretch;
+  gap: 0;
   overflow: hidden;
   box-sizing: border-box;
-  padding: calc(var(--app-shell-header-offset, 48px) + var(--mantine-spacing-md)) var(--mantine-spacing-md) var(--mantine-spacing-md);
+  padding: calc(var(--app-shell-header-offset, 52px) + 4px) 8px 8px 8px;
 }
 .workspace-main { flex: 1 1 auto; width: 100%; min-width: 0; }
 .workspace-main--split { flex: 1 1 0; width: auto !important; padding: 0 !important; }
-.workspace-side-panel { position: relative; z-index: 1; flex: 0 0 auto; min-width: 280px; max-width: 100%; height: 100%; }
+.workspace-side-panel {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
+  min-width: 280px;
+  max-width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: 16px;
+  background: var(--mantine-color-body);
+}
 .workspace-main > .chat-central {
   flex: 1 1 auto;
+  width: auto;
   height: auto;
   min-height: 0;
+  margin: 4px 8px 8px 8px;
   overflow: hidden;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: 16px;
+  background: var(--agork-chat-bg);
   box-shadow: none;
+}
+.workspace-main--split > .chat-central {
+  margin: 0;
+}
+.app-content-frame--panel-right .workspace-main--split > .chat-central {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-right: 0;
+}
+.app-content-frame--panel-right .workspace-side-panel {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.app-content-frame--panel-left .workspace-main--split > .chat-central {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: 0;
+}
+.app-content-frame--panel-left .workspace-side-panel {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
 }
 .workspace-side-panel > .mantine-Paper-root {
   overflow: hidden;
-  border: 0;
+  border: 0 !important;
   border-radius: 0;
   background: var(--mantine-color-body);
   box-shadow: none;
@@ -292,27 +358,33 @@ body {
   border-radius: var(--mantine-radius-md);
   background: var(--mantine-color-default) !important;
 }
+.workspace-side-panel .task-card {
+  border: 1px solid var(--mantine-color-default-border) !important;
+  border-radius: var(--mantine-radius-md);
+  background: light-dark(#ffffff, var(--mantine-color-dark-7)) !important;
+  box-shadow: var(--mantine-shadow-xs);
+}
+.workspace-side-panel .task-release-banner {
+  border: 1px solid var(--mantine-color-orange-5) !important;
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-orange-light) !important;
+}
 .app-content-frame--panel-left .workspace-side-panel { order: 0; }
 .app-content-frame--panel-left .workspace-main { order: 1; }
 .app-content-frame--panel-right .workspace-main { order: 0; }
 .app-content-frame--panel-right .workspace-side-panel { order: 1; }
-.app-content-frame--panel-left .workspace-side-panel::before,
-.app-content-frame--panel-right .workspace-side-panel::before {
-  position: absolute;
-  z-index: 3;
-  top: calc(-1 * var(--mantine-spacing-md));
-  bottom: calc(-1 * var(--mantine-spacing-md));
-  width: 1px;
-  background: var(--mantine-color-default-border);
-  content: "";
-  pointer-events: none;
-}
-.app-content-frame--panel-left .workspace-side-panel::before { right: 0; }
-.app-content-frame--panel-right .workspace-side-panel::before { left: 0; }
-.workspace-side-panel .panel-resize-handle { position: absolute; top: 0; bottom: 0; z-index: 2; }
-.app-content-frame--panel-left .workspace-side-panel .panel-resize-handle { right: -4px !important; }
-.app-content-frame--panel-right .workspace-side-panel .panel-resize-handle { left: -4px !important; }
-.app-content-frame--maximized .workspace-side-panel { position: absolute; inset: var(--app-shell-header-offset, 48px) 0 0; width: auto !important; max-width: none; min-width: 0; height: auto; flex: none; }
+.terminal-tabs-bar,
+.terminal-tabs-bar .mantine-Tabs-tab,
+.terminal-tabs-bar .mantine-Tabs-tabLabel,
+.terminal-tabs-bar .mantine-ActionIcon-root,
+.terminal-tabs-bar svg { color: #fff !important; }
+.workspace-side-panel .panel-resize-handle { position: absolute; top: 0; bottom: 0; width: 10px; z-index: 20; }
+.workspace-side-panel .panel-resize-handle span { width: 3px; height: 40px; background: var(--mantine-color-default-border); opacity: 0.7; }
+.workspace-side-panel .panel-resize-handle:hover span,
+.workspace-side-panel .panel-resize-handle:active span { height: 64px; opacity: 1; background: var(--mantine-primary-color-filled); }
+.app-content-frame--panel-left .workspace-side-panel .panel-resize-handle { right: 0 !important; left: auto !important; }
+.app-content-frame--panel-right .workspace-side-panel .panel-resize-handle { left: 0 !important; right: auto !important; }
+.app-content-frame--maximized .workspace-side-panel { position: absolute; inset: var(--app-shell-header-offset, 52px) 0 0; width: auto !important; max-width: none; min-width: 0; height: auto; flex: none; }
 .app-content-frame--maximized .workspace-main { display: none; }
 .app-content-frame--maximized { padding: 0; }
 .app-content-frame--maximized .workspace-side-panel::before { display: none; }
@@ -329,4 +401,145 @@ body {
   color: var(--mantine-color-text);
   background-color: var(--mantine-color-default);
   border-color: var(--mantine-color-default-border);
+}
+
+/* Abas estilo Google Chrome integradas na mesma bolha dividida */
+.workspace-side-panel--split-tabs {
+  border: 1px solid var(--mantine-color-default-border) !important;
+  background: var(--mantine-color-body) !important;
+  overflow: hidden !important;
+}
+.app-content-frame--panel-right .workspace-side-panel--split-tabs {
+  border-radius: 0 16px 16px 0 !important;
+}
+.app-content-frame--panel-left .workspace-side-panel--split-tabs {
+  border-radius: 16px 0 0 16px !important;
+}
+.workspace-side-panel--split-tabs > .mantine-Paper-root {
+  background: var(--mantine-color-body) !important;
+  overflow: hidden !important;
+}
+.split-workspace-shell {
+  min-height: 0;
+  background: transparent;
+}
+.split-chrome-tabs-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 0 12px;
+  position: relative;
+  z-index: 2;
+  background: transparent;
+}
+.split-chrome-tabs-list {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2px 10px 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.split-chrome-tabs-list::-webkit-scrollbar {
+  display: none;
+}
+.split-chrome-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 180px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px 0 11px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 10px 10px 0 0;
+  background: transparent;
+  color: var(--mantine-color-dimmed);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.split-chrome-tab:hover:not(.split-chrome-tab--active) {
+  background: light-dark(rgba(0, 0, 0, 0.045), rgba(255, 255, 255, 0.06));
+  color: var(--mantine-color-text);
+}
+.split-chrome-tab:focus-visible {
+  outline: 2px solid var(--mantine-color-blue-5);
+  outline-offset: -2px;
+}
+.split-chrome-tab--active {
+  z-index: 3;
+  height: 33px;
+  background: var(--mantine-color-body);
+  color: var(--mantine-color-text);
+  border-color: var(--mantine-color-default-border);
+}
+.split-chrome-tab--active::before,
+.split-chrome-tab--active::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  width: 10px;
+  height: 10px;
+  pointer-events: none;
+}
+.split-chrome-tab--active::before {
+  left: -11px;
+  border-bottom-right-radius: 10px;
+  border-right: 1px solid var(--mantine-color-default-border);
+  border-bottom: 1px solid var(--mantine-color-default-border);
+  box-shadow: 4px 4px 0 3px var(--mantine-color-body);
+}
+.split-chrome-tab--active::after {
+  right: -11px;
+  border-bottom-left-radius: 10px;
+  border-left: 1px solid var(--mantine-color-default-border);
+  border-bottom: 1px solid var(--mantine-color-default-border);
+  box-shadow: -4px 4px 0 3px var(--mantine-color-body);
+}
+.split-chrome-tab__icon {
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+.split-chrome-tab--active .split-chrome-tab__icon {
+  opacity: 1;
+}
+.split-chrome-tab__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.split-chrome-tab__close {
+  flex-shrink: 0;
+  opacity: 0.55;
+}
+.split-chrome-tab:hover .split-chrome-tab__close,
+.split-chrome-tab--active .split-chrome-tab__close {
+  opacity: 0.9;
+}
+.split-chrome-tabs-add {
+  margin-bottom: 4px;
+  flex-shrink: 0;
+}
+.split-tabs-body {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-top: -1px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 0;
+  border-top: 1px solid var(--mantine-color-default-border);
+  border-radius: 0;
+  background: var(--mantine-color-body);
 }

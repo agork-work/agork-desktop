@@ -35,6 +35,8 @@ fn pedido(tool: Tool, model: &str, pasta: PathBuf) -> RunRequest {
         working_dir: pasta,
         session_id: None,
         mcp_servers: Vec::new(),
+        env_vars: std::collections::BTreeMap::new(),
+        environment_context: None,
         cancel: Arc::new(AtomicBool::new(false)),
     }
 }

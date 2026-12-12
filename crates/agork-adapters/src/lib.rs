@@ -4,5 +4,7 @@
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub mod mcp_client;
+pub mod openai_compatible;
 pub mod opencode;
 pub mod process;

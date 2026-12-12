@@ -7,8 +7,8 @@ export const iniciarExecucao = (request: string, selectedAgent?: string, chatOnl
   invoke<void>("start_run", { request, selectedAgent: selectedAgent ?? null, chatOnly, planMode, attachments, threadId: threadId ?? null, runId: runId ?? null, editorMode: false, editorWorkspaceRoot: null });
 
 // Responde à aprovação pendente do plano.
-export const decidirPlano = (approved: boolean, feedback: string) =>
-  invoke<void>("decide_plan", { approved, feedback });
+export const decidirPlano = (approved: boolean, feedback: string, approvalId: string) =>
+  invoke<void>("decide_plan", { approved, feedback, approvalId });
 
 export const cancelarExecucao = () => invoke<void>("cancel_run");
 

@@ -22,7 +22,7 @@ type Permission = "plan" | "accept-edits" | "auto";
 type ReasoningEffort = "low" | "medium" | "high";
 
 interface Profile { name: string; avatar: string }
-interface AgentDefaults { tool: Tool | null; permission: Permission }
+interface AgentDefaults { tool: Tool | null; permission: Permission; chatAgentId: string | null }
 
 interface Agent {
   id: string;            // UUID; vazio ao criar
@@ -99,7 +99,10 @@ type RunEvent =
   | { kind: "node-finished"; nodeId: string }
   | { kind: "agent"; id: string; name: string; avatar: string; model: string; tool: Tool | null; role: string }
   | { kind: "tool-use"; name: string; summary: string }
-  | { kind: "approval"; plan: string }
+  // OpenCode emite incrementos; os demais adaptadores atuais emitem snapshots cumulativos.
+  | { kind: "usage"; inputTokens: number; outputTokens: number; tool: Tool; mode: "delta" | "snapshot" }
+  | { kind: "approval"; plan: string; approvalId: string; nodeId: string; stepApproval: boolean }
+  | { kind: "tasks-awaiting-release"; approvalId: string }
   | { kind: "task-update"; batchId: string; taskId: string; title: string; agentId: string; agentName: string; status: "pending" | "in-progress" | "completed" | "failed" }
   // `log` é só texto do modelo (não se traduz). Avisos do Agork vêm em `notice`, com código,
   // traduzidos pela chave `event.<code>` (tabela em "Erros").
@@ -173,20 +176,20 @@ type RunEvent =
 | `set_workflow_order` | `order: string[]` | `string[]` | atualiza a ordem das etapas do projeto ativo |
 | `get_canvas_layout` | — | `Record<string, Position>` | posições do canvas salvas separadamente por projeto; vazio se nunca gravado |
 | `set_canvas_layout` | `layout: Record<string, Position>` | `void` | grava o mapa do projeto ativo; coordenada não finita é erro |
-| `start_run` | `request: string; selectedAgent?: string; chatOnly?: boolean; planMode?: boolean; attachments?: string[]` | `void` | tarefas no workspace seguem o workflow configurado com planejamento, aprovação e execução pelos agentes; conversas independentes sem projeto usam um agente marcado com `@`, copiam anexos para uma pasta temporária e a removem ao fim da execução; progresso sai pelo evento `run-event` |
-| `decide_plan` | `approved: boolean; feedback: string` | `void` | responde à aprovação pendente |
+| `start_run` | `request: string; selectedAgent?: string; chatOnly?: boolean; planMode?: boolean; attachments?: string[]; threadId?: string; runId?: string; editorMode?: boolean; editorWorkspaceRoot?: string` | `void` | tarefas no workspace seguem o workflow configurado com planejamento, aprovação e execução pelos agentes; conversas independentes sem projeto usam um agente marcado com `@`, copiam anexos para uma pasta temporária e a removem ao fim da execução; progresso sai pelo evento `run-event` |
+| `decide_plan` | `approvalId: string; approved: boolean; feedback: string` | `void` | responde uma única vez à aprovação específica; IDs expirados ou duplicados são rejeitados |
 | `cancel_run` | — | `void` | |
-| `terminal_start` | `cols: number; rows: number` | `void` | abre o shell no projeto (ou na pasta pessoal) |
-| `terminal_write` | `data: string` | `void` | entrada do usuário |
-| `terminal_resize` | `cols: number; rows: number` | `void` | |
-| `terminal_stop` | — | `void` | |
+| `terminal_start` | `id: string; cols: number; rows: number` | `void` | abre um shell identificado no projeto (ou na pasta pessoal) |
+| `terminal_write` | `id: string; data: string` | `void` | entrada do usuário na sessão indicada |
+| `terminal_resize` | `id: string; cols: number; rows: number` | `void` | redimensiona a sessão indicada |
+| `terminal_stop` | `id: string` | `void` | encerra a sessão indicada |
 
 ## Eventos (backend → frontend)
 
 | Evento | Payload | Quando |
 |---|---|---|
-| `run-event` | `RunEvent` | progresso, aprovação, tarefas atribuídas/atualizadas e fim da execução |
-| `terminal-data` | `{ data: string }` | saída do shell, em trechos de texto UTF-8 |
+| `run-event` | `RunEvent` com `schemaVersion: 1`, `runId`, `threadId` e `sequence` monotônica; `nodeId` quando conhecido | progresso, aprovação, tarefas atribuídas/atualizadas, bloqueio aguardando liberação e fim da execução. `sequence` começa em zero e cresce por execução; campos do envelope são aditivos para consumidores antigos |
+| `terminal-data` | `{ id: string; data: string }` | saída do shell indicado, em trechos de texto UTF-8 |
 
 ## Erros
 
@@ -237,6 +240,8 @@ novo no backend exige a chave nos três idiomas.
 | `run.tool_not_supported` | `tool` | ferramenta sem integração |
 | `run.cli_not_found` | `name`, `tool`, `cli` | CLI da ferramenta não instalada |
 | `run.not_running` · `run.no_pending_approval` · `run.finished` | — | `decide_plan` sem plano pendente |
+| `run.approval_expired` | — | `decide_plan` com ID expirado ou já consumido |
+| `run.persistence_failed` | — | estado inicial não pôde ser gravado; a execução não começa |
 | `workflow.empty` | — | workflow sem nós |
 | `workflow.duplicate_node` · `workflow.unknown_node` · `workflow.unknown_agent` | `id` | workflow inválido |
 | `workflow.incomplete_agent` | `name`, `missing` | agente incompleto; `missing` traz as pendências como o backend as escreve ("falta o papel, falta a ferramenta"), e o frontend traduz cada uma |

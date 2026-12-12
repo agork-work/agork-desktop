@@ -8,6 +8,7 @@ export const LARGURA_PAINEL = 420;
 
 interface Props {
   titulo: string;
+  ocultarCabecalho?: boolean;
   onFechar: () => void;
   maximizado: boolean;
   onAlternarMaximizado: () => void;
@@ -16,7 +17,7 @@ interface Props {
 
 // Painel lateral (drawer) que abre pelos ícones da barra superior. Fica do lado escolhido nas
 // configurações. Maximizar ocupa toda a área útil, mantendo a sidebar visível.
-export function PainelLateral({ titulo, onFechar, maximizado, onAlternarMaximizado, children }: Props) {
+export function PainelLateral({ titulo, ocultarCabecalho = false, onFechar, maximizado, onAlternarMaximizado, children }: Props) {
   const t = useT();
 
   return (
@@ -31,7 +32,7 @@ export function PainelLateral({ titulo, onFechar, maximizado, onAlternarMaximiza
         height: "100%",
       }}
     >
-      <Group h={40} px="sm" justify="space-between" wrap="nowrap">
+      {!ocultarCabecalho && <Group h={40} px="sm" justify="space-between" wrap="nowrap">
         <Text size="sm" fw={600}>{t(titulo)}</Text>
         <Group gap={4} wrap="nowrap">
           <Tooltip label={maximizado ? t("Restaurar drawer") : t("Maximizar drawer")}>
@@ -51,7 +52,7 @@ export function PainelLateral({ titulo, onFechar, maximizado, onAlternarMaximiza
             </ActionIcon>
           </Tooltip>
         </Group>
-      </Group>
+      </Group>}
       <Box style={{ flex: 1, minHeight: 0, minWidth: 0, position: "relative" }}>{children}</Box>
     </Paper>
   );
