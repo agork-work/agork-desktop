@@ -57,10 +57,12 @@ pub struct DockerExecResultDto {
 }
 
 fn run_docker(args: &[&str]) -> Result<String, ErroApp> {
-    let output = Command::new("docker")
-        .args(args)
-        .output()
-        .map_err(|e| ErroApp::new("docker.unavailable", format!("Não foi possível executar docker: {e}")))?;
+    let output = Command::new("docker").args(args).output().map_err(|e| {
+        ErroApp::new(
+            "docker.unavailable",
+            format!("Não foi possível executar docker: {e}"),
+        )
+    })?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -124,9 +126,21 @@ fn inspect_containers(ids: &[String]) -> BTreeMap<String, (Vec<String>, Vec<Dock
         let mut mounts = Vec::new();
         if let Some(mount_arr) = item.get("Mounts").and_then(|m| m.as_array()) {
             for m in mount_arr {
-                let source = m.get("Source").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let destination = m.get("Destination").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let mode = m.get("Mode").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let source = m
+                    .get("Source")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let destination = m
+                    .get("Destination")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let mode = m
+                    .get("Mode")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 if !destination.is_empty() {
                     mounts.push(DockerMountDto {
                         source,
@@ -159,16 +173,36 @@ pub fn docker_list_stacks() -> Result<Vec<DockerStackDto>, ErroApp> {
         let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
-        let id = val.get("ID").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let name = val.get("Names").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let image = val.get("Image").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let status = val.get("Status").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let id = val
+            .get("ID")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let name = val
+            .get("Names")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let image = val
+            .get("Image")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let status = val
+            .get("Status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         let state = val
             .get("State")
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_lowercase();
-        let ports = val.get("Ports").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let ports = val
+            .get("Ports")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         let labels_raw = val.get("Labels").and_then(|v| v.as_str()).unwrap_or("");
         let labels = parse_labels(labels_raw);
         let stack = labels
@@ -265,7 +299,12 @@ pub fn docker_container_logs(id: String, tail: Option<u32>) -> Result<String, Er
     let output = Command::new("docker")
         .args(["logs", "--tail", &tail_str, &id])
         .output()
-        .map_err(|e| ErroApp::new("docker.unavailable", format!("Não foi possível executar docker: {e}")))?;
+        .map_err(|e| {
+            ErroApp::new(
+                "docker.unavailable",
+                format!("Não foi possível executar docker: {e}"),
+            )
+        })?;
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -277,7 +316,10 @@ pub fn docker_container_logs(id: String, tail: Option<u32>) -> Result<String, Er
     };
 
     if !output.status.success() && combined.is_empty() {
-        return Err(ErroApp::new("docker.command_failed", "Falha ao obter logs do container."));
+        return Err(ErroApp::new(
+            "docker.command_failed",
+            "Falha ao obter logs do container.",
+        ));
     }
     Ok(combined)
 }
@@ -293,7 +335,12 @@ pub fn docker_stack_logs(stack: String, tail: Option<u32>) -> Result<String, Err
     for c in found.containers {
         let logs = docker_container_logs(c.id.clone(), tail).unwrap_or_default();
         if !logs.is_empty() {
-            out.push_str(&format!("=== {} ({}) ===\n{}\n\n", c.name, c.id, logs.trim_end()));
+            out.push_str(&format!(
+                "=== {} ({}) ===\n{}\n\n",
+                c.name,
+                c.id,
+                logs.trim_end()
+            ));
         }
     }
     Ok(out)
@@ -304,7 +351,12 @@ pub fn docker_exec_command(id: String, command: String) -> Result<DockerExecResu
     let output = Command::new("docker")
         .args(["exec", &id, "sh", "-c", &command])
         .output()
-        .map_err(|e| ErroApp::new("docker.unavailable", format!("Não foi possível executar docker: {e}")))?;
+        .map_err(|e| {
+            ErroApp::new(
+                "docker.unavailable",
+                format!("Não foi possível executar docker: {e}"),
+            )
+        })?;
 
     Ok(DockerExecResultDto {
         exit_code: output.status.code().unwrap_or(-1),
@@ -326,11 +378,31 @@ pub fn docker_list_images() -> Result<Vec<DockerImageDto>, ErroApp> {
             continue;
         };
         images.push(DockerImageDto {
-            id: val.get("ID").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            repository: val.get("Repository").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            tag: val.get("Tag").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            size: val.get("Size").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            created: val.get("CreatedSince").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            id: val
+                .get("ID")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            repository: val
+                .get("Repository")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            tag: val
+                .get("Tag")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            size: val
+                .get("Size")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            created: val
+                .get("CreatedSince")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
         });
     }
     Ok(images)

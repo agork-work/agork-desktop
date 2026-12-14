@@ -25,13 +25,15 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use crate::domain::{
     Agent, AgentId, Condition, Edge, Node, NodeId, NodeKind, Tool, Workflow, WorkflowIssue,
 };
-use crate::runner::{AgentEvent, AgentRunner, McpServerConfig, RunError, RunOutcome, RunRequest, Usage};
+use crate::runner::{
+    AgentEvent, AgentRunner, McpServerConfig, RunError, RunOutcome, RunRequest, Usage,
+};
 
 /// Teto de nós executados numa mesma execução. Protege contra laços sem `max_loops`.
 pub const MAX_PASSOS: usize = 200;
@@ -148,7 +150,10 @@ pub enum EngineEvent {
     /// Evento repassado do adaptador da ferramenta.
     Agent(AgentEvent),
     /// Uso de tokens com a ferramenta de origem para distinguir incrementos de snapshots.
-    Usage { tool: Tool, usage: Usage },
+    Usage {
+        tool: Tool,
+        usage: Usage,
+    },
     NodeFinished(NodeId),
     /// O motor está aguardando decisão humana neste nó.
     WaitingApproval(NodeId),
@@ -1410,10 +1415,7 @@ fn limitar_texto(texto: &str, max_chars: usize) -> std::borrow::Cow<'_, str> {
     }
     let ponta = max_chars.saturating_sub(60) / 2;
     let inicio: String = texto.chars().take(ponta).collect();
-    let fim: String = texto
-        .chars()
-        .skip(total.saturating_sub(ponta))
-        .collect();
+    let fim: String = texto.chars().skip(total.saturating_sub(ponta)).collect();
     std::borrow::Cow::Owned(format!(
         "{inicio}\n…[conteúdo omitido para economizar contexto]…\n{fim}"
     ))
@@ -1430,7 +1432,10 @@ fn montar_prompt(
 ) -> String {
     let mut secoes = Vec::new();
     if !(tem_sessao && etapa == EtapaPrompt::Normal && comentario.is_some()) {
-        secoes.push(format!("## Pedido original\n{}", limitar_texto(pedido, 12_000)));
+        secoes.push(format!(
+            "## Pedido original\n{}",
+            limitar_texto(pedido, 12_000)
+        ));
     }
     match etapa {
         EtapaPrompt::Normal => {}
@@ -2129,23 +2134,18 @@ mod tests {
             .edges
             .iter()
             .any(|e| e.condition == Condition::Rejected && e.max_loops == Some(VOLTAS_DO_PLANO)));
-        assert!(
-            workflow
-                .edges
-                .iter()
-                .any(|e| e.from == NodeId(ID_TAREFAS.into()) && e.to == NodeId("agente-1".into()))
-        );
-        assert!(
-            workflow
-                .edges
-                .iter()
-                .any(|e| e.from == NodeId("agente-1".into()) && e.to == NodeId("agente-2".into()))
-        );
-        assert!(
-            workflow.edges.iter().any(
-                |e| e.from == NodeId("agente-2".into()) && e.to == NodeId(ID_FECHAMENTO.into())
-            )
-        );
+        assert!(workflow
+            .edges
+            .iter()
+            .any(|e| e.from == NodeId(ID_TAREFAS.into()) && e.to == NodeId("agente-1".into())));
+        assert!(workflow
+            .edges
+            .iter()
+            .any(|e| e.from == NodeId("agente-1".into()) && e.to == NodeId("agente-2".into())));
+        assert!(workflow
+            .edges
+            .iter()
+            .any(|e| e.from == NodeId("agente-2".into()) && e.to == NodeId(ID_FECHAMENTO.into())));
     }
 
     #[test]

@@ -135,11 +135,16 @@ pub fn load_config(provider: Option<&str>) -> OpenAiCompatibleConfig {
 }
 
 /// Salva a base URL de um provedor em `~/.agork/openai-compatible.json`.
-pub fn save_config(provider: Option<&str>, base_url: &str) -> Result<OpenAiCompatibleConfig, String> {
+pub fn save_config(
+    provider: Option<&str>,
+    base_url: &str,
+) -> Result<OpenAiCompatibleConfig, String> {
     let provider = normalize_provider(provider);
     let normalized = normalize_base_url(base_url, &provider);
     let mut stored = read_stored_config();
-    stored.providers.insert(provider.clone(), normalized.clone());
+    stored
+        .providers
+        .insert(provider.clone(), normalized.clone());
     if provider == DEFAULT_PROVIDER {
         stored.base_url = Some(normalized.clone());
     }
@@ -418,7 +423,10 @@ impl AgentRunner for OpenAiCompatibleRunner {
                 }
                 if status.as_u16() == 429 {
                     on_event(AgentEvent::Limit {
-                        message: format!("Limite de taxa (HTTP 429): {}", truncate(&text_body, 240)),
+                        message: format!(
+                            "Limite de taxa (HTTP 429): {}",
+                            truncate(&text_body, 240)
+                        ),
                     });
                 }
                 return Err(RunError::Failed {

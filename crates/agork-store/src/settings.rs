@@ -230,7 +230,9 @@ mod tests {
             permission: PermissionMode::Plan,
             chat_agent_id: Some("agente-chat".into()),
         };
-        store.set_agent_defaults(padroes.clone()).expect("grava padrões");
+        store
+            .set_agent_defaults(padroes.clone())
+            .expect("grava padrões");
         assert_eq!(store.agent_defaults().expect("lê"), padroes);
     }
 

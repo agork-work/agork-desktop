@@ -130,7 +130,13 @@ fn emitir_saida(app: &AppHandle, id: &str, texto: String) {
     if texto.is_empty() {
         return;
     }
-    let _ = app.emit(EVENTO_TERMINAL, TerminalDataDto { id: id.to_owned(), data: texto });
+    let _ = app.emit(
+        EVENTO_TERMINAL,
+        TerminalDataDto {
+            id: id.to_owned(),
+            data: texto,
+        },
+    );
 }
 
 /// Converte bytes em texto UTF-8 sem perder caracteres partidos entre dois trechos.

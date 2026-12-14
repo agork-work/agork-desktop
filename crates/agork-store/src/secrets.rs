@@ -107,10 +107,8 @@ mod tests {
 
     #[test]
     fn gravar_ler_e_remover_chave_em_arquivo_local() {
-        let temp = std::env::temp_dir().join(format!(
-            "agork-secrets-test-{}.json",
-            std::process::id()
-        ));
+        let temp =
+            std::env::temp_dir().join(format!("agork-secrets-test-{}.json", std::process::id()));
         std::env::set_var("AGORK_SECRETS_PATH", &temp);
 
         assert!(matches!(

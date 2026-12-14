@@ -28,14 +28,20 @@ pub fn vault_status(state: State<'_, AppState>) -> Result<VaultStatus, ErroApp> 
 }
 
 #[tauri::command]
-pub fn vault_init(master_password: String, state: State<'_, AppState>) -> Result<VaultStatus, ErroApp> {
+pub fn vault_init(
+    master_password: String,
+    state: State<'_, AppState>,
+) -> Result<VaultStatus, ErroApp> {
     let mut vault = bloquear(&state.vault)?;
     vault.init(&master_password).map_err(erro_vault)?;
     Ok(vault.status())
 }
 
 #[tauri::command]
-pub fn vault_unlock(master_password: String, state: State<'_, AppState>) -> Result<VaultStatus, ErroApp> {
+pub fn vault_unlock(
+    master_password: String,
+    state: State<'_, AppState>,
+) -> Result<VaultStatus, ErroApp> {
     let mut vault = bloquear(&state.vault)?;
     vault.unlock(&master_password).map_err(erro_vault)?;
     Ok(vault.status())
@@ -66,7 +72,10 @@ pub fn vault_set_secret(
 }
 
 #[tauri::command]
-pub fn vault_delete_secret(key: String, state: State<'_, AppState>) -> Result<Vec<String>, ErroApp> {
+pub fn vault_delete_secret(
+    key: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, ErroApp> {
     let mut vault = bloquear(&state.vault)?;
     vault.delete_secret(&key).map_err(erro_vault)?;
     vault.list_keys().map_err(erro_vault)
@@ -146,7 +155,9 @@ pub fn set_active_environment(
 #[tauri::command]
 pub async fn test_mcp_server(server: McpServerConfig) -> Result<String, ErroApp> {
     if server.transport != "stdio" {
-        return Ok("Servidor HTTP configurado (validação de conexão ocorre na execução).".to_string());
+        return Ok(
+            "Servidor HTTP configurado (validação de conexão ocorre na execução).".to_string(),
+        );
     }
     tauri::async_runtime::spawn_blocking(move || {
         let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/tmp"));
@@ -240,7 +251,12 @@ pub fn resolve_run_environment(
             if !allowed.is_empty() && !allowed.iter().any(|id| id == &active.id) {
                 let allowed_names: Vec<&str> = allowed
                     .iter()
-                    .map(|id| env_name_by_id.get(id.as_str()).copied().unwrap_or(id.as_str()))
+                    .map(|id| {
+                        env_name_by_id
+                            .get(id.as_str())
+                            .copied()
+                            .unwrap_or(id.as_str())
+                    })
                     .collect();
                 return Err(ErroApp::new(
                     "agent.environment_forbidden",
@@ -281,7 +297,12 @@ pub fn resolve_run_environment(
                 } else {
                     allowed
                         .iter()
-                        .map(|id| env_name_by_id.get(id.as_str()).copied().unwrap_or(id.as_str()))
+                        .map(|id| {
+                            env_name_by_id
+                                .get(id.as_str())
+                                .copied()
+                                .unwrap_or(id.as_str())
+                        })
                         .collect::<Vec<_>>()
                         .join(", ")
                 };
@@ -296,7 +317,10 @@ pub fn resolve_run_environment(
                         ag.name, ag.role, env_label, skills_str
                     ));
                 } else if !allowed.is_empty() {
-                    delegation_lines.push(format!("- @{} (papel: {} · env: {})", ag.name, ag.role, env_label));
+                    delegation_lines.push(format!(
+                        "- @{} (papel: {} · env: {})",
+                        ag.name, ag.role, env_label
+                    ));
                 }
             }
         }
@@ -332,66 +356,177 @@ pub fn resolve_run_environment(
         let alias_slug: String = acc
             .label
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_uppercase()
+                } else {
+                    '_'
+                }
+            })
             .collect();
         let alias_slug = alias_slug.trim_matches('_');
         if !alias_slug.is_empty() {
-            if let Some(p) = acc.profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                env_vars.insert(format!("AGORK_{provider_slug}_{alias_slug}_PROFILE"), p.to_string());
+            if let Some(p) = acc
+                .profile
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                env_vars.insert(
+                    format!("AGORK_{provider_slug}_{alias_slug}_PROFILE"),
+                    p.to_string(),
+                );
             }
-            if let Some(id) = acc.account_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                env_vars.insert(format!("AGORK_{provider_slug}_{alias_slug}_ACCOUNT_ID"), id.to_string());
+            if let Some(id) = acc
+                .account_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                env_vars.insert(
+                    format!("AGORK_{provider_slug}_{alias_slug}_ACCOUNT_ID"),
+                    id.to_string(),
+                );
             }
-            if let Some(r) = acc.region.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                env_vars.insert(format!("AGORK_{provider_slug}_{alias_slug}_REGION"), r.to_string());
+            if let Some(r) = acc
+                .region
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                env_vars.insert(
+                    format!("AGORK_{provider_slug}_{alias_slug}_REGION"),
+                    r.to_string(),
+                );
             }
-            if let Some(c) = acc.cluster.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                env_vars.insert(format!("AGORK_{provider_slug}_{alias_slug}_CLUSTER"), c.to_string());
+            if let Some(c) = acc
+                .cluster
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                env_vars.insert(
+                    format!("AGORK_{provider_slug}_{alias_slug}_CLUSTER"),
+                    c.to_string(),
+                );
             }
-            if let Some(k) = acc.kube_context.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                env_vars.insert(format!("AGORK_{provider_slug}_{alias_slug}_KUBE_CONTEXT"), k.to_string());
+            if let Some(k) = acc
+                .kube_context
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                env_vars.insert(
+                    format!("AGORK_{provider_slug}_{alias_slug}_KUBE_CONTEXT"),
+                    k.to_string(),
+                );
             }
         }
         if is_primary {
             match acc.provider {
                 agork_core::CloudProvider::Aws => {
-                    if let Some(p) = acc.profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        env_vars.entry("AWS_PROFILE".to_string()).or_insert_with(|| p.to_string());
+                    if let Some(p) = acc
+                        .profile
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        env_vars
+                            .entry("AWS_PROFILE".to_string())
+                            .or_insert_with(|| p.to_string());
                     }
-                    if let Some(r) = acc.region.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        env_vars.entry("AWS_REGION".to_string()).or_insert_with(|| r.to_string());
+                    if let Some(r) = acc
+                        .region
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        env_vars
+                            .entry("AWS_REGION".to_string())
+                            .or_insert_with(|| r.to_string());
                     }
                 }
                 agork_core::CloudProvider::Digitalocean => {
-                    if let Some(p) = acc.profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        env_vars.entry("DIGITALOCEAN_CONTEXT".to_string()).or_insert_with(|| p.to_string());
+                    if let Some(p) = acc
+                        .profile
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        env_vars
+                            .entry("DIGITALOCEAN_CONTEXT".to_string())
+                            .or_insert_with(|| p.to_string());
                     }
                 }
                 agork_core::CloudProvider::Linode => {
-                    if let Some(r) = acc.region.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        env_vars.entry("LINODE_CLI_DEFAULT_REGION".to_string()).or_insert_with(|| r.to_string());
+                    if let Some(r) = acc
+                        .region
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        env_vars
+                            .entry("LINODE_CLI_DEFAULT_REGION".to_string())
+                            .or_insert_with(|| r.to_string());
                     }
                 }
                 agork_core::CloudProvider::Cloudflare => {
-                    if let Some(id) = acc.account_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        env_vars.entry("CLOUDFLARE_ACCOUNT_ID".to_string()).or_insert_with(|| id.to_string());
+                    if let Some(id) = acc
+                        .account_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        env_vars
+                            .entry("CLOUDFLARE_ACCOUNT_ID".to_string())
+                            .or_insert_with(|| id.to_string());
                     }
                 }
                 agork_core::CloudProvider::Gcp => {
-                    if let Some(p) = acc.profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        env_vars.entry("CLOUDSDK_ACTIVE_CONFIG_NAME".to_string()).or_insert_with(|| p.to_string());
+                    if let Some(p) = acc
+                        .profile
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        env_vars
+                            .entry("CLOUDSDK_ACTIVE_CONFIG_NAME".to_string())
+                            .or_insert_with(|| p.to_string());
                     }
-                    if let Some(id) = acc.account_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        env_vars.entry("CLOUDSDK_CORE_PROJECT".to_string()).or_insert_with(|| id.to_string());
-                        env_vars.entry("GOOGLE_CLOUD_PROJECT".to_string()).or_insert_with(|| id.to_string());
+                    if let Some(id) = acc
+                        .account_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        env_vars
+                            .entry("CLOUDSDK_CORE_PROJECT".to_string())
+                            .or_insert_with(|| id.to_string());
+                        env_vars
+                            .entry("GOOGLE_CLOUD_PROJECT".to_string())
+                            .or_insert_with(|| id.to_string());
                     }
-                    if let Some(r) = acc.region.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        env_vars.entry("CLOUDSDK_COMPUTE_REGION".to_string()).or_insert_with(|| r.to_string());
+                    if let Some(r) = acc
+                        .region
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        env_vars
+                            .entry("CLOUDSDK_COMPUTE_REGION".to_string())
+                            .or_insert_with(|| r.to_string());
                     }
                 }
                 agork_core::CloudProvider::Azure => {
-                    if let Some(id) = acc.account_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        env_vars.entry("AZURE_SUBSCRIPTION_ID".to_string()).or_insert_with(|| id.to_string());
+                    if let Some(id) = acc
+                        .account_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        env_vars
+                            .entry("AZURE_SUBSCRIPTION_ID".to_string())
+                            .or_insert_with(|| id.to_string());
                     }
                 }
                 agork_core::CloudProvider::Cloudamqp => {}
@@ -416,17 +551,15 @@ pub fn resolve_run_environment(
     let mut secret_values = Vec::new();
     if !all_secret_bindings.is_empty() {
         let vault = bloquear(&state.vault)?;
-        let resolved_secrets = vault
-            .resolve_env_map(&all_secret_bindings)
-            .map_err(|e| {
-                ErroApp::new(
-                    "vault.locked_for_environment",
-                    format!(
-                        "o ambiente '{}' usa segredos do Vault, mas o cofre não está destrancado: {e}",
-                        active.name
-                    ),
-                )
-            })?;
+        let resolved_secrets = vault.resolve_env_map(&all_secret_bindings).map_err(|e| {
+            ErroApp::new(
+                "vault.locked_for_environment",
+                format!(
+                    "o ambiente '{}' usa segredos do Vault, mas o cofre não está destrancado: {e}",
+                    active.name
+                ),
+            )
+        })?;
         for (env_name, secret_val) in resolved_secrets {
             if secret_val.len() >= 4 {
                 secret_values.push(secret_val.clone());
@@ -476,7 +609,10 @@ pub struct EnvironmentRunner {
 }
 
 impl EnvironmentRunner {
-    pub fn wrap(inner: Box<dyn AgentRunner>, resolved: &ResolvedRunEnvironment) -> Box<dyn AgentRunner> {
+    pub fn wrap(
+        inner: Box<dyn AgentRunner>,
+        resolved: &ResolvedRunEnvironment,
+    ) -> Box<dyn AgentRunner> {
         if resolved.env_vars.is_empty()
             && resolved.environment_context.is_none()
             && resolved.secret_values.is_empty()
@@ -553,7 +689,10 @@ impl AgentRunner for EnvironmentRunner {
     ) -> Result<RunOutcome, RunError> {
         let mut enriched = request.clone();
         for (k, v) in &self.env_vars {
-            enriched.env_vars.entry(k.clone()).or_insert_with(|| v.clone());
+            enriched
+                .env_vars
+                .entry(k.clone())
+                .or_insert_with(|| v.clone());
         }
         if enriched.environment_context.is_none() {
             enriched.environment_context = self.environment_context.clone();

@@ -90,7 +90,11 @@ impl Store {
     }
 
     /// Lista execuções recentes, opcionalmente filtradas por `project_root`.
-    pub fn list_runs(&self, project_root: Option<&str>, limit: usize) -> StoreResult<Vec<RunRecord>> {
+    pub fn list_runs(
+        &self,
+        project_root: Option<&str>,
+        limit: usize,
+    ) -> StoreResult<Vec<RunRecord>> {
         let limit_i64 = i64::try_from(limit).unwrap_or(50);
         match project_root {
             Some(root) => {

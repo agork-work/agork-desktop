@@ -163,7 +163,10 @@ pub fn previa(
 }
 
 /// Constrói a prévia do canvas para um workflow salvo explicitamente no banco.
-pub fn previa_do_workflow(workflow: &agork_core::Workflow, agentes: &[Agent]) -> WorkflowPreviewDto {
+pub fn previa_do_workflow(
+    workflow: &agork_core::Workflow,
+    agentes: &[Agent],
+) -> WorkflowPreviewDto {
     let nodes = workflow
         .nodes
         .iter()
@@ -183,10 +186,8 @@ pub fn previa_do_workflow(workflow: &agork_core::Workflow, agentes: &[Agent]) ->
                     agent_role: agente.map(|a| a.role.clone()),
                     model: agente.map(|a| a.model.clone()),
                     avatar: String::new(),
-                    issue: agente.map_or_else(
-                        || Some("agente não encontrado".into()),
-                        pendencia_do_agente,
-                    ),
+                    issue: agente
+                        .map_or_else(|| Some("agente não encontrado".into()), pendencia_do_agente),
                     require_approval: *require_approval,
                     only_if_assigned: *only_if_assigned,
                 }

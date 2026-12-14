@@ -154,9 +154,21 @@ impl EnvironmentProfile {
             return self.cloud_accounts.clone();
         }
         let mut legacy = Vec::new();
-        if self.aws_profile.as_deref().map(str::trim).is_some_and(|s| !s.is_empty())
-            || self.aws_region.as_deref().map(str::trim).is_some_and(|s| !s.is_empty())
-            || self.eks_cluster.as_deref().map(str::trim).is_some_and(|s| !s.is_empty())
+        if self
+            .aws_profile
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+            || self
+                .aws_region
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty())
+            || self
+                .eks_cluster
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty())
         {
             legacy.push(CloudAccount {
                 id: "legacy-aws".to_string(),
@@ -173,7 +185,12 @@ impl EnvironmentProfile {
                 secret_bindings: BTreeMap::new(),
             });
         }
-        if self.digitalocean_context.as_deref().map(str::trim).is_some_and(|s| !s.is_empty()) {
+        if self
+            .digitalocean_context
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+        {
             legacy.push(CloudAccount {
                 id: "legacy-do".to_string(),
                 label: "DigitalOcean".to_string(),
@@ -196,7 +213,10 @@ impl EnvironmentProfile {
     pub fn harness_context(&self) -> String {
         let mut lines = vec![
             format!("Ambiente ativo: {}", self.name.trim()),
-            format!("Política de segurança: {}", self.safety_policy.instruction()),
+            format!(
+                "Política de segurança: {}",
+                self.safety_policy.instruction()
+            ),
         ];
         if !self.description.trim().is_empty() {
             lines.push(format!("Descrição: {}", self.description.trim()));
@@ -215,19 +235,44 @@ impl EnvironmentProfile {
                     CloudAuthMode::Sso => "auth=SSO".to_string(),
                     CloudAuthMode::Credentials => "auth=Credenciais/Vault".to_string(),
                 });
-                if let Some(p) = acc.profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(p) = acc
+                    .profile
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     parts.push(format!("profile/context={p}"));
                 }
-                if let Some(id) = acc.account_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(id) = acc
+                    .account_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     parts.push(format!("account/project={id}"));
                 }
-                if let Some(r) = acc.region.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(r) = acc
+                    .region
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     parts.push(format!("region={r}"));
                 }
-                if let Some(c) = acc.cluster.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(c) = acc
+                    .cluster
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     parts.push(format!("cluster={c}"));
                 }
-                if let Some(k) = acc.kube_context.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(k) = acc
+                    .kube_context
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     parts.push(format!("kube_context={k}"));
                 }
                 if !acc.secret_bindings.is_empty() {
@@ -237,7 +282,12 @@ impl EnvironmentProfile {
                 lines.push(parts.join(" · "));
             }
         }
-        if let Some(kube_ctx) = self.kube_context.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(kube_ctx) = self
+            .kube_context
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             lines.push(format!("Contexto Kubernetes padrão (kubectl): {kube_ctx}"));
         }
         if !self.env_vars.is_empty() {

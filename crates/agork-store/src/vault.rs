@@ -275,8 +275,8 @@ fn normalize_key(key: &str) -> Result<String, VaultError> {
 }
 
 fn derive_key(password: &str, salt: &[u8; SALT_LEN]) -> Result<[u8; KEY_LEN], VaultError> {
-    let params = Params::new(19_456, 2, 1, Some(KEY_LEN))
-        .map_err(|e| VaultError::Crypto(e.to_string()))?;
+    let params =
+        Params::new(19_456, 2, 1, Some(KEY_LEN)).map_err(|e| VaultError::Crypto(e.to_string()))?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut key = [0u8; KEY_LEN];
     argon2
@@ -290,8 +290,8 @@ fn write_vault_file(path: &Path, state: &UnlockedState) -> Result<(), VaultError
         fs::create_dir_all(parent)?;
     }
 
-    let mut plaintext = serde_json::to_vec(&state.secrets)
-        .map_err(|e| VaultError::Serialization(e.to_string()))?;
+    let mut plaintext =
+        serde_json::to_vec(&state.secrets).map_err(|e| VaultError::Serialization(e.to_string()))?;
     let mut nonce_bytes = [0u8; NONCE_LEN];
     rand::thread_rng().fill_bytes(&mut nonce_bytes);
 
@@ -307,8 +307,8 @@ fn write_vault_file(path: &Path, state: &UnlockedState) -> Result<(), VaultError
         nonce_b64: B64.encode(nonce_bytes),
         ciphertext_b64: B64.encode(ciphertext),
     };
-    let serialized =
-        serde_json::to_string_pretty(&file).map_err(|e| VaultError::Serialization(e.to_string()))?;
+    let serialized = serde_json::to_string_pretty(&file)
+        .map_err(|e| VaultError::Serialization(e.to_string()))?;
 
     let tmp_path = path.with_extension("enc.tmp");
     fs::write(&tmp_path, serialized)?;
@@ -373,10 +373,7 @@ mod tests {
         );
 
         let mut bindings = BTreeMap::new();
-        bindings.insert(
-            "CF_API_TOKEN".to_string(),
-            "CLOUDFLARE_TOKEN".to_string(),
-        );
+        bindings.insert("CF_API_TOKEN".to_string(), "CLOUDFLARE_TOKEN".to_string());
         let resolved = reopened.resolve_env_map(&bindings).expect("resolve");
         assert_eq!(
             resolved.get("CF_API_TOKEN").map(String::as_str),

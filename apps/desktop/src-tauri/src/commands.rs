@@ -131,7 +131,10 @@ pub fn open_local_path(state: State<'_, AppState>, path: String) -> Result<(), E
         let sem_linha = sem_ancora
             .rsplit_once(':')
             .and_then(|(prefixo, sufixo)| {
-                sufixo.chars().all(|c| c.is_ascii_digit()).then_some(prefixo)
+                sufixo
+                    .chars()
+                    .all(|c| c.is_ascii_digit())
+                    .then_some(prefixo)
             })
             .unwrap_or(sem_ancora);
         let candidato = PathBuf::from(sem_linha);
@@ -160,7 +163,10 @@ pub fn open_local_path(state: State<'_, AppState>, path: String) -> Result<(), E
     let result = Command::new("xdg-open").arg(&canonico).spawn();
     #[cfg(target_os = "windows")]
     let result = Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", &canonico.display().to_string()])
+        .args([
+            "url.dll,FileProtocolHandler",
+            &canonico.display().to_string(),
+        ])
         .spawn();
     result.map(|_| ()).map_err(erro_interno)
 }
@@ -481,9 +487,13 @@ pub(crate) fn salvar_agente(store: &Store, dto: AgentDto) -> Result<AgentDto, Er
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    let allowed_envs_json = serde_json::to_string(&allowed_envs).unwrap_or_else(|_| "[]".to_string());
+    let allowed_envs_json =
+        serde_json::to_string(&allowed_envs).unwrap_or_else(|_| "[]".to_string());
     store
-        .set_setting(&format!("agent.allowed_envs.{}", agente.id.0), &allowed_envs_json)
+        .set_setting(
+            &format!("agent.allowed_envs.{}", agente.id.0),
+            &allowed_envs_json,
+        )
         .map_err(erro_interno)?;
     let parent_id = dto
         .parent_id
@@ -2017,19 +2027,41 @@ fn detectar_modelos(tool: Tool) -> Vec<String> {
         Tool::OpenCode => ("opencode", &["models"]),
         Tool::Codex => {
             let cache = detectar_modelos_cache_codex();
-            if !cache.is_empty() { return cache; }
+            if !cache.is_empty() {
+                return cache;
+            }
             let catalogo = detectar_modelos_codex();
             return if catalogo.is_empty() {
-                ["gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.1-luna", "gpt-6-astra"]
-                    .into_iter().map(str::to_owned).collect()
-            } else { catalogo };
+                [
+                    "gpt-6.1-sol",
+                    "gpt-6.1-terra",
+                    "gpt-6.1-luna",
+                    "gpt-6-astra",
+                ]
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+            } else {
+                catalogo
+            };
         }
         // Claude Code não tem comando estável para consultar o catálogo; ofereça aliases e
         // modelos ativos documentados para que o campo não pareça sem opções.
-        Tool::ClaudeCode => return [
-            "sonnet", "opus", "claude-sonnet-5", "claude-sonnet-4-6",
-            "claude-opus-5", "claude-opus-4-8", "claude-opus-4-6", "claude-haiku-4-5-20251001",
-        ].into_iter().map(str::to_owned).collect(),
+        Tool::ClaudeCode => {
+            return [
+                "sonnet",
+                "opus",
+                "claude-sonnet-5",
+                "claude-sonnet-4-6",
+                "claude-opus-5",
+                "claude-opus-4-8",
+                "claude-opus-4-6",
+                "claude-haiku-4-5-20251001",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+        }
         Tool::DeepSeek => return Vec::new(),
         Tool::OpenAiCompatible => {
             return agork_adapters::openai_compatible::list_models_for_provider(None);
@@ -2075,16 +2107,28 @@ fn detectar_modelos(tool: Tool) -> Vec<String> {
 /// Reutiliza o catálogo que o próprio Codex CLI mantém atualizado localmente. Só lê os slugs
 /// dos modelos; outros metadados do cache, como identidade e ETag, nunca são expostos.
 fn detectar_modelos_cache_codex() -> Vec<String> {
-    let home = std::env::var_os("CODEX_HOME").map(PathBuf::from)
+    let home = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".codex")))
         .or_else(|| std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join(".codex")));
-    let Some(path) = home.map(|home| home.join("models_cache.json")) else { return Vec::new() };
-    let Ok(contents) = fs::read_to_string(path) else { return Vec::new() };
-    let Ok(payload) = serde_json::from_str::<serde_json::Value>(&contents) else { return Vec::new() };
-    let Some(models) = payload.get("models").and_then(serde_json::Value::as_array) else { return Vec::new() };
-    let mut catalogo = models.iter().filter_map(|model| model.get("slug").and_then(serde_json::Value::as_str))
+    let Some(path) = home.map(|home| home.join("models_cache.json")) else {
+        return Vec::new();
+    };
+    let Ok(contents) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(payload) = serde_json::from_str::<serde_json::Value>(&contents) else {
+        return Vec::new();
+    };
+    let Some(models) = payload.get("models").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut catalogo = models
+        .iter()
+        .filter_map(|model| model.get("slug").and_then(serde_json::Value::as_str))
         .filter(|slug| !matches!(*slug, "gpt-reserve" | "codex-auto-review"))
-        .map(str::to_owned).collect::<Vec<_>>();
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
     catalogo.sort();
     catalogo.dedup();
     catalogo
@@ -2966,9 +3010,9 @@ pub fn install_skills_from_repo(repo_url: String) -> Result<Vec<SkillFileDto>, E
 pub fn delete_skill(path: String) -> Result<(), ErroApp> {
     let resolved = resolver_skill_global(&path)?;
     let skills_root = pasta_skills_global()?;
-    let skill_dir = resolved.parent().ok_or_else(|| {
-        ErroApp::new("skill.invalid_path", "caminho de skill inválido")
-    })?;
+    let skill_dir = resolved
+        .parent()
+        .ok_or_else(|| ErroApp::new("skill.invalid_path", "caminho de skill inválido"))?;
     if !skill_dir.starts_with(&skills_root) || skill_dir == skills_root {
         return Err(ErroApp::new(
             "skill.invalid_path",
@@ -3017,10 +3061,8 @@ fn pasta_skills_global() -> Result<PathBuf, ErroApp> {
     for (folder, content) in agork_core::skills::builtin_skill_templates() {
         let skill_dir = dir.join(folder);
         let skill_md = skill_dir.join("SKILL.md");
-        if !skill_md.exists() {
-            if fs::create_dir_all(&skill_dir).is_ok() {
-                let _ = fs::write(&skill_md, content);
-            }
+        if !skill_md.exists() && fs::create_dir_all(&skill_dir).is_ok() {
+            let _ = fs::write(&skill_md, content);
         }
     }
     Ok(dir)
@@ -3384,7 +3426,10 @@ pub fn update_workflow_node(
         )
     })?;
     let Some(node) = wf.nodes.iter_mut().find(|node| node.id.0 == node_id) else {
-        return Err(ErroApp::new("workflow.node_not_found", "etapa não encontrada"));
+        return Err(ErroApp::new(
+            "workflow.node_not_found",
+            "etapa não encontrada",
+        ));
     };
     if let NodeKind::Agent {
         require_approval: ref mut req,
@@ -3451,9 +3496,15 @@ pub fn workflow_preview(state: State<'_, AppState>) -> Result<WorkflowPreviewDto
         if node.kind == "approval" {
             node.label = profile.name.clone();
             node.agent_role = Some("Aprovação do plano".into());
-            node.avatar = store.setting("profile.avatar").map_err(erro_interno)?.unwrap_or_default();
+            node.avatar = store
+                .setting("profile.avatar")
+                .map_err(erro_interno)?
+                .unwrap_or_default();
         } else if let Some(agent_id) = &node.agent_id {
-            node.avatar = store.setting(&format!("agent.avatar.{agent_id}")).map_err(erro_interno)?.unwrap_or_default();
+            node.avatar = store
+                .setting(&format!("agent.avatar.{agent_id}"))
+                .map_err(erro_interno)?
+                .unwrap_or_default();
         }
     }
     Ok(preview)
@@ -3507,9 +3558,9 @@ fn carregar_arestas_workflow(
 ) -> Result<Option<Vec<Edge>>, ErroApp> {
     let json = match store.setting(chave).map_err(erro_interno)? {
         Some(json) => Some(json),
-        None if chave != CHAVE_ARESTAS_WORKFLOW => {
-            store.setting(CHAVE_ARESTAS_WORKFLOW).map_err(erro_interno)?
-        }
+        None if chave != CHAVE_ARESTAS_WORKFLOW => store
+            .setting(CHAVE_ARESTAS_WORKFLOW)
+            .map_err(erro_interno)?,
         None => None,
     };
     let Some(json) = json else {
@@ -3548,7 +3599,9 @@ fn validar_arestas_workflow(arestas: &[Edge], previa: &WorkflowPreviewDto) -> Re
                 "a transição aponta para um nó inexistente",
             ));
         }
-        if matches!(edge.condition, Condition::Approved | Condition::Rejected) && *origem != "approval" {
+        if matches!(edge.condition, Condition::Approved | Condition::Rejected)
+            && *origem != "approval"
+        {
             return Err(erro_aresta_workflow(
                 "somente a aprovação pode usar as condições aprovado ou reprovado",
             ));
@@ -3659,13 +3712,18 @@ pub fn set_canvas_layout(
     gravar_layout(&store, &layout, &chave)
 }
 
-pub(crate) fn ler_layout(store: &Store, chave: &str) -> Result<HashMap<String, PositionDto>, ErroApp> {
+pub(crate) fn ler_layout(
+    store: &Store,
+    chave: &str,
+) -> Result<HashMap<String, PositionDto>, ErroApp> {
     let json = match store.setting(chave).map_err(erro_interno)? {
         Some(json) => Some(json),
         None if chave != CHAVE_LAYOUT => store.setting(CHAVE_LAYOUT).map_err(erro_interno)?,
         None => None,
     };
-    let Some(json) = json else { return Ok(HashMap::new()) };
+    let Some(json) = json else {
+        return Ok(HashMap::new());
+    };
     let layout = serde_json::from_str(&json).map_err(erro_interno)?;
     if chave != CHAVE_LAYOUT {
         store.set_setting(chave, &json).map_err(erro_interno)?;
@@ -3896,7 +3954,9 @@ pub fn start_run(
             let agentes = agentes_do_pedido_com_ordem(&store, &ordem)?;
             let mut workflow = sequential_workflow(&agentes, NOME_DO_PEDIDO);
             let papeis = store.roles().map_err(erro_interno)?;
-            if let Some(arestas) = carregar_arestas_workflow(&store, &agentes, &papeis, &ordem, &chave_arestas)? {
+            if let Some(arestas) =
+                carregar_arestas_workflow(&store, &agentes, &papeis, &ordem, &chave_arestas)?
+            {
                 workflow.edges = arestas_para_runtime(&arestas, &agentes)?;
             }
             (agentes, workflow)
@@ -4292,7 +4352,10 @@ fn garantir_trust_claude_em(arquivo: &Path, raiz: &Path) {
         .entry(chave)
         .or_insert_with(|| serde_json::json!({}));
     if let Some(entry_obj) = entry.as_object_mut() {
-        entry_obj.insert("hasTrustDialogAccepted".to_string(), serde_json::Value::Bool(true));
+        entry_obj.insert(
+            "hasTrustDialogAccepted".to_string(),
+            serde_json::Value::Bool(true),
+        );
         if let Ok(atualizado) = serde_json::to_string_pretty(&json) {
             let _ = fs::write(arquivo, atualizado);
         }
@@ -4385,7 +4448,12 @@ fn injetar_conteudo_das_skills(
                 if desc.is_empty() {
                     catalogo.push(format!("- `{}`: `{}`", skill.name, caminho.display()));
                 } else {
-                    catalogo.push(format!("- `{}`: {} (`{}`)", skill.name, desc, caminho.display()));
+                    catalogo.push(format!(
+                        "- `{}`: {} (`{}`)",
+                        skill.name,
+                        desc,
+                        caminho.display()
+                    ));
                 }
             }
         }
@@ -4400,7 +4468,9 @@ fn injetar_conteudo_das_skills(
                     catalogo.join("\n")
                 ));
             }
-            agente.role.push_str(&format!("\n\n{}", blocos.join("\n\n")));
+            agente
+                .role
+                .push_str(&format!("\n\n{}", blocos.join("\n\n")));
         }
     }
     Ok(())
@@ -4645,7 +4715,12 @@ pub fn terminal_write(state: State<'_, AppState>, id: String, data: String) -> R
 }
 
 #[tauri::command]
-pub fn terminal_resize(state: State<'_, AppState>, id: String, cols: u16, rows: u16) -> Result<(), ErroApp> {
+pub fn terminal_resize(
+    state: State<'_, AppState>,
+    id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), ErroApp> {
     let terminais = bloquear(&state.terminals)?;
     match terminais.get(&id) {
         Some(sessao) => sessao.redimensionar(cols, rows),
@@ -4679,6 +4754,8 @@ mod tests {
             skills: Vec::new(),
             permission: PermissionMode::default(),
             issues: Vec::new(),
+            allowed_environment_ids: Vec::new(),
+            parent_id: None,
         }
     }
 

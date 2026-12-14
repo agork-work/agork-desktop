@@ -132,12 +132,7 @@ pub fn aws_list_profiles() -> Vec<AwsProfileInfo> {
 }
 
 fn resolve_cli(bin: &str) -> std::path::PathBuf {
-    let candidates = [
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-        "/usr/bin",
-        "/bin",
-    ];
+    let candidates = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
     for dir in candidates {
         let p = std::path::Path::new(dir).join(bin);
         if p.is_file() {
@@ -185,8 +180,7 @@ fn check_aws_sso_status_sync(profile: &str) -> AwsSsoStatus {
 
     match output {
         Ok(out) if out.status.success() => {
-            let parsed: serde_json::Value =
-                serde_json::from_slice(&out.stdout).unwrap_or_default();
+            let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
             AwsSsoStatus {
                 profile: profile_trimmed.to_string(),
                 active: true,
@@ -345,10 +339,7 @@ pub fn do_list_contexts() -> Vec<String> {
             .join("doctl")
             .join("config.yaml"),
     ];
-    let Some(content) = candidates
-        .iter()
-        .find_map(|p| fs::read_to_string(p).ok())
-    else {
+    let Some(content) = candidates.iter().find_map(|p| fs::read_to_string(p).ok()) else {
         return Vec::new();
     };
     parse_doctl_contexts(&content)
@@ -449,8 +440,16 @@ pub struct CloudAuthStatus {
 
 fn check_cloud_sso_status_sync(account: &agork_core::CloudAccount) -> CloudAuthStatus {
     use agork_core::CloudProvider;
-    let profile = account.profile.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let account_id = account.account_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let profile = account
+        .profile
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let account_id = account
+        .account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
     match account.provider {
         CloudProvider::Aws => {
@@ -478,8 +477,12 @@ fn check_cloud_sso_status_sync(account: &agork_core::CloudAccount) -> CloudAuthS
             }
             match cmd.output() {
                 Ok(out) if out.status.success() => {
-                    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
-                    let email = parsed.get("email").and_then(|v| v.as_str()).map(ToString::to_string);
+                    let parsed: serde_json::Value =
+                        serde_json::from_slice(&out.stdout).unwrap_or_default();
+                    let email = parsed
+                        .get("email")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string);
                     CloudAuthStatus {
                         active: true,
                         identity: email,
@@ -510,7 +513,9 @@ fn check_cloud_sso_status_sync(account: &agork_core::CloudAccount) -> CloudAuthS
             match cmd.output() {
                 Ok(out) if out.status.success() => CloudAuthStatus {
                     active: true,
-                    identity: profile.map(ToString::to_string).or_else(|| Some("Linode CLI ativo".to_string())),
+                    identity: profile
+                        .map(ToString::to_string)
+                        .or_else(|| Some("Linode CLI ativo".to_string())),
                     detail: None,
                     error: None,
                 },
@@ -537,9 +542,17 @@ fn check_cloud_sso_status_sync(account: &agork_core::CloudAccount) -> CloudAuthS
                     let active = !stdout.to_lowercase().contains("not authenticated");
                     CloudAuthStatus {
                         active,
-                        identity: if active { Some("wrangler autenticado".to_string()) } else { None },
+                        identity: if active {
+                            Some("wrangler autenticado".to_string())
+                        } else {
+                            None
+                        },
                         detail: account_id.map(|id| format!("account={id}")),
-                        error: if active { None } else { Some("Sessão Wrangler não autenticada".to_string()) },
+                        error: if active {
+                            None
+                        } else {
+                            Some("Sessão Wrangler não autenticada".to_string())
+                        },
                     }
                 }
                 Ok(out) => CloudAuthStatus {
@@ -558,19 +571,33 @@ fn check_cloud_sso_status_sync(account: &agork_core::CloudAccount) -> CloudAuthS
         }
         CloudProvider::Gcp => {
             let mut cmd = cli_command("gcloud");
-            cmd.args(["auth", "list", "--filter=status:ACTIVE", "--format=value(account)"]);
+            cmd.args([
+                "auth",
+                "list",
+                "--filter=status:ACTIVE",
+                "--format=value(account)",
+            ]);
             if let Some(cfg) = profile {
                 cmd.env("CLOUDSDK_ACTIVE_CONFIG_NAME", cfg);
             }
             match cmd.output() {
                 Ok(out) if out.status.success() => {
-                    let acct = String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or("").trim().to_string();
+                    let acct = String::from_utf8_lossy(&out.stdout)
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
                     let active = !acct.is_empty();
                     CloudAuthStatus {
                         active,
                         identity: if active { Some(acct) } else { None },
                         detail: account_id.map(|p| format!("project={p}")),
-                        error: if active { None } else { Some("Nenhuma conta gcloud ativa".to_string()) },
+                        error: if active {
+                            None
+                        } else {
+                            Some("Nenhuma conta gcloud ativa".to_string())
+                        },
                     }
                 }
                 Ok(out) => CloudAuthStatus {
@@ -592,9 +619,16 @@ fn check_cloud_sso_status_sync(account: &agork_core::CloudAccount) -> CloudAuthS
             cmd.args(["account", "show", "--output", "json"]);
             match cmd.output() {
                 Ok(out) if out.status.success() => {
-                    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
-                    let user = parsed.pointer("/user/name").and_then(|v| v.as_str()).map(ToString::to_string);
-                    let sub = parsed.get("name").and_then(|v| v.as_str()).map(ToString::to_string);
+                    let parsed: serde_json::Value =
+                        serde_json::from_slice(&out.stdout).unwrap_or_default();
+                    let user = parsed
+                        .pointer("/user/name")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string);
+                    let sub = parsed
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string);
                     CloudAuthStatus {
                         active: true,
                         identity: user,
@@ -616,38 +650,66 @@ fn check_cloud_sso_status_sync(account: &agork_core::CloudAccount) -> CloudAuthS
                 },
             }
         }
-        CloudProvider::Cloudamqp => CloudAuthStatus {
-            active: !account.secret_bindings.is_empty(),
-            identity: account.sso_url.clone().or_else(|| account_id.map(ToString::to_string)),
-            detail: Some("CloudAMQP".to_string()),
-            error: if account.secret_bindings.is_empty() {
-                Some("Vincule CLOUDAMQP_APIKEY/CLOUDAMQP_URL no Vault ou faça login SSO no console".to_string())
-            } else {
-                None
-            },
-        },
+        CloudProvider::Cloudamqp => {
+            CloudAuthStatus {
+                active: !account.secret_bindings.is_empty(),
+                identity: account
+                    .sso_url
+                    .clone()
+                    .or_else(|| account_id.map(ToString::to_string)),
+                detail: Some("CloudAMQP".to_string()),
+                error: if account.secret_bindings.is_empty() {
+                    Some("Vincule CLOUDAMQP_APIKEY/CLOUDAMQP_URL no Vault ou faça login SSO no console".to_string())
+                } else {
+                    None
+                },
+            }
+        }
     }
 }
 
 #[tauri::command]
-pub async fn cloud_sso_status(account: agork_core::CloudAccount) -> Result<CloudAuthStatus, ErroApp> {
+pub async fn cloud_sso_status(
+    account: agork_core::CloudAccount,
+) -> Result<CloudAuthStatus, ErroApp> {
     tauri::async_runtime::spawn_blocking(move || check_cloud_sso_status_sync(&account))
         .await
         .map_err(|e| ErroApp::new("cloud.sso_status_failed", e.to_string()))
 }
 
 #[tauri::command]
-pub async fn cloud_sso_login(account: agork_core::CloudAccount) -> Result<CloudAuthStatus, ErroApp> {
+pub async fn cloud_sso_login(
+    account: agork_core::CloudAccount,
+) -> Result<CloudAuthStatus, ErroApp> {
     use agork_core::CloudProvider;
     tauri::async_runtime::spawn_blocking(move || {
-        let profile = account.profile.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let sso_url = account.sso_url.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let account_id = account.account_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let profile = account
+            .profile
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let sso_url = account
+            .sso_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let account_id = account
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
 
         let result = match account.provider {
             CloudProvider::Aws => {
-                let p = profile.ok_or_else(|| ErroApp::new("cloud.missing_profile", "Informe o perfil AWS para login SSO"))?;
-                cli_command("aws").args(["sso", "login", "--profile", p]).output()
+                let p = profile.ok_or_else(|| {
+                    ErroApp::new(
+                        "cloud.missing_profile",
+                        "Informe o perfil AWS para login SSO",
+                    )
+                })?;
+                cli_command("aws")
+                    .args(["sso", "login", "--profile", p])
+                    .output()
             }
             CloudProvider::Digitalocean => {
                 let mut cmd = cli_command("doctl");
@@ -664,7 +726,9 @@ pub async fn cloud_sso_login(account: agork_core::CloudAccount) -> Result<CloudA
             CloudProvider::Cloudflare => cli_command("wrangler").arg("login").output(),
             CloudProvider::Gcp => {
                 if let Some(cfg) = profile {
-                    let _ = cli_command("gcloud").args(["config", "configurations", "activate", cfg]).output();
+                    let _ = cli_command("gcloud")
+                        .args(["config", "configurations", "activate", cfg])
+                        .output();
                 }
                 let mut cmd = cli_command("gcloud");
                 cmd.args(["auth", "login"]);
@@ -687,12 +751,21 @@ pub async fn cloud_sso_login(account: agork_core::CloudAccount) -> Result<CloudA
             }
         };
 
-        let out = result.map_err(|e| ErroApp::new("cloud.sso_cli_missing", format!("Falha ao executar CLI de login SSO: {e}")))?;
+        let out = result.map_err(|e| {
+            ErroApp::new(
+                "cloud.sso_cli_missing",
+                format!("Falha ao executar CLI de login SSO: {e}"),
+            )
+        })?;
         if !out.status.success() {
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             return Err(ErroApp::new(
                 "cloud.sso_login_failed",
-                if stderr.is_empty() { "Falha ao autenticar via SSO".to_string() } else { stderr },
+                if stderr.is_empty() {
+                    "Falha ao autenticar via SSO".to_string()
+                } else {
+                    stderr
+                },
             ));
         }
         Ok(check_cloud_sso_status_sync(&account))

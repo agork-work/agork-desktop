@@ -5,8 +5,8 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -327,23 +327,21 @@ fn path_dos_processos() -> Option<OsString> {
     std::env::join_paths(caminhos).ok()
 }
 
+#[cfg(unix)]
 fn is_executable_file(path: &Path) -> bool {
     if !path.is_file() {
         return false;
     }
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path)
-            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
-    }
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
 
-    #[cfg(not(unix))]
-    {
-        true
-    }
+#[cfg(not(unix))]
+fn is_executable_file(path: &Path) -> bool {
+    path.is_file()
 }
 
 /// Resultado de uma execução de processo: status de saída e stderr completo.
@@ -536,6 +534,7 @@ pub fn check_status(result: ProcessResult) -> Result<ProcessResult, RunError> {
 #[cfg(test)]
 mod bounded_process_tests {
     use super::*;
+    #[cfg(unix)]
     use std::time::Instant;
 
     #[test]
