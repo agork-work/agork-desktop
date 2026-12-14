@@ -13,8 +13,7 @@ pub mod skills;
 pub use domain::*;
 pub use environments::{
     normalize_project_environments, CloudAccount, CloudAuthMode, CloudProvider, EnvironmentError,
-    EnvironmentProfile, EnvironmentSafetyPolicy,
-    ProjectEnvironments,
+    EnvironmentProfile, EnvironmentSafetyPolicy, ProjectEnvironments,
 };
 pub use project::{Project, ProjectAppearance, ProjectError, ProjectGitConfig};
 pub use roles::{Role, RoleError};

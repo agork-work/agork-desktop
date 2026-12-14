@@ -34,8 +34,9 @@ impl StdioMcpConnection {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| format!("servidor MCP '{}' sem comando", server.name))?;
 
-        let resolved_program = crate::process::find_executable(program, agork_core::Tool::OpenAiCompatible)
-            .unwrap_or_else(|_| std::path::PathBuf::from(program));
+        let resolved_program =
+            crate::process::find_executable(program, agork_core::Tool::OpenAiCompatible)
+                .unwrap_or_else(|_| std::path::PathBuf::from(program));
 
         let mut cmd = Command::new(&resolved_program);
         cmd.args(&server.args)
@@ -261,7 +262,10 @@ impl McpSessionPool {
                 }
             };
             let count = listed.len();
-            on_status(format!("MCP '{}' conectado ({count} ferramentas)", server.name));
+            on_status(format!(
+                "MCP '{}' conectado ({count} ferramentas)",
+                server.name
+            ));
             let conn_idx = pool.connections.len();
             let server_name = conn.server_name.clone();
             pool.connections.push(conn);

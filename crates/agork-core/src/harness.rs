@@ -160,7 +160,12 @@ pub fn parse_handoff(text: &str) -> StepHandoff {
         if let Some(rest) = strip_prefix_ci(
             line,
             &lower,
-            &["arquivos:", "arquivos alterados:", "files:", "files changed:"],
+            &[
+                "arquivos:",
+                "arquivos alterados:",
+                "files:",
+                "files changed:",
+            ],
         ) {
             section = "files";
             push_csv_or_item(&mut handoff.files_changed, rest);
@@ -175,7 +180,9 @@ pub fn parse_handoff(text: &str) -> StepHandoff {
             push_csv_or_item(&mut handoff.validations, rest);
             continue;
         }
-        if let Some(rest) = strip_prefix_ci(line, &lower, &["pendências:", "pendencias:", "pending:"]) {
+        if let Some(rest) =
+            strip_prefix_ci(line, &lower, &["pendências:", "pendencias:", "pending:"])
+        {
             section = "pending";
             push_csv_or_item(&mut handoff.pending, rest);
             continue;
@@ -266,7 +273,11 @@ fn strip_prefix_ci<'a>(original: &'a str, lower: &str, prefixes: &[&str]) -> Opt
 
 fn push_csv_or_item(target: &mut Vec<String>, raw: &str) {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("nenhum") || trimmed.eq_ignore_ascii_case("nenhuma") || trimmed.eq_ignore_ascii_case("none") {
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("nenhum")
+        || trimmed.eq_ignore_ascii_case("nenhuma")
+        || trimmed.eq_ignore_ascii_case("none")
+    {
         return;
     }
     target.push(trimmed.to_string());
@@ -432,7 +443,10 @@ pub fn run_verification_commands_with_options(
             let output = if combined.trim().is_empty() {
                 prefix
             } else {
-                format!("{prefix}\n{}", truncate_output(&combined, MAX_VERIFY_OUTPUT_CHARS))
+                format!(
+                    "{prefix}\n{}",
+                    truncate_output(&combined, MAX_VERIFY_OUTPUT_CHARS)
+                )
             };
             results.push(VerificationResult {
                 command: cmd.to_string(),
@@ -630,7 +644,8 @@ Pendências: nenhuma
         assert!(ok[0].passed);
         assert!(format_verification_feedback(&ok).is_none());
 
-        let fail = run_verification_commands(&dir, &["echo erro-gate >&2; exit 2".to_string()], &env);
+        let fail =
+            run_verification_commands(&dir, &["echo erro-gate >&2; exit 2".to_string()], &env);
         assert_eq!(fail.len(), 1);
         assert!(!fail[0].passed);
         let fb = format_verification_feedback(&fail).expect("feedback");
@@ -698,9 +713,13 @@ Pendências: nenhuma
         };
 
         assert!(guard.observe(&repeated).is_none());
-        assert!(guard.observe(&AgentEvent::TextDelta("tentando de novo".into())).is_none());
+        assert!(guard
+            .observe(&AgentEvent::TextDelta("tentando de novo".into()))
+            .is_none());
         assert!(guard.observe(&repeated).is_none());
-        let reason = guard.observe(&repeated).expect("deve detectar loop na 3a vez");
+        let reason = guard
+            .observe(&repeated)
+            .expect("deve detectar loop na 3a vez");
         assert!(reason.contains("loop detectado"));
         assert!(reason.contains("bash"));
     }

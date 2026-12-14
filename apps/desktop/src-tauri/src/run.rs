@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{mpsc, Arc};
 use std::thread;
 
 use agork_adapters::antigravity::AntigravityRunner;
@@ -15,13 +15,13 @@ use agork_adapters::codex::CodexRunner;
 use agork_adapters::openai_compatible::OpenAiCompatibleRunner;
 use agork_adapters::opencode::OpenCodeRunner;
 use agork_core::engine::{
-    ApprovalDecision, ApprovalGate, EngineError, EngineEvent, RunState, WorkflowRun, run_workflow,
+    run_workflow, ApprovalDecision, ApprovalGate, EngineError, EngineEvent, RunState, WorkflowRun,
 };
 use agork_core::{Agent, AgentEvent, AgentRunner, McpServerConfig, NodeId, Tool, Workflow};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::erro::{ErroApp, erro_das_pendencias};
+use crate::erro::{erro_das_pendencias, ErroApp};
 use crate::state::AppState;
 
 /// Evento com progresso, aprovação pendente e fim da execução.
@@ -310,7 +310,9 @@ impl ApprovalGate for ChannelGate {
 }
 
 /// Adaptadores disponíveis. DeepSeek ainda aguarda a integração de provedor prevista no plano.
-fn adaptadores(resolved_env: &crate::vault_env::ResolvedRunEnvironment) -> HashMap<Tool, Arc<dyn AgentRunner>> {
+fn adaptadores(
+    resolved_env: &crate::vault_env::ResolvedRunEnvironment,
+) -> HashMap<Tool, Arc<dyn AgentRunner>> {
     let mut mapa: HashMap<Tool, Arc<dyn AgentRunner>> = HashMap::new();
     mapa.insert(
         Tool::ClaudeCode,
@@ -586,7 +588,11 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
                         input_tokens: uso.input_tokens,
                         output_tokens: uso.output_tokens,
                         tool: *tool,
-                        mode: if *tool == Tool::OpenCode { "delta" } else { "snapshot" },
+                        mode: if *tool == Tool::OpenCode {
+                            "delta"
+                        } else {
+                            "snapshot"
+                        },
                     },
                     None,
                 ),
@@ -974,12 +980,10 @@ mod tests {
         assert_eq!(json["error"]["params"]["name"], "Planejador");
         assert_eq!(json["error"]["cause"]["code"], "tool.exit_code");
         assert_eq!(json["error"]["cause"]["params"]["code"], "2");
-        assert!(
-            json["text"]
-                .as_str()
-                .unwrap_or("")
-                .starts_with("Execução falhou")
-        );
+        assert!(json["text"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("Execução falhou"));
     }
 
     #[test]

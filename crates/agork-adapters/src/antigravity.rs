@@ -726,7 +726,9 @@ mod tests {
     fn result_com_denied_actions_sem_resposta_vira_erro() {
         let linha = r#"{"event":"result","result":{"conversation_id":"conv-1","status":"SUCCESS","response":"","denied_actions":[{"action":"command","display_name":"Bash"}]}}"#;
         let eventos = parse_line(linha);
-        assert!(eventos.iter().any(|e| matches!(e, AgentEvent::Error(msg) if msg.contains("Bash"))));
+        assert!(eventos
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Error(msg) if msg.contains("Bash"))));
 
         let mut acumulador = Acumulador::default();
         for evento in eventos {
@@ -754,7 +756,9 @@ mod tests {
                 stderr: "jetski: no output produced".to_owned(),
             },
         );
-        assert!(matches!(erro, Err(RunError::Failed { stderr, .. }) if stderr.contains("no output produced")));
+        assert!(
+            matches!(erro, Err(RunError::Failed { stderr, .. }) if stderr.contains("no output produced"))
+        );
     }
 
     #[test]
@@ -776,7 +780,13 @@ mod tests {
                 acumulador.registrar(&evento);
             }
         }
-        assert_eq!(deltas, vec!["## Título", "\n\n", "- item 1", "\n", "- item 2"]);
-        assert_eq!(acumulador.into_outcome().final_text, "## Título\n\n- item 1\n- item 2");
+        assert_eq!(
+            deltas,
+            vec!["## Título", "\n\n", "- item 1", "\n", "- item 2"]
+        );
+        assert_eq!(
+            acumulador.into_outcome().final_text,
+            "## Título\n\n- item 1\n- item 2"
+        );
     }
 }

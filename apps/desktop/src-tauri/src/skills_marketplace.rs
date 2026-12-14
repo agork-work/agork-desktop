@@ -195,7 +195,12 @@ async fn fetch_skills_sh(
                 .send()
                 .await
         }
-        _ => client.get("https://skills.sh/api/skills/all-time/0").send().await,
+        _ => {
+            client
+                .get("https://skills.sh/api/skills/all-time/0")
+                .send()
+                .await
+        }
     };
 
     let Ok(resp) = resp else {
@@ -233,7 +238,11 @@ async fn fetch_skills_sh(
         out.push(MarketplaceSkillDto {
             id: format!("skills.sh:{}:{}", item.source, slug),
             registry: "skills.sh".to_string(),
-            name: if item.name.is_empty() { slug.clone() } else { item.name },
+            name: if item.name.is_empty() {
+                slug.clone()
+            } else {
+                item.name
+            },
             slug,
             description: format!("Skill do repositório {} no skills.sh.", item.source),
             developer,
@@ -432,7 +441,7 @@ pub async fn list_marketplace_skills(
             let ch = fetch_clawhub(&client, q, limit).await;
             items.extend(sh);
             items.extend(ch);
-            items.sort_by(|a, b| b.installs.cmp(&a.installs));
+            items.sort_by_key(|a| std::cmp::Reverse(a.installs));
             if q.is_none() {
                 items.truncate(10);
             }
@@ -482,7 +491,10 @@ async fn install_from_clawhub(slug: &str, developer: &str) -> Result<SkillFileDt
     if !resp.status().is_success() {
         return Err(ErroApp::new(
             "marketplace.download_failed",
-            format!("falha ao baixar SKILL.md do clawhub.ai (HTTP {})", resp.status()),
+            format!(
+                "falha ao baixar SKILL.md do clawhub.ai (HTTP {})",
+                resp.status()
+            ),
         ));
     }
     let content = resp
@@ -543,7 +555,8 @@ fn install_from_skills_sh(repo: &str, slug: &str) -> Result<SkillFileDto, ErroAp
                 .to_lowercase();
             name_lower == slug_lower
                 || normalize_skill_key(&parsed.name) == slug_norm
-                || (dir != &temp_dir && (dir_name == slug_lower || normalize_skill_key(&dir_name) == slug_norm))
+                || (dir != &temp_dir
+                    && (dir_name == slug_lower || normalize_skill_key(&dir_name) == slug_norm))
         })
         .or_else(|| {
             if parsed_candidates.len() == 1 {

@@ -205,10 +205,13 @@ async fn fetch_user(token: &str) -> Result<GhUserResponse, ErroApp> {
         .map_err(|e| ErroApp::interno(format!("erro de conexão com o GitHub: {e}")))?;
 
     if !resp.status().is_success() {
-        return Err(ErroApp::new("github", format!(
-            "Token do GitHub inválido ou expirado (HTTP {}).",
-            resp.status().as_u16()
-        )));
+        return Err(ErroApp::new(
+            "github",
+            format!(
+                "Token do GitHub inválido ou expirado (HTTP {}).",
+                resp.status().as_u16()
+            ),
+        ));
     }
     resp.json::<GhUserResponse>()
         .await
@@ -256,11 +259,17 @@ fn resolve_repo_dir(
             .map(|p| p.root.clone())
             .ok_or_else(|| ErroApp::new("github", "Nenhum projeto aberto."))?
     };
-    let Some(rel) = subrepo_path.map(str::trim).filter(|s| !s.is_empty() && *s != ".") else {
+    let Some(rel) = subrepo_path
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != ".")
+    else {
         return Ok(root);
     };
     if rel.contains("..") || std::path::Path::new(rel).is_absolute() {
-        return Err(ErroApp::new("github", "Caminho de sub-repositório inválido."));
+        return Err(ErroApp::new(
+            "github",
+            "Caminho de sub-repositório inválido.",
+        ));
     }
     Ok(root.join(rel))
 }
@@ -275,7 +284,11 @@ fn read_git_branch(dir: &std::path::Path) -> Option<String> {
         return None;
     }
     let b = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if b.is_empty() { None } else { Some(b) }
+    if b.is_empty() {
+        None
+    } else {
+        Some(b)
+    }
 }
 
 fn read_git_commits_count(dir: &std::path::Path) -> Option<u64> {
@@ -287,7 +300,10 @@ fn read_git_commits_count(dir: &std::path::Path) -> Option<u64> {
     if !out.status.success() {
         return None;
     }
-    String::from_utf8_lossy(&out.stdout).trim().parse::<u64>().ok()
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<u64>()
+        .ok()
 }
 
 fn read_git_github_remote(dir: &std::path::Path) -> Option<(String, String)> {
@@ -339,7 +355,11 @@ fn scan_git_repos(
             .ok()
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_default();
-        let path = if rel.is_empty() { ".".to_string() } else { rel.clone() };
+        let path = if rel.is_empty() {
+            ".".to_string()
+        } else {
+            rel.clone()
+        };
         let name = current
             .file_name()
             .and_then(|n| n.to_str())
@@ -432,7 +452,10 @@ pub async fn github_app_status() -> Result<GitHubAppStatusDto, ErroApp> {
 pub async fn github_app_save_token(token: String) -> Result<GitHubAppStatusDto, ErroApp> {
     let trimmed = token.trim();
     if trimmed.is_empty() {
-        return Err(ErroApp::new("github", "Informe um token válido do GitHub.".to_string()));
+        return Err(ErroApp::new(
+            "github",
+            "Informe um token válido do GitHub.".to_string(),
+        ));
     }
     let user = fetch_user(trimmed).await?;
     set_api_key(SECRET_TOKEN_KEY, trimmed)
@@ -623,7 +646,9 @@ pub async fn github_app_create_via_manifest() -> Result<GitHubAppCreatedDto, Err
     #[cfg(target_os = "linux")]
     let _ = Command::new("xdg-open").arg(&start_url).spawn();
     #[cfg(target_os = "windows")]
-    let _ = Command::new("cmd").args(["/C", "start", "", &start_url]).spawn();
+    let _ = Command::new("cmd")
+        .args(["/C", "start", "", &start_url])
+        .spawn();
 
     let code = tauri::async_runtime::spawn_blocking(move || -> Result<String, ErroApp> {
         let deadline = Instant::now() + Duration::from_secs(300);
@@ -653,7 +678,7 @@ pub async fn github_app_create_via_manifest() -> Result<GitHubAppCreatedDto, Err
                         let _ = stream.write_all(resp.as_bytes());
                         let _ = stream.flush();
                     } else if path.starts_with("/callback") {
-                        let query = path.splitn(2, '?').nth(1).unwrap_or("");
+                        let query = path.split_once('?').map(|x| x.1).unwrap_or("");
                         let code_val = query.split('&').find_map(|pair| {
                             let mut kv = pair.splitn(2, '=');
                             if kv.next() == Some("code") {
@@ -695,7 +720,9 @@ pub async fn github_app_create_via_manifest() -> Result<GitHubAppCreatedDto, Err
 
     let client = http_client()?;
     let resp = client
-        .post(format!("https://api.github.com/app-manifests/{code}/conversions"))
+        .post(format!(
+            "https://api.github.com/app-manifests/{code}/conversions"
+        ))
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
