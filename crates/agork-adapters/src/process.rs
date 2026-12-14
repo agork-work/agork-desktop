@@ -534,6 +534,7 @@ pub fn check_status(result: ProcessResult) -> Result<ProcessResult, RunError> {
 #[cfg(test)]
 mod bounded_process_tests {
     use super::*;
+    #[cfg(unix)]
     use std::time::Instant;
 
     #[test]
