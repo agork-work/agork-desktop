@@ -327,23 +327,21 @@ fn path_dos_processos() -> Option<OsString> {
     std::env::join_paths(caminhos).ok()
 }
 
+#[cfg(unix)]
 fn is_executable_file(path: &Path) -> bool {
     if !path.is_file() {
         return false;
     }
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path)
-            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
-    }
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
 
-    #[cfg(not(unix))]
-    {
-        true
-    }
+#[cfg(not(unix))]
+fn is_executable_file(path: &Path) -> bool {
+    path.is_file()
 }
 
 /// Resultado de uma execução de processo: status de saída e stderr completo.
