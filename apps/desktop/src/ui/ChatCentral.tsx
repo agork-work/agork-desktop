@@ -584,6 +584,13 @@ function formatarTokens(n: number): string {
   return String(n);
 }
 
+interface AtividadeThreadSnapshot {
+  atividade: { titulo: string; detalhe?: string } | null;
+  arquivos: string[];
+}
+
+const atividadePorThread = new Map<string, AtividadeThreadSnapshot>();
+
 export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, tasks = [] }: Props) {
   const t = useT();
   const textoDoErro = useTextoDoErro();
@@ -614,10 +621,16 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
   const runEmExecucao = useRef<string | null>(null);
   const chatOnlyExecucao = useRef(false);
   const [running, setRunning] = useState(externalRunning);
-  const [atividadeExecucao, setAtividadeExecucao] = useState<{ titulo: string; detalhe?: string } | null>(
-    externalRunning ? { titulo: "Agente trabalhando…" } : null
+  const [atividadeExecucao, setAtividadeExecucao] = useState<{ titulo: string; detalhe?: string } | null>(() => {
+    if (threadViewId) {
+      const snapshot = atividadePorThread.get(threadViewId);
+      if (snapshot?.atividade) return snapshot.atividade;
+    }
+    return externalRunning ? { titulo: "Agente trabalhando…" } : null;
+  });
+  const [arquivosEmEdicao, setArquivosEmEdicao] = useState<string[]>(() =>
+    threadViewId ? (atividadePorThread.get(threadViewId)?.arquivos ?? []) : []
   );
-  const [arquivosEmEdicao, setArquivosEmEdicao] = useState<string[]>([]);
   const [eventsReady, setEventsReady] = useState(false);
   const [profile, setProfile] = useState<{ name: string; avatar: string }>({ name: "", avatar: "" });
   const [error, setError] = useState<string | null>(null);
@@ -687,31 +700,69 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
   }, []);
 
   useEffect(() => {
+    if (threadViewId) return;
+    const threadId = threadEmExecucao.current;
+    if (!threadId) return;
+    if (!atividadeExecucao && arquivosEmEdicao.length === 0) {
+      atividadePorThread.delete(threadId);
+    } else {
+      atividadePorThread.set(threadId, { atividade: atividadeExecucao, arquivos: arquivosEmEdicao });
+    }
+    window.dispatchEvent(new CustomEvent("agork:thread-activity", {
+      detail: { threadId, atividade: atividadeExecucao, arquivos: arquivosEmEdicao },
+    }));
+  }, [threadViewId, atividadeExecucao, arquivosEmEdicao]);
+
+  useEffect(() => {
     if (!threadViewId) return;
     if (externalRunning) {
       setRunning(true);
-      setAtividadeExecucao((atual) => atual ?? { titulo: "Agente trabalhando…" });
+      const snapshot = atividadePorThread.get(threadViewId);
+      if (snapshot?.atividade) {
+        setAtividadeExecucao(snapshot.atividade);
+        setArquivosEmEdicao(snapshot.arquivos);
+      } else {
+        setAtividadeExecucao((atual) => atual ?? { titulo: "Agente trabalhando…" });
+      }
     } else if (!runEmExecucao.current) {
       setRunning(false);
       setAtividadeExecucao(null);
+      setArquivosEmEdicao([]);
     }
   }, [externalRunning, threadViewId]);
 
   useEffect(() => {
     if (!threadViewId) return;
     const sincronizarStatusThread = (event: Event) => {
-      const detail = (event as CustomEvent<{ threadId?: string; status?: "running" | "done" | "error" }>).detail;
+      const detail = (event as CustomEvent<{ threadId?: string; status?: "running" | "done" | "error" | "completed" | "idle" }>).detail;
       if (!detail || detail.threadId !== threadViewId) return;
       if (detail.status === "running") {
         setRunning(true);
-        setAtividadeExecucao((atual) => atual ?? { titulo: "Agente trabalhando…" });
+        const snapshot = atividadePorThread.get(threadViewId);
+        if (snapshot?.atividade) {
+          setAtividadeExecucao(snapshot.atividade);
+          setArquivosEmEdicao(snapshot.arquivos);
+        } else {
+          setAtividadeExecucao((atual) => atual ?? { titulo: "Agente trabalhando…" });
+        }
       } else if (!runEmExecucao.current) {
         setRunning(false);
         setAtividadeExecucao(null);
+        setArquivosEmEdicao([]);
       }
     };
+    const sincronizarAtividadeThread = (event: Event) => {
+      const detail = (event as CustomEvent<{ threadId?: string; atividade?: { titulo: string; detalhe?: string } | null; arquivos?: string[] }>).detail;
+      if (!detail || detail.threadId !== threadViewId) return;
+      setAtividadeExecucao(detail.atividade ?? null);
+      setArquivosEmEdicao(detail.arquivos ?? []);
+    };
     window.addEventListener("agork:thread-status", sincronizarStatusThread);
-    return () => window.removeEventListener("agork:thread-status", sincronizarStatusThread);
+    window.addEventListener("agork:thread-activity", sincronizarAtividadeThread);
+    return () => {
+      window.removeEventListener("agork:thread-status", sincronizarStatusThread);
+      window.removeEventListener("agork:thread-activity", sincronizarAtividadeThread);
+    };
   }, [threadViewId]);
 
   useEffect(() => {
@@ -1702,31 +1753,69 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
   }, []);
 
   useEffect(() => {
+    if (threadViewId) return;
+    const threadId = threadEmExecucao.current;
+    if (!threadId) return;
+    if (!atividadeExecucao && arquivosEmEdicao.length === 0) {
+      atividadePorThread.delete(threadId);
+    } else {
+      atividadePorThread.set(threadId, { atividade: atividadeExecucao, arquivos: arquivosEmEdicao });
+    }
+    window.dispatchEvent(new CustomEvent("agork:thread-activity", {
+      detail: { threadId, atividade: atividadeExecucao, arquivos: arquivosEmEdicao },
+    }));
+  }, [threadViewId, atividadeExecucao, arquivosEmEdicao]);
+
+  useEffect(() => {
     if (!threadViewId) return;
     if (externalRunning) {
       setRunning(true);
-      setAtividadeExecucao((atual) => atual ?? { titulo: "Agente trabalhando…" });
+      const snapshot = atividadePorThread.get(threadViewId);
+      if (snapshot?.atividade) {
+        setAtividadeExecucao(snapshot.atividade);
+        setArquivosEmEdicao(snapshot.arquivos);
+      } else {
+        setAtividadeExecucao((atual) => atual ?? { titulo: "Agente trabalhando…" });
+      }
     } else if (!runEmExecucao.current) {
       setRunning(false);
       setAtividadeExecucao(null);
+      setArquivosEmEdicao([]);
     }
   }, [externalRunning, threadViewId]);
 
   useEffect(() => {
     if (!threadViewId) return;
     const sincronizarStatusThread = (event: Event) => {
-      const detail = (event as CustomEvent<{ threadId?: string; status?: "running" | "done" | "error" }>).detail;
+      const detail = (event as CustomEvent<{ threadId?: string; status?: "running" | "done" | "error" | "completed" | "idle" }>).detail;
       if (!detail || detail.threadId !== threadViewId) return;
       if (detail.status === "running") {
         setRunning(true);
-        setAtividadeExecucao((atual) => atual ?? { titulo: "Agente trabalhando…" });
+        const snapshot = atividadePorThread.get(threadViewId);
+        if (snapshot?.atividade) {
+          setAtividadeExecucao(snapshot.atividade);
+          setArquivosEmEdicao(snapshot.arquivos);
+        } else {
+          setAtividadeExecucao((atual) => atual ?? { titulo: "Agente trabalhando…" });
+        }
       } else if (!runEmExecucao.current) {
         setRunning(false);
         setAtividadeExecucao(null);
+        setArquivosEmEdicao([]);
       }
     };
+    const sincronizarAtividadeThread = (event: Event) => {
+      const detail = (event as CustomEvent<{ threadId?: string; atividade?: { titulo: string; detalhe?: string } | null; arquivos?: string[] }>).detail;
+      if (!detail || detail.threadId !== threadViewId) return;
+      setAtividadeExecucao(detail.atividade ?? null);
+      setArquivosEmEdicao(detail.arquivos ?? []);
+    };
     window.addEventListener("agork:thread-status", sincronizarStatusThread);
-    return () => window.removeEventListener("agork:thread-status", sincronizarStatusThread);
+    window.addEventListener("agork:thread-activity", sincronizarAtividadeThread);
+    return () => {
+      window.removeEventListener("agork:thread-status", sincronizarStatusThread);
+      window.removeEventListener("agork:thread-activity", sincronizarAtividadeThread);
+    };
   }, [threadViewId]);
 
   useEffect(() => {
@@ -2052,13 +2141,20 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
                       </ActionIcon>
                     </Group>
                   </Group>
+                  {(() => {
+                    const textoBolha = message.role === "assistant"
+                      ? message.text.replace(/\s*\[denied:[^\]]+\]/g, "")
+                      : textoVisivelDaMensagem(message.text);
+                    const temDenied = message.role === "assistant" && /\[denied:([^\]]+)\]/.test(message.text);
+                    if (!textoBolha.trim() && !temDenied) return null;
+                    return (
                   <Box className="chat-message__bubble">
                     <TextoFormatado
-                      text={message.role === "assistant" ? message.text.replace(/\s*\[denied:[^\]]+\]/g, "") : textoVisivelDaMensagem(message.text)}
+                      text={textoBolha}
                       temProjeto={Boolean(projetoAtual)}
                       agents={agents}
                     />
-                    {message.role === "assistant" && /\[denied:([^\]]+)\]/.test(message.text) && (() => {
+                    {temDenied && (() => {
                       const match = message.text.match(/\[denied:([^\]]+)\]/);
                       const deniedActions = (match?.[1] ?? "").split(",").map((a) => a.trim()).filter(Boolean);
                       if (!deniedActions.length) return null;
@@ -2102,6 +2198,8 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
                       );
                     })()}
                   </Box>
+                    );
+                  })()}
                 {message.images?.filter((image) => image.root === "attachment").map((image) => <MiniaturaAnexo key={image.path} path={image.path} />)}
                 {!chatOnly && message.changes && message.changes.length > 0 && <ChangesCard
                   changes={message.changes}

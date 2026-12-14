@@ -102,8 +102,13 @@ export function ToolActivityCard({ tools, projectRoot, t }: Props) {
             </>
           ) : (
             <>
-              <Text size="xs" fw={600} c="dimmed">{t("Atividade de ferramentas")}</Text>
-              <Badge size="xs" variant="light" color="gray">{tools.length}</Badge>
+              <Text size="xs" fw={600} c="dimmed" style={{ flexShrink: 0 }}>{t("Atividade de ferramentas")}</Text>
+              <Badge size="xs" variant="light" color="gray" style={{ flexShrink: 0 }}>{tools.length}</Badge>
+              {!cardOpen && tools.length > 0 && (
+                <Text size="xs" c="dimmed" truncate style={{ minWidth: 0 }}>
+                  · {shortLabel(tools[tools.length - 1], projectRoot)}
+                </Text>
+              )}
             </>
           )}
         </Box>
