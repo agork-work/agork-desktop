@@ -15,6 +15,7 @@ export interface AppPreferences {
   appFontSize: number;
   terminalFont: string;
   terminalFontSize: number;
+  showCompletedThreadsInSidebar: boolean;
 }
 
 export const DEFAULT_PREFERENCES: AppPreferences = {
@@ -28,4 +29,5 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   appFontSize: 14,
   terminalFont: "Fira Mono",
   terminalFontSize: 13,
+  showCompletedThreadsInSidebar: false,
 };

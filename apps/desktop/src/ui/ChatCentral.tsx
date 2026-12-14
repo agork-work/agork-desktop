@@ -2,7 +2,6 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ClipboardE
 import {
   ActionIcon,
   Alert,
-  Accordion,
   Avatar,
   Badge,
   Box,
@@ -28,31 +27,35 @@ import {
   IconCircleCheck,
   IconCheck,
   IconClipboardCheck,
+  IconCode,
   IconFile,
   IconFolder,
   IconPaperclip,
+  IconPin,
+  IconPinFilled,
   IconPlayerStop,
   IconPlus,
   IconSend2,
   IconSlash,
   IconCpu,
-  IconTerminal2,
   IconUser,
   IconX,
   IconTrash,
   IconArrowBackUp,
   IconMessageCircle,
 } from "@tabler/icons-react";
+import { ToolActivityCard } from "./ToolActivityCard";
 import { invoke } from "@tauri-apps/api/core";
 import { lerImagemDoProjeto, listarDiretorio, restaurarArquivos } from "../api/project";
 import { listarSkills, type SkillInfo } from "../api/skills";
 import { cancelarExecucao, decidirPlano, iniciarExecucao, ouvirRunEvent, salvarImagemColada } from "../api/run";
 import { lerPerfil } from "../api/settings";
 import { FERRAMENTAS, type Agent, type FileChange, type FileEntry, type ProjectInfo, type RunEvent, type WorkflowTask } from "../api/types";
-import { listarAgentes } from "../api/agents";
+import { lerPermissoesAntigravityAgente, listarAgentes, salvarPermissoesAntigravityAgente } from "../api/agents";
 import { lerPadroesAgente } from "../api/settings";
 import { AgentAvatarGlyph } from "./agentAvatars";
 import { useT, useTextoDoAviso, useTextoDoErro } from "./i18n";
+import { CodeDiffViewer } from "./CodeDiffViewer";
 import type { ReactNode } from "react";
 import type { CSSProperties } from "react";
 import { avatarGuardavel, type ChatMessage } from "./chat-types";
@@ -197,8 +200,28 @@ function formatarInline(text: string, temProjeto: boolean, agents: Agent[] = [])
       if (/^file:\/\//i.test(link[2]) && /\.(png|jpe?g|gif|webp|bmp|avif)(?:\?.*)?$/i.test(link[2])) {
         try { return <ImagemExterna key={index} source={decodeURIComponent(new URL(link[2]).pathname)} alt={link[1]} />; } catch { return link[1]; }
       }
-      const allowed = /^(https?:\/\/|mailto:)/i.test(link[2]);
-      return allowed ? <a key={index} href={link[2]} target="_blank" rel="noreferrer" onClick={(event) => { event.preventDefault(); void invoke("open_external_url", { url: link[2] }).catch(() => {}); }}>{link[1]}</a> : part;
+      const href = link[2].trim();
+      const allowedExternal = /^(https?:\/\/|mailto:)/i.test(href);
+      if (allowedExternal) {
+        return <a key={index} href={href} target="_blank" rel="noreferrer" onClick={(event) => { event.preventDefault(); void invoke("open_external_url", { url: href }).catch(() => {}); }}>{link[1]}</a>;
+      }
+      const allowedLocal = /^(file:\/\/|\/|\.\.?\/|[a-zA-Z0-9._-]+\/)/i.test(href);
+      if (allowedLocal) {
+        return (
+          <a
+            key={index}
+            href="#"
+            title={href}
+            onClick={(event) => {
+              event.preventDefault();
+              void invoke("open_local_path", { path: href }).catch(() => {});
+            }}
+          >
+            {link[1]}
+          </a>
+        );
+      }
+      return part;
     }
     return <Fragment key={index}>{textoComMencoes(part, agents, true)}</Fragment>;
   });
@@ -257,7 +280,7 @@ function ImagemVisualizavel({ src, alt, miniatura = false, tamanho }: { src: str
     <UnstyledButton className="chat-image-button" aria-label={`Abrir imagem em tela cheia: ${alt}`} onClick={() => setAberta(true)}>
       <img className={miniatura ? "chat-image chat-image--thumbnail" : tamanho ? "chat-image chat-image--activity" : "chat-image"} style={tamanho ? { width: tamanho, height: tamanho } : undefined} src={src} alt={alt} />
     </UnstyledButton>
-    <Modal fullScreen opened={aberta} onClose={() => setAberta(false)} title={alt}>
+    <Modal opened={aberta} onClose={() => setAberta(false)} title={alt} size="90vw" centered radius="md" padding="md">
       <img className="chat-image-fullscreen" src={src} alt={alt} />
     </Modal>
   </>;
@@ -378,38 +401,136 @@ function linhasDoDiff(original: string | null, atualizado: string | null): { tip
   return resultado;
 }
 
-function ChangesCard({ changes, onUndo }: { changes: FileChange[]; onUndo: () => Promise<void> }) {
+const CHANGES_PREVIEW_LIMIT = 3;
+
+function ChangesCard({
+  changes,
+  onUndo,
+  onUndoFile,
+}: {
+  changes: FileChange[];
+  onUndo: () => Promise<void>;
+  onUndoFile: (change: FileChange) => Promise<void>;
+}) {
   const t = useT();
-  const [expanded, setExpanded] = useState(false);
   const [selected, setSelected] = useState<FileChange | null>(null);
   const [undoing, setUndoing] = useState(false);
+  const [undoingPath, setUndoingPath] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const visibleChanges = expanded ? changes : changes.slice(0, CHANGES_PREVIEW_LIMIT);
+  const hiddenCount = changes.length - visibleChanges.length;
   const additions = changes.reduce((sum, change) => sum + change.additions, 0);
   const deletions = changes.reduce((sum, change) => sum + change.deletions, 0);
   const undo = async () => { setUndoing(true); try { await onUndo(); } finally { setUndoing(false); } };
+  const undoOne = async (change: FileChange) => {
+    setUndoingPath(change.path);
+    try {
+      await onUndoFile(change);
+      if (selected?.path === change.path) setSelected(null);
+    } finally {
+      setUndoingPath(null);
+    }
+  };
   return (
     <Paper className="chat-changes" withBorder radius="md" mt="sm">
-      <Group justify="space-between" p="sm" wrap="nowrap">
-        <Stack gap={2}>
-          <Text size="sm" fw={600}>{t("Edited {count} files", { count: changes.length })}</Text>
-          <Group gap="xs"><Text size="xs" c="green">+{additions}</Text><Text size="xs" c="red">-{deletions}</Text></Group>
-        </Stack>
-        <Group gap="xs" wrap="nowrap">
-          <Button size="xs" variant="subtle" color="gray" leftSection={<IconArrowBackUp size={14} />} onClick={() => void undo()} loading={undoing} disabled={changes.some((change) => change.diffAvailable === false)}>{t("Undo")}</Button>
-          <Button size="xs" variant="default" onClick={() => setSelected(changes[0] ?? null)}>{t("View changes")}</Button>
-        </Group>
+      <Group justify="space-between" px="md" py="xs" wrap="nowrap">
+        <Text size="sm" fw={500}>{t("Edited {count} files", { count: changes.length })}</Text>
+        <UnstyledButton
+          onClick={() => void undo()}
+          disabled={undoing || changes.some((change) => change.diffAvailable === false)}
+          style={{
+            opacity: undoing || changes.some((change) => change.diffAvailable === false) ? 0.45 : 1,
+            cursor: undoing || changes.some((change) => change.diffAvailable === false) ? "default" : "pointer",
+          }}
+        >
+          <Text size="sm" c="dimmed" fw={500}>{t("Undo")}</Text>
+        </UnstyledButton>
       </Group>
       <Divider />
-      {(expanded ? changes : changes.slice(0, 3)).map((change) => (
-        <UnstyledButton key={change.path} className="chat-changes__file" onClick={() => setSelected(change)}>
-          <Text size="xs" truncate>{change.path}</Text>
-          <Group gap={6} wrap="nowrap"><Text size="xs" c="green">+{change.additions}</Text><Text size="xs" c="red">-{change.deletions}</Text></Group>
+      <Stack gap={2} px="md" py="xs">
+        <ScrollArea.Autosize mah={260} type="auto">
+          <Stack gap={6}>
+            {visibleChanges.map((change) => {
+              const fileName = change.path.split("/").pop() || change.path;
+              return (
+                <UnstyledButton
+                  key={change.path}
+                  onClick={() => setSelected(change)}
+                  title={change.path}
+                  style={{
+                    width: "100%",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 12,
+                    padding: "2px 0",
+                    cursor: "pointer",
+                  }}
+                >
+                  <Group gap={8} wrap="nowrap" style={{ minWidth: 0, flex: 1 }}>
+                    <IconCode size={14} stroke={1.7} color="var(--mantine-color-dimmed)" style={{ flexShrink: 0 }} />
+                    <Text size="sm" truncate>{fileName}</Text>
+                  </Group>
+                  <Group gap={8} wrap="nowrap" style={{ flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
+                    {change.additions > 0 && <Text size="sm" c="green.7">+{change.additions}</Text>}
+                    {change.deletions > 0 && <Text size="sm" c="red.7">-{change.deletions}</Text>}
+                  </Group>
+                </UnstyledButton>
+              );
+            })}
+          </Stack>
+        </ScrollArea.Autosize>
+        {changes.length > CHANGES_PREVIEW_LIMIT && (
+          <UnstyledButton
+            onClick={() => setExpanded((open) => !open)}
+            pl={22}
+            py={4}
+            style={{ width: "100%", textAlign: "left", cursor: "pointer" }}
+          >
+            <Text size="sm" c="dimmed">
+              {expanded ? t("Show fewer files") : t("Show {count} more files", { count: hiddenCount })}
+            </Text>
+          </UnstyledButton>
+        )}
+        <UnstyledButton
+          onClick={() => setSelected(changes[0] ?? null)}
+          pt={4}
+          style={{ display: "inline-flex", alignItems: "center", gap: 10, cursor: "pointer" }}
+        >
+          <Text size="sm" fw={500}>{t("View changes")}</Text>
+          <Group gap={8} wrap="nowrap" style={{ fontVariantNumeric: "tabular-nums" }}>
+            <Text size="sm" c="green.7">+{additions}</Text>
+            <Text size="sm" c="red.7">-{deletions}</Text>
+          </Group>
         </UnstyledButton>
-      ))}
-      {changes.length > 3 && <Button variant="subtle" color="gray" size="compact-xs" px="sm" onClick={() => setExpanded((value) => !value)}>{expanded ? t("Show fewer files") : t("Show {count} more files", { count: changes.length - 3 })}</Button>}
-      <Modal opened={selected !== null} onClose={() => setSelected(null)} title={selected?.path} size="xl" centered>
+      </Stack>
+      <Modal
+        opened={selected !== null}
+        onClose={() => setSelected(null)}
+        title={
+          selected ? (
+            <Group gap="sm" wrap="nowrap">
+              <Text size="sm" fw={600} truncate>{selected.path}</Text>
+              <Button
+                size="compact-xs"
+                variant="light"
+                color="gray"
+                leftSection={<IconArrowBackUp size={13} />}
+                loading={undoingPath === selected.path}
+                disabled={selected.diffAvailable === false || undoing}
+                onClick={() => void undoOne(selected)}
+              >
+                {t("Reverter arquivo")}
+              </Button>
+            </Group>
+          ) : undefined
+        }
+        size="90vw"
+        centered
+      >
         {selected && (selected.diffAvailable === false
           ? <Text size="sm" c="dimmed">{t("Diff is available until this chat is closed.")}</Text>
-          : <Box component="pre" className="chat-diff-code">{linhasDoDiff(selected.original, selected.updated).map((line, index) => <div key={index} className={`chat-diff-line chat-diff-line--${line.tipo}`}>{line.tipo === "adicionada" ? "+ " : line.tipo === "removida" ? "− " : "  "}{line.texto || " "}</div>)}</Box>)}
+          : <CodeDiffViewer path={selected.path} original={selected.original} updated={selected.updated} />)}
       </Modal>
     </Paper>
   );
@@ -522,6 +643,10 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
   const agentesAtuais = useRef(agents);
   agentesAtuais.current = agents;
   const agenteExecucaoAtual = useRef<string | null>(null);
+  const agenteIdExecucaoAtual = useRef<string | null>(null);
+  const delegacaoVisitados = useRef<Set<string>>(new Set());
+  const ultimoPromptExecucao = useRef<string>("");
+  const ultimosAnexosExecucao = useRef<string[]>([]);
   const mensagemAgenteAtual = useRef<string | null>(null);
   const chatOnlyAtual = useRef(chatOnly);
   chatOnlyAtual.current = chatOnly;
@@ -822,6 +947,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
         flushDeltas();
         textoDeltaDoAgente = "";
         agenteExecucaoAtual.current = event.name;
+        agenteIdExecucaoAtual.current = event.id;
         setAtividadeExecucao({ titulo: `${event.name} está trabalhando` });
         const messageId = crypto.randomUUID();
         mensagemAgenteAtual.current = messageId;
@@ -839,7 +965,35 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
         atualizarMensagensAtuais.current((current) => {
           const last = current.at(-1);
           if (!last || last.role !== "assistant") return current;
-          return [...current.slice(0, -1), { ...last, tools: [...(last.tools ?? []), { name: event.name, summary: event.summary }] }];
+          const prevTools = last.tools ?? [];
+          const now = Date.now();
+          const existingIdx = event.callId
+            ? prevTools.findIndex((item) => item.callId === event.callId)
+            : -1;
+          const nextTools = existingIdx >= 0
+            ? prevTools.map((item, idx) => idx === existingIdx ? {
+                ...item,
+                name: event.name || item.name,
+                summary: event.summary || item.summary,
+                status: event.status ?? item.status,
+                input: event.input ?? item.input,
+                output: event.output ?? item.output,
+                finishedAt: event.status && event.status !== "running" ? now : item.finishedAt,
+              } : item)
+            : [
+                ...prevTools,
+                {
+                  callId: event.callId,
+                  name: event.name,
+                  summary: event.summary,
+                  status: event.status ?? "completed",
+                  input: event.input,
+                  output: event.output,
+                  startedAt: now,
+                  finishedAt: event.status === "running" ? undefined : now,
+                },
+              ];
+          return [...current.slice(0, -1), { ...last, tools: nextTools }];
         });
       } else if (event.kind === "usage") {
         flushDeltas();
@@ -907,10 +1061,41 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
         });
       } else {
         flushDeltas();
+        const paiId = agenteIdExecucaoAtual.current;
+        const paiNome = agenteExecucaoAtual.current;
+        const mensagemFinalId = mensagemAgenteAtual.current;
+        if (event.status === "completed" && !chatOnlyExecucao.current && paiId && threadEmExecucao.current) {
+          const respostaPai =
+            mensagensAtuais.current.find((m) => m.id === mensagemFinalId)?.text?.trim() ||
+            event.text?.trim() ||
+            "";
+          const filhos = agentesAtuais.current.filter((a) => a.parentId === paiId);
+          if (filhos.length > 0 && respostaPai) {
+            delegacaoVisitados.current.add(paiId);
+            const mencionados = filhos.filter((filho) => {
+              if (delegacaoVisitados.current.has(filho.id)) return false;
+              const escaped = filho.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              return new RegExp(`(?:^|[\\s*_\`(\\[])@${escaped}(?=$|[\\s,!?;:.)\\]*_\`])`, "i").test(respostaPai);
+            });
+            for (const filho of mencionados) {
+              delegacaoVisitados.current.add(filho.id);
+              filaExecucao.current.push({
+                request: `Solicitação original do usuário:\n${ultimoPromptExecucao.current}\n\nDelegação de @${paiNome ?? paiId}:\n${respostaPai}`,
+                selectedAgentId: filho.id,
+                chatOnly: false,
+                planMode: false,
+                attachments: ultimosAnexosExecucao.current,
+                threadId: threadEmExecucao.current,
+                runId: crypto.randomUUID(),
+              });
+            }
+          }
+        }
         setPendingPlan(null);
         setAtividadeExecucao(null);
         setArquivosEmEdicao([]);
         agenteExecucaoAtual.current = null;
+        agenteIdExecucaoAtual.current = null;
         mensagemAgenteAtual.current = null;
         if (threadEmExecucao.current) {
           window.dispatchEvent(new CustomEvent("agork:thread-status", {
@@ -947,9 +1132,17 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
         } else {
           imagensAntesDaExecucao.current = null;
         }
-        // Conclusão normal não precisa de mensagem; cancelamento, falha e avisos sim.
+        // Conclusão normal anexa alterações na própria mensagem do agente; cancelamento, falha e avisos criam aviso.
         const changes = chatOnlyExecucao.current ? [] : event.changes;
-        if (event.status !== "completed" || event.warnings.length > 0 || changes.length > 0) {
+        if (event.status === "completed" && event.warnings.length === 0 && changes.length > 0 && mensagemFinalId) {
+          atualizarMensagensAtuais.current((current) => {
+            const idx = current.findIndex((item) => item.id === mensagemFinalId);
+            if (idx >= 0) {
+              return current.map((item, i) => (i === idx ? { ...item, changes } : item));
+            }
+            return [...current, { id: crypto.randomUUID(), threadId: threadEmExecucao.current ?? undefined, role: "assistant", text: "", name: "Agork", changes }];
+          });
+        } else if (event.status !== "completed" || event.warnings.length > 0 || changes.length > 0) {
           const traduzir = tAtual.current;
           let texto = event.status === "completed" && changes.length > 0 && event.warnings.length === 0
             ? ""
@@ -1209,7 +1402,21 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
     const instructions = !isPlanMode
       ? "Responda como uma conversa direta. Não crie um plano de execução nem aguarde aprovação, a menos que o usuário peça claramente para planejar."
       : "";
-    const contextualPrompt = [extraContextAtual.current, instructions, prompt].filter(Boolean).join("\n\n");
+    const agenteAlvoId =
+      agentId ??
+      agentesAtuais.current.find((a) => a.issues.length === 0)?.id ??
+      agentesAtuais.current[0]?.id;
+    const subagentesDiretos = !isChatOnly && agenteAlvoId
+      ? agentesAtuais.current.filter((a) => a.parentId === agenteAlvoId)
+      : [];
+    const contextoSubagentes = subagentesDiretos.length > 0
+      ? `[Contexto do fluxo: você tem os seguintes subagentes diretamente abaixo de você: ${subagentesDiretos
+          .map((f) => `@${f.name}${f.role ? ` (${f.role})` : ""}`)
+          .join(", ")}. Se a solicitação precisar deles, delegue mencionando @NomeDoAgente com instruções claras do que cada um deve fazer.]`
+      : "";
+    ultimoPromptExecucao.current = prompt;
+    ultimosAnexosExecucao.current = attachments ?? [];
+    const contextualPrompt = [extraContextAtual.current, instructions, contextoSubagentes, prompt].filter(Boolean).join("\n\n");
     if (threadEmExecucao.current) {
       window.dispatchEvent(new CustomEvent("agork:thread-status", {
         detail: { threadId: threadEmExecucao.current, status: "running" },
@@ -1223,6 +1430,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
       if (!next) {
       threadEmExecucao.current = null;
         runEmExecucao.current = null;
+      delegacaoVisitados.current.clear();
       setRunning(false);
       setAtividadeExecucao(null);
       return;
@@ -1351,7 +1559,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
     const contextoThread = parentThreadId ? messages.filter((message) => message.id === parentThreadId || message.threadId === parentThreadId) : [];
     const agenteDaThread = [...contextoThread].reverse().find((message) => message.role === "assistant" && message.agentId)?.agentId;
     const validDefaultChatAgentId = defaultChatAgentId && agents.some((agent) => agent.id === defaultChatAgentId) ? defaultChatAgentId : undefined;
-    const targetAgentId = override?.selectedAgentId ?? referencedAgentIds.at(-1) ?? mentionedAgent?.id ?? (chatOnly ? agenteDaThread : undefined) ?? selectedAgentId ?? (chatOnly ? activeChatAgentId ?? validDefaultChatAgentId ?? (agents.length === 1 ? agents[0].id : undefined) : undefined) ?? undefined;
+    const targetAgentId = override?.selectedAgentId ?? referencedAgentIds.at(-1) ?? mentionedAgent?.id ?? agenteDaThread ?? selectedAgentId ?? (chatOnly ? activeChatAgentId ?? validDefaultChatAgentId ?? (agents.length === 1 ? agents[0].id : undefined) : undefined) ?? undefined;
     if (chatOnly && !targetAgentId) {
       setError(t("Use @ para marcar um agente ou defina o agente padrão do chat em Configurações > Agentes."));
       return;
@@ -1385,6 +1593,15 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
     const ehTrocaDeAgenteNoDev = !chatOnly && Boolean(parentThreadId) && Boolean(agenteDaThread) && Boolean(targetAgentId) && agenteDaThread !== targetAgentId && !override?.direct;
     const handoffPath = `.agork/handoffs/${threadId}.md`;
     const anexosCompletos = [...new Set([...anexos, ...anexosDaConversa, ...imagensDaConversa])];
+
+    if (threadId) {
+      const querFecharThread = /\b(?:pode\s+fechar|fechar|concluir|encerrar|finalizar)\s+(?:essa|esta|a)\s+(?:thread|conversa)\b/i.test(text);
+      const querReabrirThread = /\b(?:reabrir|reabra|voltar|mudar)\b.*\b(?:thread|conversa|progresso|in\s*progress|aberta)\b/i.test(text);
+      if (querFecharThread || querReabrirThread) {
+        const novoStatus: "in_progress" | "done" = querFecharThread ? "done" : "in_progress";
+        setMessages((current) => current.map((item) => item.id === threadId ? { ...item, threadStatus: novoStatus } : item));
+      }
+    }
 
     if (ehTrocaDeAgenteNoDev && agenteAtualObj && novoAgenteObj) {
       setMessages((current) => [
@@ -1602,7 +1819,84 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
                 </Badge>
               )}
             </Group>
-            <Popover position="bottom-end" shadow="md" radius="md" withArrow width={260}>
+            <Group gap={8} wrap="nowrap">
+              {!threadViewId && (() => {
+                const pinnedMessages = messages
+                  .map((item, idx) => ({ item, idx }))
+                  .filter(({ item }) => Boolean(item.pinned) && (chatOnly || !item.threadId));
+                return (
+                  <Menu position="bottom-end" shadow="md" radius="md" width={320} withinPortal>
+                    <Menu.Target>
+                      <Tooltip label={pinnedMessages.length > 0 ? `Mensagens fixadas (${pinnedMessages.length})` : "Mensagens fixadas"} withinPortal>
+                        <ActionIcon
+                          variant={pinnedMessages.length > 0 ? "light" : "subtle"}
+                          color={pinnedMessages.length > 0 ? "yellow" : "gray"}
+                          size="sm"
+                          aria-label="Mensagens fixadas"
+                          style={{ position: "relative" }}
+                        >
+                          {pinnedMessages.length > 0 ? <IconPinFilled size={14} /> : <IconPin size={14} />}
+                          {pinnedMessages.length > 0 && (
+                            <Badge
+                              size="xs"
+                              circle
+                              color="yellow"
+                              variant="filled"
+                              style={{ position: "absolute", top: -5, right: -6, minWidth: 15, height: 15, padding: 0, fontSize: 9 }}
+                            >
+                              {pinnedMessages.length}
+                            </Badge>
+                          )}
+                        </ActionIcon>
+                      </Tooltip>
+                    </Menu.Target>
+                    <Menu.Dropdown>
+                      <Menu.Label>Mensagens fixadas</Menu.Label>
+                      {pinnedMessages.length === 0 ? (
+                        <Box px="sm" py="xs">
+                          <Text size="xs" c="dimmed">Nenhuma mensagem fixada neste chat.</Text>
+                        </Box>
+                      ) : (
+                        <ScrollArea.Autosize mah={280}>
+                          {pinnedMessages.map(({ item, idx }) => {
+                            const autor = item.role === "user" ? (item.name || t("Você")) : (item.name || t("Agork"));
+                            const preview = textoVisivelDaMensagem(item.text).replace(/\s+/g, " ").trim() || "(sem texto)";
+                            const targetId = `chat-msg-${item.id ?? idx}`;
+                            return (
+                              <Menu.Item
+                                key={item.id ?? `pinned-${idx}`}
+                                onClick={() => {
+                                  document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth", block: "center" });
+                                }}
+                                rightSection={
+                                  <ActionIcon
+                                    size="xs"
+                                    variant="subtle"
+                                    color="gray"
+                                    aria-label="Desafixar mensagem"
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      setMessages((current) => current.map((m, i) => i === idx ? { ...m, pinned: false } : m));
+                                    }}
+                                  >
+                                    <IconX size={12} />
+                                  </ActionIcon>
+                                }
+                              >
+                                <Stack gap={2} style={{ minWidth: 0 }}>
+                                  <Text size="xs" fw={600} truncate>{autor}</Text>
+                                  <Text size="xs" c="dimmed" lineClamp={2}>{preview}</Text>
+                                </Stack>
+                              </Menu.Item>
+                            );
+                          })}
+                        </ScrollArea.Autosize>
+                      )}
+                    </Menu.Dropdown>
+                  </Menu>
+                );
+              })()}
+              <Popover position="bottom-end" shadow="md" radius="md" withArrow width={260}>
               <Popover.Target>
                 <Tooltip label={`Contexto: ${pct}% — clique para detalhes`} withinPortal>
                   <UnstyledButton
@@ -1653,6 +1947,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
                 </Stack>
               </Popover.Dropdown>
             </Popover>
+            </Group>
           </Group>
         );
       })()}
@@ -1681,7 +1976,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
               const toolLabel = FERRAMENTAS.find((item) => item.valor === tool)?.rotulo ?? tool;
               const avatarContent = avatarVisual(message);
               return (
-              <Paper component="blockquote" key={index} className={`chat-message chat-message--${message.role}`}>
+              <Paper component="blockquote" key={index} id={`chat-msg-${message.id ?? index}`} className={`chat-message chat-message--${message.role}`}>
                 <Box className="chat-message__avatar">
                   {agent ? (
                     <Popover position="bottom-start" shadow="md" radius="md" withArrow>
@@ -1726,6 +2021,23 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
                           </Tooltip>
                         );
                       })()}
+                      {!threadViewId && (
+                        <Tooltip label={message.pinned ? "Desafixar mensagem" : "Fixar mensagem"} withinPortal>
+                          <ActionIcon
+                            variant="subtle"
+                            color={message.pinned ? "yellow" : "gray"}
+                            size="sm"
+                            aria-label={message.pinned ? "Desafixar mensagem" : "Fixar mensagem"}
+                            onClick={() => {
+                              setMessages((current) => current.map((item, messageIndex) => messageIndex === index
+                                ? { ...item, pinned: !item.pinned }
+                                : item));
+                            }}
+                          >
+                            {message.pinned ? <IconPinFilled size={14} /> : <IconPin size={14} />}
+                          </ActionIcon>
+                        </Tooltip>
+                      )}
                       <ActionIcon variant="subtle" color="red" size="sm" aria-label={t("Excluir mensagem")} onClick={() => {
                         const excluirEmCascata = !threadViewId || message.id === threadViewId;
                         setMessages((current) => current.filter((item, messageIndex) => excluirEmCascata
@@ -1742,50 +2054,101 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
                   </Group>
                   <Box className="chat-message__bubble">
                     <TextoFormatado
-                      text={message.role === "assistant" ? message.text : textoVisivelDaMensagem(message.text)}
+                      text={message.role === "assistant" ? message.text.replace(/\s*\[denied:[^\]]+\]/g, "") : textoVisivelDaMensagem(message.text)}
                       temProjeto={Boolean(projetoAtual)}
                       agents={agents}
                     />
+                    {message.role === "assistant" && /\[denied:([^\]]+)\]/.test(message.text) && (() => {
+                      const match = message.text.match(/\[denied:([^\]]+)\]/);
+                      const deniedActions = (match?.[1] ?? "").split(",").map((a) => a.trim()).filter(Boolean);
+                      if (!deniedActions.length) return null;
+                      const threadMsgs = message.threadId
+                        ? messages.filter((m) => m.id === message.threadId || m.threadId === message.threadId)
+                        : messages;
+                      const lastUserMsg = [...threadMsgs].reverse().find((m) => m.role === "user");
+                      const targetAgent =
+                        agents.find((a) => a.id === message.agentId && a.tool === "antigravity") ??
+                        agents.find((a) => a.id === ([...threadMsgs].reverse().find((m) => m.role === "assistant" && m.agentId)?.agentId) && a.tool === "antigravity") ??
+                        agents.find((a) => a.tool === "antigravity");
+                      if (!targetAgent) return null;
+                      return (
+                        <Group mt="xs" gap="xs">
+                          <Button
+                            size="xs"
+                            variant="light"
+                            color="orange"
+                            onClick={async () => {
+                              try {
+                                const currentPerms = await lerPermissoesAntigravityAgente(targetAgent.id);
+                                const nextPerms = [...new Set([...currentPerms, ...deniedActions.map((a) => `${a}(*)`)])];
+                                await salvarPermissoesAntigravityAgente(targetAgent.id, nextPerms);
+                                if (lastUserMsg) {
+                                  const targetThreadId = message.threadId ?? lastUserMsg.id ?? crypto.randomUUID();
+                                  void submit({
+                                    text: lastUserMsg.text,
+                                    threadId: targetThreadId,
+                                    attachments: lastUserMsg.attachments,
+                                    selectedAgentId: targetAgent.id,
+                                  });
+                                }
+                              } catch (err) {
+                                setError(textoDoErro(err));
+                              }
+                            }}
+                          >
+                            {t("Liberar")} {deniedActions.join(", ")} {t("e tentar novamente")}
+                          </Button>
+                        </Group>
+                      );
+                    })()}
                   </Box>
                 {message.images?.filter((image) => image.root === "attachment").map((image) => <MiniaturaAnexo key={image.path} path={image.path} />)}
-                {!chatOnly && message.changes && message.changes.length > 0 && <ChangesCard changes={message.changes} onUndo={async () => {
-                  await restaurarArquivos(message.changes!);
-                  setMessages((current) => current.map((item, messageIndex) => messageIndex === index ? { ...item, changes: undefined } : item));
-                  listarDiretorio("").then((entries) => setProjectFiles(entries.filter((entry) => !entry.isDir))).catch(() => {});
-                }} />}
+                {!chatOnly && message.changes && message.changes.length > 0 && <ChangesCard
+                  changes={message.changes}
+                  onUndo={async () => {
+                    await restaurarArquivos(message.changes!);
+                    setMessages((current) => current.map((item, messageIndex) => messageIndex === index ? { ...item, changes: undefined } : item));
+                    listarDiretorio("").then((entries) => setProjectFiles(entries.filter((entry) => !entry.isDir))).catch(() => {});
+                  }}
+                  onUndoFile={async (change) => {
+                    await restaurarArquivos([change]);
+                    setMessages((current) => current.map((item, messageIndex) => {
+                      if (messageIndex !== index) return item;
+                      const remaining = (item.changes ?? []).filter((c) => c.path !== change.path);
+                      return { ...item, changes: remaining.length ? remaining : undefined };
+                    }));
+                    listarDiretorio("").then((entries) => setProjectFiles(entries.filter((entry) => !entry.isDir))).catch(() => {});
+                  }}
+                />}
                 {message.images?.filter((image) => image.root === projetoAtual?.root || image.root === "chat").map((image) => <ImagemDoProjeto key={`${image.root}:${image.path}`} path={image.path} />)}
                 {message.tools && message.tools.length > 0 && (
-                  <Accordion className="chat-tool-accordion" variant="default" radius="md" mt="sm">
-                    <Accordion.Item value="tools">
-                      <Accordion.Control>
-                        <Group gap="xs" wrap="nowrap">
-                          <IconTerminal2 size={15} stroke={1.7} />
-                          <Text size="xs" fw={600}>{t("Atividade de ferramentas")}</Text>
-                          <Badge size="xs" variant="light" color="gray">{message.tools.length}</Badge>
-                        </Group>
-                      </Accordion.Control>
-                      <Accordion.Panel>
-                        <Stack gap={0}>
-                          {message.tools.map((tool, toolIndex) => (
-                            <Box className="chat-tool-item" key={`${tool.name}-${toolIndex}`}>
-                              <Group gap={6} wrap="nowrap">
-                                <Text size="xs" fw={600}>{tool.name}</Text>
-                                {/^(?:mcp__|mcp:)/i.test(tool.name) && <Badge size="xs" variant="light" color="teal">MCP</Badge>}
-                              </Group>
-                              {tool.summary && <Text size="xs" className="chat-tool-summary">{tool.summary}</Text>}
-                            </Box>
-                          ))}
-                        </Stack>
-                      </Accordion.Panel>
-                    </Accordion.Item>
-                  </Accordion>
+                  <ToolActivityCard tools={message.tools} projectRoot={projetoAtual?.root} t={t} />
                 )}
                 {mostrarBotaoThread && <Group className="chat-thread-actions" gap="xs">
                   {running && threadEmExecucao.current === thread.id ? (
                     <Loader size={14} aria-label={t("In progress")} />
-                  ) : replies.some((reply) => reply.role === "assistant") ? (
-                    <IconCircleCheck size={15} color="var(--mantine-color-green-6)" aria-label={t("Completed")} />
-                  ) : null}
+                  ) : (() => {
+                    const isDone = message.threadStatus === "done";
+                    const toggleStatus = () => {
+                      const nextStatus: "in_progress" | "done" = isDone ? "in_progress" : "done";
+                      setMessages((current) => current.map((item) => item.id === thread.id ? { ...item, threadStatus: nextStatus } : item));
+                    };
+                    return (
+                      <Tooltip label={isDone ? "Concluída — clique para voltar para em progresso" : "Em progresso — clique para concluir"} withinPortal>
+                        <UnstyledButton
+                          onClick={toggleStatus}
+                          aria-label={isDone ? "Concluída" : "Em progresso"}
+                          style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", cursor: "pointer", padding: 2 }}
+                        >
+                          {isDone ? (
+                            <IconCircleCheck size={15} color="var(--mantine-color-green-6)" />
+                          ) : (
+                            <Box w={9} h={9} style={{ borderRadius: "50%", background: "var(--mantine-color-yellow-6)" }} />
+                          )}
+                        </UnstyledButton>
+                      </Tooltip>
+                    );
+                  })()}
                   <Button size="compact-xs" variant={aberta ? "light" : "subtle"} leftSection={<IconMessageCircle size={14} />} onClick={() => {
                     if (aberta) {
                       setThreadAbertaId(null);

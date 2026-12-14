@@ -114,6 +114,57 @@ pub fn open_external_url(url: String) -> Result<(), ErroApp> {
     result.map(|_| ()).map_err(erro_interno)
 }
 
+/// Abre um arquivo ou diretório local referenciado em links Markdown do chat.
+#[tauri::command]
+pub fn open_local_path(state: State<'_, AppState>, path: String) -> Result<(), ErroApp> {
+    let bruto = path.trim();
+    if bruto.is_empty() {
+        return Err(ErroApp::new("path.empty", "caminho vazio"));
+    }
+    let sem_ancora = bruto.split('#').next().unwrap_or(bruto);
+    let caminho_str = if sem_ancora.to_ascii_lowercase().starts_with("file://") {
+        let parsed = reqwest::Url::parse(sem_ancora).map_err(erro_interno)?;
+        parsed
+            .to_file_path()
+            .map_err(|_| ErroApp::new("path.invalid", "URL file:// inválida"))?
+    } else {
+        let sem_linha = sem_ancora
+            .rsplit_once(':')
+            .and_then(|(prefixo, sufixo)| {
+                sufixo.chars().all(|c| c.is_ascii_digit()).then_some(prefixo)
+            })
+            .unwrap_or(sem_ancora);
+        let candidato = PathBuf::from(sem_linha);
+        if candidato.is_absolute() {
+            candidato
+        } else {
+            let projeto = bloquear(&state.project)?;
+            let Some(raiz) = projeto.as_ref().map(|p| p.root.clone()) else {
+                return Err(ErroApp::new(
+                    "path.no_project",
+                    "nenhum projeto aberto para resolver caminho relativo",
+                ));
+            };
+            raiz.join(candidato)
+        }
+    };
+    let canonico = caminho_str.canonicalize().map_err(|_| {
+        ErroApp::new(
+            "path.not_found",
+            format!("arquivo ou pasta não encontrado: {}", caminho_str.display()),
+        )
+    })?;
+    #[cfg(target_os = "macos")]
+    let result = Command::new("open").arg(&canonico).spawn();
+    #[cfg(target_os = "linux")]
+    let result = Command::new("xdg-open").arg(&canonico).spawn();
+    #[cfg(target_os = "windows")]
+    let result = Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", &canonico.display().to_string()])
+        .spawn();
+    result.map(|_| ()).map_err(erro_interno)
+}
+
 #[tauri::command]
 pub fn get_profile(state: State<'_, AppState>) -> Result<ProfileDto, ErroApp> {
     let store = bloquear(&state.store)?;
@@ -310,6 +361,40 @@ pub fn set_agent_defaults(
 // ---------------------------------------------------------------------------------------------
 // Agentes
 // ---------------------------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn get_agent_agy_permissions(
+    state: State<'_, AppState>,
+    agent_id: String,
+) -> Result<Vec<String>, ErroApp> {
+    let store = bloquear(&state.store)?;
+    let key = format!("agent.agy_permissions.{}", agent_id.trim());
+    let raw = store.setting(&key).map_err(erro_interno)?;
+    let perms = raw
+        .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
+        .unwrap_or_default();
+    Ok(perms)
+}
+
+#[tauri::command]
+pub fn set_agent_agy_permissions(
+    state: State<'_, AppState>,
+    agent_id: String,
+    permissions: Vec<String>,
+) -> Result<Vec<String>, ErroApp> {
+    let mut cleaned: Vec<String> = permissions
+        .into_iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+    cleaned.sort();
+    cleaned.dedup();
+    let store = bloquear(&state.store)?;
+    let key = format!("agent.agy_permissions.{}", agent_id.trim());
+    let json = serde_json::to_string(&cleaned).map_err(erro_interno)?;
+    store.set_setting(&key, &json).map_err(erro_interno)?;
+    Ok(cleaned)
+}
 
 #[tauri::command]
 pub fn list_agents(state: State<'_, AppState>) -> Result<Vec<AgentDto>, ErroApp> {
@@ -2925,10 +3010,20 @@ fn gravar_nova_skill_global(folder_name: &str, content: &str) -> Result<String, 
 }
 
 fn pasta_skills_global() -> Result<PathBuf, ErroApp> {
-    std::env::var_os("HOME")
+    let dir = std::env::var_os("HOME")
         .map(PathBuf::from)
         .map(|home| home.join(".agork/skills"))
-        .ok_or_else(|| ErroApp::new("home.missing", "a variável HOME não está definida"))
+        .ok_or_else(|| ErroApp::new("home.missing", "a variável HOME não está definida"))?;
+    for (folder, content) in agork_core::skills::builtin_skill_templates() {
+        let skill_dir = dir.join(folder);
+        let skill_md = skill_dir.join("SKILL.md");
+        if !skill_md.exists() {
+            if fs::create_dir_all(&skill_dir).is_ok() {
+                let _ = fs::write(&skill_md, content);
+            }
+        }
+    }
+    Ok(dir)
 }
 
 /// Resolve apenas caminhos virtuais `@skills/<pasta>/SKILL.md` dentro da pasta global de skills.
@@ -3833,12 +3928,36 @@ pub fn start_run(
     } else {
         Some(raiz.display().to_string())
     };
-    let resolved_env = crate::vault_env::resolve_run_environment(
+    let mut resolved_env = crate::vault_env::resolve_run_environment(
         &state,
         project_root_str.as_deref(),
         default_mcps,
         &agentes,
     )?;
+    {
+        let store = bloquear(&state.store)?;
+        let mut agy_allows: Vec<String> = Vec::new();
+        for agente in &agentes {
+            if agente.tool == Some(Tool::Antigravity) {
+                let key = format!("agent.agy_permissions.{}", agente.id.0);
+                if let Ok(Some(raw)) = store.setting(&key) {
+                    if let Ok(list) = serde_json::from_str::<Vec<String>>(&raw) {
+                        for rule in list {
+                            if !agy_allows.contains(&rule) {
+                                agy_allows.push(rule);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !agy_allows.is_empty() {
+            resolved_env.env_vars.insert(
+                agork_adapters::antigravity::ENV_ANTIGRAVITY_ALLOW.to_owned(),
+                agy_allows.join(","),
+            );
+        }
+    }
     let mcp_servers = resolved_env.mcp_servers.clone();
     // Conversas no modo Código precisam poder editar o workspace. `plan_mode` continua
     // respeitando a permissão configurada para cada agente durante o planejamento.
@@ -4190,6 +4309,7 @@ fn injetar_conteudo_das_skills(
     let skills = agork_core::skills::discover_skills(&skills_globais, Some(&skills_projeto));
 
     let mut invocadas: Vec<String> = Vec::new();
+    let pedido_lower = pedido.to_lowercase();
     if let Some(primeiro) = agentes.first_mut() {
         for token in pedido.split_whitespace() {
             let Some(nome) = token
@@ -4218,23 +4338,47 @@ fn injetar_conteudo_das_skills(
                 }
             }
         }
+        // Também detecta skills atribuídas ou disponíveis mencionadas pelo nome no pedido sem `/`.
+        for skill in &skills {
+            let nome_lower = skill.name.to_lowercase();
+            if nome_lower.len() >= 3
+                && pedido_lower.contains(&nome_lower)
+                && !invocadas
+                    .iter()
+                    .any(|item| item.eq_ignore_ascii_case(&skill.name))
+            {
+                invocadas.push(skill.name.clone());
+            }
+        }
     }
 
+    const LIMITE_SKILLS_BYTES: usize = 32 * 1024;
     for agente in agentes {
         let mut completas = Vec::new();
         let mut catalogo = Vec::new();
-        for nome in &agente.skills {
-            let Some(skill) = skills
-                .iter()
-                .find(|skill| skill.name.eq_ignore_ascii_case(nome))
-            else {
-                continue;
-            };
-            let carregar_completa = invocadas
+        let mut bytes_usados = 0usize;
+        // Injeta o conteúdo completo das skills atribuídas ao agente (priorizando as invocadas no pedido)
+        // para que CLIs em sandbox restrita ao projeto não precisem ler `~/.agork/skills/`.
+        let mut ordenadas: Vec<&agork_core::skills::Skill> = agente
+            .skills
+            .iter()
+            .filter_map(|nome| {
+                skills
+                    .iter()
+                    .find(|skill| skill.name.eq_ignore_ascii_case(nome))
+            })
+            .collect();
+        ordenadas.sort_by_key(|skill| {
+            let invocada = invocadas
                 .iter()
                 .any(|item| item.eq_ignore_ascii_case(&skill.name));
-            if carregar_completa {
-                completas.push(format!("## Skill: {}\n{}", skill.name, skill.body));
+            !invocada
+        });
+        for skill in ordenadas {
+            let bloco = format!("## Skill: {}\n{}", skill.name, skill.body);
+            if bytes_usados + bloco.len() <= LIMITE_SKILLS_BYTES || completas.is_empty() {
+                bytes_usados += bloco.len();
+                completas.push(bloco);
             } else {
                 let desc = skill.description.trim();
                 let caminho = skill.path.join("SKILL.md");
@@ -4252,7 +4396,7 @@ fn injetar_conteudo_das_skills(
             }
             if !catalogo.is_empty() {
                 blocos.push(format!(
-                    "Skills disponíveis (leia o SKILL.md só se necessário):\n{}",
+                    "Outras skills disponíveis (leia o SKILL.md só se necessário):\n{}",
                     catalogo.join("\n")
                 ));
             }

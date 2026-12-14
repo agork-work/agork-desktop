@@ -266,7 +266,10 @@ impl StreamResult {
             AgentEvent::Text(text) => self.final_text.push_str(text),
             AgentEvent::Usage(usage) => self.usage = *usage,
             AgentEvent::Error(message) => self.error = Some(message.clone()),
-            AgentEvent::TextDelta(_) | AgentEvent::ToolUse { .. } | AgentEvent::Limit { .. } => {}
+            AgentEvent::TextDelta(_)
+            | AgentEvent::ToolUse { .. }
+            | AgentEvent::ToolActivity { .. }
+            | AgentEvent::Limit { .. } => {}
         }
     }
 }

@@ -1003,7 +1003,9 @@ impl Motor<'_> {
                 AgentEvent::TextDelta(text) if !text.trim().is_empty() => {
                     progresso = (progresso + 1).min(90)
                 }
-                AgentEvent::ToolUse { .. } => progresso = (progresso + 8).min(90),
+                AgentEvent::ToolUse { .. } | AgentEvent::ToolActivity { .. } => {
+                    progresso = (progresso + 8).min(90)
+                }
                 _ => {}
             }
             if !assigned_tasks.is_empty()
@@ -1501,9 +1503,10 @@ fn montar_prompt(
         6_000
     };
     for (agente, saida) in saidas_relevantes {
+        let contexto = crate::harness::format_handoff_context(saida);
         secoes.push(format!(
             "## Saída de {agente}\n{}",
-            limitar_texto(saida, limite_saida)
+            limitar_texto(&contexto, limite_saida)
         ));
     }
     if let Some(comentario) = comentario {

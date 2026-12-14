@@ -6,14 +6,17 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use agork_core::domain::{PermissionMode, Tool};
 use agork_core::harness::system_instructions;
-use agork_core::runner::{AgentEvent, AgentRunner, RunError, RunOutcome, RunRequest, Usage};
+use agork_core::runner::{
+    AgentEvent, AgentRunner, RunError, RunOutcome, RunRequest, ToolCallStatus, Usage,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -23,7 +26,7 @@ pub const DEFAULT_PROVIDER: &str = "google-ai-studio";
 
 const CONFIG_FILE_NAME: &str = "openai-compatible.json";
 const SECRET_ACCOUNT_BASE: &str = "openai-compatible";
-const MAX_TOOL_ROUNDS: usize = 16;
+const MAX_TOOL_ROUNDS: usize = 32;
 const MAX_TOOL_OUTPUT_CHARS: usize = 12_000;
 
 /// Provedores OpenAI-compatible diretos com seus endpoints padrão.
@@ -365,6 +368,7 @@ impl AgentRunner for OpenAiCompatibleRunner {
             },
         );
         let mut use_tools = true;
+        let mut use_stream_options = true;
         let mut total_usage = Usage::default();
         let mut final_text = String::new();
 
@@ -376,7 +380,11 @@ impl AgentRunner for OpenAiCompatibleRunner {
             let mut payload = json!({
                 "model": actual_model,
                 "messages": messages,
+                "stream": true,
             });
+            if use_stream_options {
+                payload["stream_options"] = json!({ "include_usage": true });
+            }
             if use_tools {
                 let mut all_tools = tool_definitions(request.permission)
                     .as_array()
@@ -397,9 +405,13 @@ impl AgentRunner for OpenAiCompatibleRunner {
                 stderr: format!("erro ao chamar {endpoint}: {e}"),
             })?;
             let status = resp.status();
-            let text_body = resp.text().unwrap_or_default();
 
             if !status.is_success() {
+                let text_body = resp.text().unwrap_or_default();
+                if use_stream_options && matches!(status.as_u16(), 400 | 422) {
+                    use_stream_options = false;
+                    continue;
+                }
                 if use_tools && matches!(status.as_u16(), 400 | 422 | 500 | 502 | 503) {
                     use_tools = false;
                     continue;
@@ -415,10 +427,44 @@ impl AgentRunner for OpenAiCompatibleRunner {
                 });
             }
 
-            let parsed: Value = serde_json::from_str(&text_body)
-                .map_err(|e| RunError::Protocol(format!("JSON inválido: {e}")))?;
+            let is_sse = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
 
-            if let Some(usage) = parse_usage(&parsed) {
+            let (content, reasoning, tool_calls, message, turn_usage, streamed) = if is_sse {
+                let turn = read_sse_stream(BufReader::new(resp), &request.cancel, on_event)?;
+                let msg = build_assistant_message(&turn.content, &turn.tool_calls);
+                (
+                    turn.content,
+                    turn.reasoning,
+                    turn.tool_calls,
+                    msg,
+                    turn.usage,
+                    true,
+                )
+            } else {
+                let text_body = resp.text().unwrap_or_default();
+                let parsed: Value = serde_json::from_str(&text_body)
+                    .map_err(|e| RunError::Protocol(format!("JSON inválido: {e}")))?;
+                let usage = parse_usage(&parsed);
+                let message = parsed
+                    .pointer("/choices/0/message")
+                    .cloned()
+                    .ok_or_else(|| {
+                        RunError::Protocol("resposta sem choices[0].message".to_string())
+                    })?;
+                let content = extract_message_text(&message);
+                let tool_calls = message
+                    .get("tool_calls")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                (content, String::new(), tool_calls, message, usage, false)
+            };
+
+            if let Some(usage) = turn_usage {
                 // Em loops de tool-calling, prompt_tokens de cada rodada já inclui o histórico
                 // acumulado; somar prompt_tokens entre rodadas infla artificialmente o medidor de contexto.
                 total_usage.input_tokens = usage.input_tokens;
@@ -426,25 +472,22 @@ impl AgentRunner for OpenAiCompatibleRunner {
                 on_event(AgentEvent::Usage(total_usage));
             }
 
-            let message = parsed
-                .pointer("/choices/0/message")
-                .cloned()
-                .ok_or_else(|| RunError::Protocol("resposta sem choices[0].message".to_string()))?;
-
-            let content = extract_message_text(&message);
-
-            let tool_calls = message
-                .get("tool_calls")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-
             if tool_calls.is_empty() {
                 if !content.is_empty() {
                     final_text = content.clone();
-                    on_event(AgentEvent::Text(content));
+                    if !streamed {
+                        on_event(AgentEvent::Text(content));
+                    }
+                } else if !reasoning.trim().is_empty() {
+                    let trimmed = reasoning.trim().to_string();
+                    final_text = trimmed.clone();
+                    on_event(AgentEvent::TextDelta(trimmed));
                 }
                 break;
+            }
+
+            if streamed && !content.is_empty() {
+                on_event(AgentEvent::TextDelta("\n".to_string()));
             }
 
             messages.push(message);
@@ -469,21 +512,107 @@ impl AgentRunner for OpenAiCompatibleRunner {
                     .unwrap_or("{}");
                 let args: Value = serde_json::from_str(args_str).unwrap_or_else(|_| json!({}));
 
+                let tool_input = format_tool_input(&name, &args);
+                let initial_summary = args
+                    .get("command")
+                    .or_else(|| args.get("path"))
+                    .and_then(Value::as_str)
+                    .map(|s| s.lines().next().unwrap_or(s).trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_default();
+
+                on_event(AgentEvent::ToolActivity {
+                    call_id: call_id.clone(),
+                    name: name.clone(),
+                    summary: initial_summary,
+                    status: ToolCallStatus::Running,
+                    input: tool_input.clone(),
+                    output: None,
+                });
+
                 let (summary, output) = if mcp_pool.is_mcp_tool(&name) {
                     mcp_pool.call_tool(&name, &args)
                 } else {
                     execute_tool(&name, &args, &request.working_dir, request.permission)
                 };
-                on_event(AgentEvent::ToolUse {
+                let truncated_output = truncate(&output, MAX_TOOL_OUTPUT_CHARS);
+                on_event(AgentEvent::ToolActivity {
+                    call_id: call_id.clone(),
                     name: name.clone(),
                     summary,
+                    status: ToolCallStatus::Completed,
+                    input: tool_input,
+                    output: Some(truncated_output.clone()),
                 });
 
                 messages.push(json!({
                     "role": "tool",
                     "tool_call_id": call_id,
-                    "content": truncate(&output, MAX_TOOL_OUTPUT_CHARS),
+                    "content": truncated_output,
                 }));
+            }
+        }
+
+        // Se o modelo esgotou todas as rodadas chamando ferramentas sem produzir uma resposta final,
+        // fazemos uma última chamada sem ferramentas para sintetizar o resultado para o usuário.
+        if final_text.is_empty() && !request.cancel.load(Ordering::Relaxed) {
+            messages.push(json!({
+                "role": "user",
+                "content": "Você atingiu o limite de chamadas de ferramenta desta execução. Com base nas informações já coletadas acima, responda ao usuário de forma clara e objetiva, indicando o que foi feito e o que eventualmente ficou pendente.",
+            }));
+            let mut payload = json!({
+                "model": actual_model,
+                "messages": messages,
+                "stream": true,
+            });
+            if use_stream_options {
+                payload["stream_options"] = json!({ "include_usage": true });
+            }
+            let mut http_req = client.post(&endpoint).json(&payload);
+            if let Some(ref key) = api_key {
+                http_req = http_req.bearer_auth(key);
+            }
+            if let Ok(resp) = http_req.send() {
+                if resp.status().is_success() {
+                    let is_sse = resp
+                        .headers()
+                        .get(reqwest::header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
+                    if is_sse {
+                        if let Ok(turn) =
+                            read_sse_stream(BufReader::new(resp), &request.cancel, on_event)
+                        {
+                            if let Some(usage) = turn.usage {
+                                total_usage.input_tokens = usage.input_tokens;
+                                total_usage.output_tokens = usage.output_tokens;
+                                on_event(AgentEvent::Usage(total_usage));
+                            }
+                            if !turn.content.is_empty() {
+                                final_text = turn.content;
+                            } else if !turn.reasoning.trim().is_empty() {
+                                let trimmed = turn.reasoning.trim().to_string();
+                                final_text = trimmed.clone();
+                                on_event(AgentEvent::TextDelta(trimmed));
+                            }
+                        }
+                    } else if let Ok(text_body) = resp.text() {
+                        if let Ok(parsed) = serde_json::from_str::<Value>(&text_body) {
+                            if let Some(usage) = parse_usage(&parsed) {
+                                total_usage.input_tokens = usage.input_tokens;
+                                total_usage.output_tokens = usage.output_tokens;
+                                on_event(AgentEvent::Usage(total_usage));
+                            }
+                            if let Some(msg) = parsed.pointer("/choices/0/message") {
+                                let text = extract_message_text(msg);
+                                if !text.is_empty() {
+                                    final_text = text.clone();
+                                    on_event(AgentEvent::Text(text));
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -725,6 +854,171 @@ fn parse_usage(parsed: &Value) -> Option<Usage> {
     }
 }
 
+#[derive(Default)]
+struct AccumulatedToolCall {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+struct StreamedTurn {
+    content: String,
+    reasoning: String,
+    tool_calls: Vec<Value>,
+    usage: Option<Usage>,
+}
+
+fn extract_delta_content(delta: &Value) -> String {
+    if let Some(s) = delta.get("content").and_then(Value::as_str) {
+        return s.to_owned();
+    }
+    if let Some(parts) = delta.get("content").and_then(Value::as_array) {
+        return parts
+            .iter()
+            .filter_map(|part| {
+                part.get("text")
+                    .and_then(Value::as_str)
+                    .or_else(|| part.get("content").and_then(Value::as_str))
+            })
+            .collect::<String>();
+    }
+    String::new()
+}
+
+fn read_sse_stream<R: BufRead>(
+    mut reader: R,
+    cancel: &AtomicBool,
+    on_event: &mut dyn FnMut(AgentEvent),
+) -> Result<StreamedTurn, RunError> {
+    let mut content = String::new();
+    let mut reasoning = String::new();
+    let mut tool_calls_map: BTreeMap<usize, AccumulatedToolCall> = BTreeMap::new();
+    let mut usage: Option<Usage> = None;
+    let mut line = String::new();
+
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(RunError::Cancelled);
+        }
+        line.clear();
+        let bytes = reader.read_line(&mut line).map_err(|e| RunError::Failed {
+            code: None,
+            stderr: format!("erro ao ler stream SSE: {e}"),
+        })?;
+        if bytes == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(':') {
+            continue;
+        }
+        let Some(raw_data) = trimmed.strip_prefix("data:") else {
+            continue;
+        };
+        let data = raw_data.trim();
+        if data == "[DONE]" {
+            break;
+        }
+        let Ok(chunk) = serde_json::from_str::<Value>(data) else {
+            continue;
+        };
+        if let Some(u) = parse_usage(&chunk) {
+            usage = Some(u);
+        }
+        let Some(delta) = chunk.pointer("/choices/0/delta") else {
+            continue;
+        };
+        let text = extract_delta_content(delta);
+        if !text.is_empty() {
+            content.push_str(&text);
+            on_event(AgentEvent::TextDelta(text));
+        }
+        if let Some(r) = delta
+            .get("reasoning_content")
+            .or_else(|| delta.get("reasoning"))
+            .and_then(Value::as_str)
+        {
+            if !r.is_empty() {
+                reasoning.push_str(r);
+            }
+        }
+        if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
+            for call in calls {
+                let idx = call.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let entry = tool_calls_map.entry(idx).or_default();
+                if let Some(id) = call.get("id").and_then(Value::as_str) {
+                    if !id.is_empty() {
+                        entry.id = id.to_owned();
+                    }
+                }
+                if let Some(name) = call.pointer("/function/name").and_then(Value::as_str) {
+                    if !name.is_empty() {
+                        entry.name.push_str(name);
+                    }
+                }
+                if let Some(args) = call.pointer("/function/arguments").and_then(Value::as_str) {
+                    if !args.is_empty() {
+                        entry.arguments.push_str(args);
+                    }
+                }
+            }
+        }
+    }
+
+    let tool_calls = tool_calls_map
+        .into_iter()
+        .map(|(idx, tc)| {
+            let id = if tc.id.is_empty() {
+                format!("call_{idx}")
+            } else {
+                tc.id
+            };
+            json!({
+                "id": id,
+                "type": "function",
+                "function": {
+                    "name": tc.name,
+                    "arguments": tc.arguments,
+                }
+            })
+        })
+        .collect();
+
+    Ok(StreamedTurn {
+        content,
+        reasoning,
+        tool_calls,
+        usage,
+    })
+}
+
+fn build_assistant_message(content: &str, tool_calls: &[Value]) -> Value {
+    let mut msg = json!({
+        "role": "assistant",
+        "content": if content.is_empty() { Value::Null } else { Value::String(content.to_owned()) },
+    });
+    if !tool_calls.is_empty() {
+        msg["tool_calls"] = Value::Array(tool_calls.to_vec());
+    }
+    msg
+}
+
+fn format_tool_input(_name: &str, args: &Value) -> Option<String> {
+    if let Some(cmd) = args.get("command").and_then(Value::as_str) {
+        let trimmed = cmd.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if let Some(obj) = args.as_object() {
+        if obj.is_empty() {
+            return None;
+        }
+        return serde_json::to_string_pretty(args).ok();
+    }
+    None
+}
+
 fn truncate(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         s.to_string()
@@ -812,5 +1106,77 @@ mod tests {
 
         let edit_tools = tool_definitions(PermissionMode::AcceptEdits);
         assert_eq!(edit_tools.as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn sse_stream_emite_text_deltas_e_acumula_texto_e_usage() {
+        let sse = concat!(
+            ": keep-alive\n\n",
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"Olá\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\" mundo\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"!\"}}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":3}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let cancel = AtomicBool::new(false);
+        let mut events = Vec::new();
+        let turn = read_sse_stream(std::io::Cursor::new(sse), &cancel, &mut |ev| {
+            events.push(ev);
+        })
+        .unwrap();
+
+        assert_eq!(turn.content, "Olá mundo!");
+        assert!(turn.tool_calls.is_empty());
+        assert_eq!(
+            turn.usage,
+            Some(Usage {
+                input_tokens: 10,
+                output_tokens: 3,
+            })
+        );
+        assert_eq!(
+            events,
+            vec![
+                AgentEvent::TextDelta("Olá".to_string()),
+                AgentEvent::TextDelta(" mundo".to_string()),
+                AgentEvent::TextDelta("!".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn sse_stream_remonta_tool_calls_fragmentados() {
+        let sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_abc\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"README.md\\\"}\"}}]}}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let cancel = AtomicBool::new(false);
+        let mut events = Vec::new();
+        let turn = read_sse_stream(std::io::Cursor::new(sse), &cancel, &mut |ev| {
+            events.push(ev);
+        })
+        .unwrap();
+
+        assert!(turn.content.is_empty());
+        assert!(events.is_empty());
+        assert_eq!(turn.tool_calls.len(), 1);
+        assert_eq!(turn.tool_calls[0]["id"], "call_abc");
+        assert_eq!(turn.tool_calls[0]["function"]["name"], "read_file");
+        assert_eq!(
+            turn.tool_calls[0]["function"]["arguments"],
+            "{\"path\":\"README.md\"}"
+        );
+    }
+
+    #[test]
+    fn sse_stream_respeita_cancelamento() {
+        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"oi\"}}]}\n\n";
+        let cancel = AtomicBool::new(true);
+        let mut events = Vec::new();
+        let res = read_sse_stream(std::io::Cursor::new(sse), &cancel, &mut |ev| {
+            events.push(ev);
+        });
+        assert!(matches!(res, Err(RunError::Cancelled)));
+        assert!(events.is_empty());
     }
 }

@@ -29,6 +29,9 @@ use crate::process::{
 /// Nome do executável do Antigravity no PATH.
 const PROGRAMA: &str = "agy";
 
+/// Variável interna usada pelo Agork para repassar regras `permissions.allow` da sessão ao `agy`.
+pub const ENV_ANTIGRAVITY_ALLOW: &str = "AGORK_ANTIGRAVITY_ALLOW";
+
 /// Adaptador que executa o `agy` em modo não interativo (`-p`).
 pub struct AntigravityRunner;
 
@@ -90,6 +93,26 @@ pub fn build_args(request: &RunRequest) -> Vec<String> {
         "--mode".to_owned(),
         modo(request.permission).to_owned(),
     ];
+    if request.permission == PermissionMode::Auto {
+        args.push("--dangerously-skip-permissions".to_owned());
+    } else if let Some(raw_allow) = request.env_vars.get(ENV_ANTIGRAVITY_ALLOW) {
+        let allow: Vec<String> = raw_allow
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if !allow.is_empty() {
+            let settings = serde_json::json!({
+                "permissions": {
+                    "allow": allow,
+                }
+            });
+            args.push("--settings".to_owned());
+            args.push(settings.to_string());
+        }
+    }
+
     // Inclui a raiz ativa na lista de diretórios que o Antigravity pode editar.
     args.push("--add-dir".to_owned());
     args.push(request.working_dir.display().to_string());
@@ -193,6 +216,8 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
     if limite.is_none() && !eventos.iter().any(is_erro) {
         if let Some(status) = erro_nao_ok(nucleo) {
             eventos.push(AgentEvent::Error(status));
+        } else if let Some(negadas) = erro_acoes_negadas(nucleo) {
+            eventos.push(AgentEvent::Error(negadas));
         }
     }
 
@@ -203,7 +228,13 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
     // Linhas de erro ou limite não contam como texto da resposta. O `result` final repete o texto
     // já enviado em `text_delta`, então só os deltas viram texto.
     if limite.is_none() && !tipo.contains("error") {
-        if let Some(texto) = encontrar_texto(nucleo) {
+        if let Some(delta) = nucleo
+            .get("text_delta")
+            .and_then(Value::as_str)
+            .filter(|texto| !texto.is_empty())
+        {
+            eventos.push(AgentEvent::TextDelta(delta.to_owned()));
+        } else if let Some(texto) = encontrar_texto(nucleo) {
             eventos.push(AgentEvent::Text(texto));
         }
     }
@@ -219,6 +250,39 @@ fn erro_nao_ok(valor: &Value) -> Option<String> {
     } else {
         Some(format!("agy terminou com status {status}"))
     }
+}
+
+/// Detecta `denied_actions` no `result` do agy quando nenhuma resposta foi produzida em modo headless.
+fn erro_acoes_negadas(valor: &Value) -> Option<String> {
+    let resposta_vazia = texto_em(valor, "response").is_none() && encontrar_texto(valor).is_none();
+    if !resposta_vazia {
+        return None;
+    }
+    let negadas = valor.get("denied_actions")?.as_array()?;
+    if negadas.is_empty() {
+        return None;
+    }
+    let nomes: Vec<&str> = negadas
+        .iter()
+        .filter_map(|item| texto_em(item, "display_name").or_else(|| texto_em(item, "action")))
+        .collect();
+    let acoes: Vec<&str> = negadas
+        .iter()
+        .filter_map(|item| texto_em(item, "action"))
+        .collect();
+    let lista = if nomes.is_empty() {
+        "ação não autorizada".to_owned()
+    } else {
+        nomes.join(", ")
+    };
+    let sufixo_acoes = if acoes.is_empty() {
+        String::new()
+    } else {
+        format!(" [denied:{}]", acoes.join(","))
+    };
+    Some(format!(
+        "o agy bloqueou permissões em modo headless ({lista}) e não produziu resposta. Altere a permissão do agente para Auto ou libere a permissão nas configurações do agente.{sufixo_acoes}"
+    ))
 }
 
 fn is_erro(evento: &AgentEvent) -> bool {
@@ -248,7 +312,7 @@ fn encontrar_sessao(valor: &Value) -> Option<String> {
 /// Procura texto da resposta. A ordem de busca é: `text`, `result`, `content` como string e
 /// `content` como lista de blocos com `text`. SUPOSIÇÃO.
 fn encontrar_texto(valor: &Value) -> Option<String> {
-    for chave in ["text", "text_delta", "result"] {
+    for chave in ["text", "result"] {
         if let Some(texto) = texto_em(valor, chave) {
             return Some(texto.to_owned());
         }
@@ -354,8 +418,8 @@ impl Acumulador {
                 self.session_id = Some(id.clone());
                 self.recebeu_resultado = true;
             }
-            AgentEvent::Text(parte) => {
-                // Partes de texto são concatenadas, na ordem em que chegam.
+            AgentEvent::Text(parte) | AgentEvent::TextDelta(parte) => {
+                // Partes de texto e deltas são concatenados na ordem em que chegam.
                 self.texto.push_str(parte);
                 self.recebeu_resultado = true;
             }
@@ -366,7 +430,7 @@ impl Acumulador {
             }
             AgentEvent::Error(mensagem) => self.erro = Some(mensagem.clone()),
             AgentEvent::Limit { message } => self.erro = Some(message.clone()),
-            AgentEvent::ToolUse { .. } | AgentEvent::TextDelta(_) => {}
+            AgentEvent::ToolUse { .. } | AgentEvent::ToolActivity { .. } => {}
         }
         true
     }
@@ -397,13 +461,19 @@ fn finalizar(mut acumulador: Acumulador, resultado: ProcessResult) -> Result<Run
             stderr,
         });
     }
-    if acumulador.recebeu_resultado {
+    if acumulador.recebeu_resultado && !acumulador.texto.trim().is_empty() {
         return Ok(acumulador.into_outcome());
     }
     if !resultado.status.success() {
         return Err(RunError::Failed {
             code: resultado.status.code(),
             stderr: resultado.stderr,
+        });
+    }
+    if acumulador.recebeu_resultado && !resultado.stderr.trim().is_empty() {
+        return Err(RunError::Failed {
+            code: Some(1),
+            stderr: resultado.stderr.trim().to_owned(),
         });
     }
     Err(RunError::Protocol(
@@ -649,5 +719,64 @@ mod tests {
         let resultado = acumulador.into_outcome();
         assert_eq!(resultado.final_text.trim(), "ok");
         assert!(resultado.session_id.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn result_com_denied_actions_sem_resposta_vira_erro() {
+        let linha = r#"{"event":"result","result":{"conversation_id":"conv-1","status":"SUCCESS","response":"","denied_actions":[{"action":"command","display_name":"Bash"}]}}"#;
+        let eventos = parse_line(linha);
+        assert!(eventos.iter().any(|e| matches!(e, AgentEvent::Error(msg) if msg.contains("Bash"))));
+
+        let mut acumulador = Acumulador::default();
+        for evento in eventos {
+            acumulador.registrar(&evento);
+        }
+        let erro = finalizar(
+            acumulador,
+            ProcessResult {
+                status: status(0),
+                stderr: String::new(),
+            },
+        );
+        assert!(matches!(erro, Err(RunError::Failed { stderr, .. }) if stderr.contains("Bash")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sessao_sem_texto_e_com_stderr_vira_failed() {
+        let mut acumulador = Acumulador::default();
+        acumulador.registrar(&AgentEvent::SessionStarted("conv-2".to_owned()));
+        let erro = finalizar(
+            acumulador,
+            ProcessResult {
+                status: status(0),
+                stderr: "jetski: no output produced".to_owned(),
+            },
+        );
+        assert!(matches!(erro, Err(RunError::Failed { stderr, .. }) if stderr.contains("no output produced")));
+    }
+
+    #[test]
+    fn text_delta_preserva_espacos_e_quebras_de_linha() {
+        let linhas = [
+            r###"{"event":"step_update","step_update":{"text_delta":"## Título"}}"###,
+            r#"{"event":"step_update","step_update":{"text_delta":"\n\n"}}"#,
+            r#"{"event":"step_update","step_update":{"text_delta":"- item 1"}}"#,
+            r#"{"event":"step_update","step_update":{"text_delta":"\n"}}"#,
+            r#"{"event":"step_update","step_update":{"text_delta":"- item 2"}}"#,
+        ];
+        let mut acumulador = Acumulador::default();
+        let mut deltas = Vec::new();
+        for linha in linhas {
+            for evento in parse_line(linha) {
+                if let AgentEvent::TextDelta(ref trecho) = evento {
+                    deltas.push(trecho.clone());
+                }
+                acumulador.registrar(&evento);
+            }
+        }
+        assert_eq!(deltas, vec!["## Título", "\n\n", "- item 1", "\n", "- item 2"]);
+        assert_eq!(acumulador.into_outcome().final_text, "## Título\n\n- item 1\n- item 2");
     }
 }

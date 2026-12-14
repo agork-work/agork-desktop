@@ -1,8 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Agork
-Comment=Orquestrador de agentes de IA
-Exec=agork %U
-Icon=agork
-Terminal=false
-Categories=Development;

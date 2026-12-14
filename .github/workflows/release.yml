@@ -1,45 +1,53 @@
 name: Release
 
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: [main]
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versão sem o prefixo 'v' (ex.: 0.3.0). Vazio = usa a versão do tauri.conf.json"
+        required: false
+        type: string
 
 permissions:
   contents: write
 
 jobs:
   version:
-    name: Definir versão da release
-    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    name: Definir versão e tag
     runs-on: ubuntu-22.04
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+      - uses: actions/checkout@v4
       - id: version
-        name: Versão única para esta release
+        name: Resolver versão da release
         shell: bash
         run: |
-          base="$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
-          major_minor="${base%.*}"
-          version="${major_minor}.${GITHUB_RUN_NUMBER}"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            tag="${GITHUB_REF_NAME}"
+            version="${tag#v}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            version="${{ inputs.version }}"
+            version="${version#v}"
+            tag="v${version}"
+          else
+            version="$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
+            tag="v${version}"
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   macos-arm64:
     name: macOS arm64 (.dmg)
     needs: version
     runs-on: macos-14
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.workflow_run.head_sha }}
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
@@ -54,7 +62,7 @@ jobs:
         run: node -e "const fs=require('node:fs'); const p='apps/desktop/src-tauri/tauri.conf.json'; const c=JSON.parse(fs.readFileSync(p)); c.version=process.env.VERSION; fs.writeFileSync(p, JSON.stringify(c, null, 2)+'\\n')"
       - name: Gerar .dmg
         run: ./packaging/macos/build-dmg.sh
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v4
         with:
           name: macos-arm64
           path: dist/*.dmg
@@ -62,19 +70,17 @@ jobs:
           retention-days: 5
 
   linux-x86_64:
-    name: Linux x86_64 (AppImage e .deb)
+    name: Linux x86_64 (.deb e AppImage)
     needs: version
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+      - uses: actions/checkout@v4
       - name: Dependências de sistema (WebKitGTK e empacotamento)
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libdbus-1-dev \
             build-essential file patchelf
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
@@ -91,7 +97,7 @@ jobs:
         run: ./packaging/linux/build-deb.sh
       - name: Gerar AppImage
         run: ./packaging/linux/build-appimage.sh
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v4
         with:
           name: linux-x86_64
           path: |
@@ -100,31 +106,65 @@ jobs:
           if-no-files-found: error
           retention-days: 5
 
+  windows-x86_64:
+    name: Windows x86_64 (.exe e .msi)
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Dependências do frontend
+        run: npm --prefix apps/desktop ci
+      - name: Aplicar versão da release
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        shell: pwsh
+        run: node -e "const fs=require('node:fs'); const p='apps/desktop/src-tauri/tauri.conf.json'; const c=JSON.parse(fs.readFileSync(p)); c.version=process.env.VERSION; fs.writeFileSync(p, JSON.stringify(c, null, 2)+'\n')"
+      - name: Gerar instaladores Windows (.exe e .msi)
+        shell: pwsh
+        run: |
+          npm --prefix apps/desktop run tauri build -- --ci --bundles nsis,msi
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/bundle/nsis/*.exe dist/ -ErrorAction SilentlyContinue
+          Copy-Item target/release/bundle/msi/*.msi dist/ -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: |
+            dist/*.exe
+            dist/*.msi
+          if-no-files-found: error
+          retention-days: 5
+
   publicar:
     name: Publicar release
-    needs: [version, macos-arm64, linux-x86_64]
+    needs: [version, macos-arm64, linux-x86_64, windows-x86_64]
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v4
         with:
           path: artefatos
           merge-multiple: true
-      - name: Criar changelog e notas da release
+      - name: Criar notas da release
         env:
           VERSION: ${{ needs.version.outputs.version }}
           TAG: ${{ needs.version.outputs.tag }}
           REPOSITORY: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          previous_tag="$(git tag --merged "$HEAD_SHA" --list 'v*' --sort=-version:refname | grep -Fxv "$TAG" | head -n 1 || true)"
+          previous_tag="$(git tag --merged HEAD --list 'v*' --sort=-version:refname | grep -Fxv "$TAG" | head -n 1 || true)"
           if [ -n "$previous_tag" ]; then
-            changes="$(git log "$previous_tag..$HEAD_SHA" --pretty=format:'- %s (%h)' --reverse)"
+            changes="$(git log "$previous_tag..HEAD" --pretty=format:'- %s (%h)' --reverse)"
           else
-            changes="$(git log "$HEAD_SHA" --pretty=format:'- %s (%h)' --reverse)"
+            changes="$(git log HEAD --pretty=format:'- %s (%h)' --reverse)"
           fi
           {
             echo "# Agork $VERSION"
@@ -145,20 +185,20 @@ jobs:
                 *.dmg) label="macOS arm64 (.dmg)" ;;
                 *.deb) label="Linux x86_64 (.deb)" ;;
                 *.AppImage) label="Linux x86_64 (AppImage)" ;;
+                *.exe) label="Windows x86_64 (NSIS .exe)" ;;
+                *.msi) label="Windows x86_64 (.msi)" ;;
                 *) label="$name" ;;
               esac
               echo "- [$label](https://github.com/$REPOSITORY/releases/download/$TAG/$name)"
             done
-          } > CHANGELOG.md
-      - uses: softprops/action-gh-release@v3
+          } > RELEASE_NOTES.md
+      - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.version.outputs.tag }}
-          target_commitish: ${{ github.event.workflow_run.head_sha }}
           name: Agork ${{ needs.version.outputs.tag }}
-          body_path: CHANGELOG.md
+          body_path: RELEASE_NOTES.md
           files: |
             artefatos/*
-            CHANGELOG.md
           draft: false
           prerelease: false
           make_latest: true

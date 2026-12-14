@@ -836,10 +836,7 @@ export default function App() {
         .map((msg) => ({
           id: msg.id!,
           title: msg.text.trim().split(/\r?\n/, 1)[0].slice(0, 80),
-          status:
-            mensagensProjeto.some((reply) => reply.threadId === msg.id && reply.role === "assistant")
-              ? ("completed" as const)
-              : undefined,
+          status: msg.threadStatus === "done" ? ("done" as const) : ("in_progress" as const),
         }))
         .reverse(),
     }));
@@ -860,10 +857,7 @@ export default function App() {
           .map((msg) => ({
             id: msg.id!,
             title: msg.text.trim().split(/\r?\n/, 1)[0].slice(0, 80),
-            status:
-              msgs.some((reply) => reply.threadId === msg.id && reply.role === "assistant")
-                ? ("completed" as const)
-                : undefined,
+            status: msg.threadStatus === "done" ? ("done" as const) : ("in_progress" as const),
           }))
           .reverse();
         return [projeto.root, threads] as const;
@@ -1144,6 +1138,7 @@ export default function App() {
           chatAtualId={chatAtualId}
           projetoAtual={projetoAtual}
           threadsPorProjeto={threadsPorProjeto}
+          showCompletedThreads={preferencias.showCompletedThreadsInSidebar}
           threadStatusPorId={threadStatusPorId}
           threadSelecionadaId={painelAberto === "thread" ? threadSelecionadaId : null}
           busca=""
@@ -1194,6 +1189,7 @@ export default function App() {
             chatAtualId={chatAtualId}
             projetoAtual={projetoAtual}
             threadsPorProjeto={threadsPorProjeto}
+          showCompletedThreads={preferencias.showCompletedThreadsInSidebar}
             threadStatusPorId={threadStatusPorId}
             threadSelecionadaId={painelAberto === "thread" ? threadSelecionadaId : null}
             busca=""

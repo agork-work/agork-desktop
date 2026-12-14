@@ -60,8 +60,16 @@ pub enum RunEvent {
         role: String,
     },
     ToolUse {
+        #[serde(rename = "callId", skip_serializing_if = "Option::is_none")]
+        call_id: Option<String>,
         name: String,
         summary: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        status: Option<&'static str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        input: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
     },
     Usage {
         #[serde(rename = "inputTokens")]
@@ -541,8 +549,31 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
                 EngineEvent::Agent(AgentEvent::ToolUse { name, summary }) => event_context.emitir(
                     &app,
                     RunEvent::ToolUse {
+                        call_id: None,
                         name: name.clone(),
                         summary: summary.clone(),
+                        status: None,
+                        input: None,
+                        output: None,
+                    },
+                    None,
+                ),
+                EngineEvent::Agent(AgentEvent::ToolActivity {
+                    call_id,
+                    name,
+                    summary,
+                    status,
+                    input,
+                    output,
+                }) => event_context.emitir(
+                    &app,
+                    RunEvent::ToolUse {
+                        call_id: Some(call_id.clone()),
+                        name: name.clone(),
+                        summary: summary.clone(),
+                        status: Some(status.as_str()),
+                        input: input.clone(),
+                        output: output.clone(),
                     },
                     None,
                 ),

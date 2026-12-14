@@ -245,7 +245,7 @@ export function DockerWorkspace({ stacks, selection, onSelect, onRefresh }: Dock
           </Alert>
         )}
 
-        <Text size="xs" c="dimmed" fw={600} tt="uppercase">
+        <Text size="xs" c="dimmed" fw={600}>
           {t("Logs do container")}
         </Text>
         <ScrollArea flex={1} mih={180} type="auto">
@@ -257,7 +257,7 @@ export function DockerWorkspace({ stacks, selection, onSelect, onRefresh }: Dock
         <Stack gap="xs">
           <Group gap="xs" align="center">
             <IconTerminal2 size={16} />
-            <Text size="xs" c="dimmed" fw={600} tt="uppercase">
+            <Text size="xs" c="dimmed" fw={600}>
               Docker Exec
             </Text>
           </Group>
@@ -485,7 +485,7 @@ export function DockerWorkspace({ stacks, selection, onSelect, onRefresh }: Dock
               </Button>
             </Group>
 
-            <Text size="xs" c="dimmed" fw={600} tt="uppercase">
+            <Text size="xs" c="dimmed" fw={600}>
               {t("Imagens utilizadas na stack")}
             </Text>
             <Stack gap="xs">
@@ -498,7 +498,7 @@ export function DockerWorkspace({ stacks, selection, onSelect, onRefresh }: Dock
 
             <Divider />
 
-            <Text size="xs" c="dimmed" fw={600} tt="uppercase">
+            <Text size="xs" c="dimmed" fw={600}>
               {t("Todas as imagens locais")}
             </Text>
             <Stack gap="xs">

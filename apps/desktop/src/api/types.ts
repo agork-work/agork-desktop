@@ -153,7 +153,15 @@ export type RunEvent = (
   | { kind: "node-started"; nodeId: string; agentId: string | null }
   | { kind: "node-finished"; nodeId: string }
   | { kind: "agent"; id: string; name: string; avatar: string; model: string; tool: Tool | null; role: string }
-  | { kind: "tool-use"; name: string; summary: string }
+  | {
+      kind: "tool-use";
+      callId?: string;
+      name: string;
+      summary: string;
+      status?: "running" | "completed" | "failed";
+      input?: string;
+      output?: string;
+    }
   | { kind: "usage"; inputTokens: number; outputTokens: number; tool: Tool; mode: "delta" | "snapshot" }
   | { kind: "approval"; plan: string; approvalId: string; nodeId: string; stepApproval: boolean }
   | { kind: "tasks-awaiting-release"; approvalId: string }

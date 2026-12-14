@@ -1,80 +1,140 @@
 # Agork
 
-Orquestrador de agentes de IA para desktop. O núcleo é em Rust; a interface é [Tauri 2](https://tauri.app/) com React, [Mantine](https://mantine.dev/), [React Flow](https://reactflow.dev/) e [xterm.js](https://xtermjs.org/).
+**Orquestrador de agentes de IA para desktop.**  
+Combine múltiplos provedores e CLIs de IA em um único workspace com chat em threads, streaming em tempo real, inspeção de ferramentas, controle de arquivos alterados, workflows visuais, terminal integrado, Git e gestão segura de segredos.
 
-Os agentes rodam por meio das ferramentas que você já usa: Claude Code, Codex e Antigravity (`agy`). Cada agente tem um papel, uma ferramenta, um modelo, um modo de permissão e skills. Os agentes são ligados em workflows com aprovação humana do plano.
+Núcleo em **Rust**, interface desktop em **Tauri 2 + React + Mantine + React Flow + xterm.js**.
 
-**Status:** Fase 1 em andamento. Veja o roteiro de aceitação em `documentos/agork/aceitacao-fase-1.md`.
+---
 
-## Requisitos
+## Screenshots
 
-- macOS arm64 (Apple Silicon) ou Linux x86_64
-- Rust stable (o `rust-toolchain.toml` define o canal)
-- Node.js com npm (frontend e CLI do Tauri, em `apps/desktop`)
-- Linux: WebKitGTK 4.1 e afins (`sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libdbus-1-dev build-essential file patchelf`)
-- Para usar o app: as CLIs das ferramentas instaladas e autenticadas (`claude`, `codex`, `agy`)
+> Adicione os prints do app em `docs/screenshots/` com os nomes abaixo para exibição automática no README:
+
+| Workspace & Chat com Threads | Atividade de Ferramentas & Diffs |
+|---|---|
+| ![Workspace e Chat](docs/screenshots/chat-workspace.png) | ![Ferramentas e Alterações](docs/screenshots/tools-and-changes.png) |
+
+| Canvas de Workflows | Configurações & Agentes |
+|---|---|
+| ![Workflows](docs/screenshots/workflow-canvas.png) | ![Configurações](docs/screenshots/settings-agents.png) |
+
+---
+
+## Como o Agork funciona
+
+1. **Multi-provedor e Multi-CLI:** conecte agentes usando **Claude Code** (`claude`), **Codex** (`codex`), **Antigravity** (`agy`), **OpenCode** (`opencode`) ou provedores **OpenAI-compatible** (Google AI Studio, NVIDIA NIM, Z.ai, Cloudflare Workers AI, OpenRouter e endpoints customizados).
+2. **Chat por projeto com Threads e Ciclo de Vida:**
+   - Cada conversa inicia uma thread **Em progresso** (indicador amarelo) no chat principal e no menu lateral.
+   - Feche a thread quando concluir (clicando no indicador ou escrevendo *"pode fechar essa thread"*) para marcá-la como **Concluída** (check verde) — e reabra quando quiser.
+   - Fixe mensagens importantes (**Pin**) no topo do chat principal para acesso rápido.
+3. **Streaming & Atividade de Ferramentas:**
+   - Respostas em streaming em tempo real (`text-delta`).
+   - Painel retrátil de atividade de ferramentas com cronômetro ao vivo, visualização do comando/entrada em monospace, saída completa e botões de cópia.
+   - Card de arquivos alterados com diff visual e reversão individual ou em lote (*Undo*).
+4. **Workflows, Skills, MCP e Segurança:**
+   - Fluxos visuais com múltiplos agentes, delegação e aprovação humana.
+   - Skills globais (`~/.agork/skills/`) e por projeto (`<projeto>/.agork/skills/`).
+   - Servidores MCP (`stdio` e `http`) e cofre de credenciais integrado ao Keychain/Secret Service do sistema operacional.
+
+---
+
+## Instalação
+
+Baixe o instalador da versão mais recente na página de **[Releases](../../releases)**:
+
+- **macOS (Apple Silicon arm64):** `Agork-<versão>-macos-arm64.dmg`
+  - *Nota:* enquanto os pacotes não forem assinados/notarizados, na primeira abertura use **Clique direito → Abrir** ou execute:
+    ```bash
+    xattr -dr com.apple.quarantine /Applications/Agork.app
+    ```
+- **Windows (x86_64):** `Agork_<versão>_x64-setup.exe` (NSIS) ou `Agork_<versão>_x64_en-US.msi`
+- **Linux (x86_64):** `Agork_<versão>_amd64.deb` ou `Agork-<versão>-linux-x86_64.AppImage`
+
+---
+
+## Estrutura do Projeto
+
+```text
+agork/
+├── apps/desktop/           # App Tauri 2 (src/ = React/Mantine, src-tauri/ = backend Rust)
+├── crates/
+│   ├── agork-core/         # Domínio, skills, projetos, harness e motor de workflows
+│   ├── agork-store/        # Persistência SQLite (~/.agork/agork.db) e cofre de chaves
+│   └── agork-adapters/     # Adaptadores de CLIs e APIs OpenAI-compatible (SSE + tools)
+├── packaging/              # Scripts de empacotamento (macOS .dmg, Linux .deb/AppImage)
+├── scripts/                # Scripts auxiliares locais (ex.: build-e-rodar.sh)
+└── .github/workflows/      # CI (macOS/Linux/Windows) e Release multiplataforma
+```
+
+O contrato de comandos e eventos entre backend Rust e frontend React está documentado em [`apps/desktop/CONTRATO.md`](apps/desktop/CONTRATO.md).
+
+---
 
 ## Desenvolvimento
 
+### Pré-requisitos
+
+- **Rust stable** (definido em `rust-toolchain.toml`)
+- **Node.js 22+** e `npm`
+- **Linux:** dependências do WebKitGTK 4.1:
+  ```bash
+  sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libdbus-1-dev build-essential file patchelf
+  ```
+- **Windows:** WebView2 (já presente no Windows 10/11) e Visual Studio C++ Build Tools.
+
+### Comandos principais
+
 ```bash
-npm --prefix apps/desktop ci                # dependências do frontend (uma vez)
-npm --prefix apps/desktop run tauri dev     # abre o app (Vite com recarga + backend Rust)
-cargo test --workspace                      # testes
+# Instalar dependências do frontend (uma vez)
+npm --prefix apps/desktop ci
+
+# Rodar em modo desenvolvimento (Vite + Tauri)
+npm --prefix apps/desktop run tauri dev
+
+# Validar frontend (TypeScript + Vite build)
+npm --prefix apps/desktop run build
+
+# Rodar testes e lint do workspace Rust
+cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-npm --prefix apps/desktop run build         # tipos e build do frontend
+cargo fmt --all -- --check
 ```
 
-O contrato entre o backend e o frontend (comandos, eventos e códigos de erro) está em `apps/desktop/CONTRATO.md`.
-
-O teste do cofre de chaves do sistema não roda por padrão (pede permissão ao usuário):
+No macOS, para gerar o build release, criar o `.dmg` em `dist/` e abrir o app automaticamente:
 
 ```bash
-cargo test -p agork-store -- --ignored
+./scripts/build-e-rodar.sh
 ```
 
-## Dados do usuário
+---
 
-- `~/.agork/agork.db`: agentes, workflows e configurações (SQLite).
+## Como gerar uma Release
 
-Projetos novos recebem um `AGENTS.md` com o modo de desenvolvimento básico: o agente conversa e só altera arquivos quando solicitado. Skills associadas ao agente continuam ativas. Edite o `AGENTS.md` do projeto para personalizar as instruções.
-- `~/.agork/skills/`: skills globais.
-- `<projeto>/.agork/skills/`: skills de cada projeto.
-- Chaves de API: no cofre do sistema (Keychain no macOS, Secret Service no Linux), nunca em arquivos.
+A pipeline em [`.github/workflows/release.yml`](.github/workflows/release.yml) gera automaticamente os instaladores para **macOS arm64**, **Linux x86_64** e **Windows x86_64** e publica a GitHub Release com changelog:
 
-## Instaladores
+- **Via Tag (recomendado):**
+  ```bash
+  git tag v0.3.0
+  git push origin v0.3.0
+  ```
+- **Manual:** na aba **Actions → Release → Run workflow**, informando a versão desejada.
 
-```bash
-./packaging/macos/build-dmg.sh      # dist/Agork-<versão>-macos-arm64.dmg
-./packaging/linux/build-deb.sh      # dist/Agork_<versão>_amd64.deb
-./packaging/linux/build-appimage.sh # dist/Agork-<versão>-linux-x86_64.AppImage
-```
+---
 
-Ao atualizar e compilar o app no macOS, use `./scripts/build-e-rodar.sh`: além de gerar e abrir
-o build atualizado, o script cria automaticamente um novo `.dmg` versionado em `dist/`. Para
-gerar o build e o `.dmg` sem abrir o aplicativo, use `./scripts/build-e-rodar.sh --so-build`.
+## Como Contribuir
 
-Os três usam o build do Tauri (`tauri build`), que compila o frontend e o backend em release. No Linux o Tauri monta o pacote; no macOS ele gera o `Agork.app` e o script cria o `.dmg` com `hdiutil create`, porque o `.dmg` do Tauri falha de forma intermitente ao desmontar o volume. Ícones em `apps/desktop/src-tauri/icons`; versão, categoria e metadados em `apps/desktop/src-tauri/tauri.conf.json`. No Linux não precisa de `cargo-deb` nem `appimagetool`: o Tauri baixa o linuxdeploy na primeira vez.
+1. Faça um fork e crie uma branch a partir da `main`: `git checkout -b feat/minha-melhoria`
+2. Mantenha o código formatado e sem avisos:
+   - `cargo fmt --all`
+   - `cargo clippy --workspace --all-targets -- -D warnings`
+   - `cargo test --workspace`
+   - `npm --prefix apps/desktop run build`
+3. Se alterar comandos ou eventos Tauri, atualize [`apps/desktop/CONTRATO.md`](apps/desktop/CONTRATO.md).
+4. Abra um Pull Request descrevendo o contexto, a mudança e como testar (inclua screenshots para mudanças de UI).
 
-Após um push de merge para `main`, a release é criada automaticamente quando o workflow `CI` termina com sucesso. Cada release publica o `.dmg` para macOS arm64 e os pacotes `.deb` e AppImage para Linux x86_64. A página da release inclui links diretos para cada instalador. A versão usa a linha major/minor de `tauri.conf.json` e o número sequencial da execução de release.
-
-Os pacotes não são assinados nem notarizados. No macOS, na primeira abertura, use clique direito > Abrir, ou remova o atributo de quarentena:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/Agork.app
-```
-
-O `.dmg` foi gerado e conferido no macOS arm64. O AppImage e o `.deb` ainda precisam ser gerados e testados num Linux x86_64.
-
-## Estrutura
-
-- `crates/agork-core`: domínio, skills, projetos, configurações, contrato das ferramentas e motor de workflow. Sem interface nem banco.
-- `crates/agork-store`: persistência em SQLite e cofre de chaves.
-- `crates/agork-adapters`: adaptadores das CLIs (Claude Code, Codex, Antigravity).
-- `apps/desktop`: app Tauri. `src/` é o frontend (React); `src-tauri/` é o backend que expõe os comandos.
-- `packaging/`: scripts de geração dos instaladores.
-- `archive/agork-app-gpui`: a interface GPUI anterior e seus arquivos de empacotamento, guardados para consulta.
-- `.github/workflows/`: CI (testes e lint em macOS arm64 e Linux x86_64) e release (após CI bem-sucedido na `main`).
+---
 
 ## Licença
 
-MIT OR Apache-2.0. O repositório permanece privado até decisão de abrir o código.
+Dual-licensed sob **MIT** ou **Apache-2.0**. Veja [`LICENSE-MIT`](LICENSE-MIT) e [`LICENSE-APACHE`](LICENSE-APACHE).

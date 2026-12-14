@@ -42,7 +42,6 @@ import {
   IconTerminal2,
   IconUsersGroup,
   IconUpload,
-  IconX,
 } from "@tabler/icons-react";
 import type { Agent, AgentDefaults, Permission, Profile, ProjectInfo, Role, RtkToolStatus, Tool, ToolStatus } from "../api/types";
 import { FERRAMENTAS } from "../api/types";
@@ -89,15 +88,15 @@ interface Props {
   initialSection?: "mcp" | "tools" | "vault";
 }
 
-const sections: { id: SectionId; label: string; icon: typeof IconAdjustments; description: string }[] = [
-  { id: "tools", label: "1. Ferramentas", icon: IconTool, description: "Verifique CLIs instaladas (Claude, Codex, AGY, Git, RTK)." },
-  { id: "providers", label: "2. Provedores", icon: IconPlug, description: "Conecte GitHub e provedores de modelos." },
-  { id: "mcp", label: "3. MCP Servers", icon: IconPuzzle2, description: "Conecte servidores MCP (Jira, Postgres, Cloudflare, AWS, etc.)." },
-  { id: "vault", label: "4. Vault & Ambientes", icon: IconKey, description: "Cofre local criptografado, AWS SSO e ambientes configuráveis por projeto." },
-  { id: "roles", label: "5. Papéis", icon: IconUsersGroup, description: "Defina responsabilidades e skills associadas a cada papel." },
-  { id: "agents", label: "6. Agentes", icon: IconRobot, description: "Configure os agentes que respondem no chat e nos projetos." },
+const sections: { id: SectionId; label: string; icon: typeof IconAdjustments; description: string; group?: "IA" | "Suporte" }[] = [
   { id: "general", label: "General", icon: IconAdjustments, description: "Organize the workspace around the way you work." },
   { id: "appearance", label: "Appearance", icon: IconBrush, description: "Choose the colors and type used throughout Agork." },
+  { id: "tools", label: "Ferramentas", icon: IconTool, description: "Verifique CLIs instaladas (Claude, Codex, AGY, Git, RTK)." },
+  { id: "providers", label: "Provedores", icon: IconPlug, description: "Conecte GitHub e provedores de modelos.", group: "IA" },
+  { id: "roles", label: "Papéis", icon: IconUsersGroup, description: "Defina responsabilidades e skills associadas a cada papel.", group: "IA" },
+  { id: "agents", label: "Agentes", icon: IconRobot, description: "Configure os agentes que respondem no chat e nos projetos.", group: "IA" },
+  { id: "vault", label: "Vault e Ambientes", icon: IconKey, description: "Cofre local criptografado, AWS SSO e ambientes configuráveis por projeto.", group: "Suporte" },
+  { id: "mcp", label: "MCP Servers", icon: IconPuzzle2, description: "Conecte servidores MCP (Jira, Postgres, Cloudflare, AWS, etc.).", group: "Suporte" },
   { id: "clearData", label: "Clear data", icon: IconDatabaseX, description: "Delete all Agork data stored in your home folder." },
 ];
 
@@ -580,24 +579,31 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
               <Text fw={650} size="md">{t("Settings")}</Text>
               <Text size="xs" c="dimmed">{t("Agork preferences")}</Text>
             </Box>
-            <Tooltip label={t("Close settings")}>
-              <ActionIcon variant="subtle" color="gray" onClick={onClose} aria-label={t("Close settings")}><IconX size={18} /></ActionIcon>
-            </Tooltip>
           </Group>
           <Stack gap={3}>
-            {sections.map(({ id, label, icon: Icon }) => (
-              <Box key={id}>
-                {id === "clearData" && <Divider my="xs" />}
-                <NavLink
-                  label={t(label)}
-                  leftSection={<Icon size={17} stroke={1.7} />}
-                  active={activeSection === id}
-                  onClick={() => setActiveSection(id)}
-                  className="settings-nav-item"
-                  color={id === "clearData" ? "red" : undefined}
-                />
-              </Box>
-            ))}
+            {sections.map(({ id, label, icon: Icon, group }, index) => {
+              const prevGroup = index > 0 ? sections[index - 1].group : undefined;
+              const showGroupHeader = Boolean(group && group !== prevGroup);
+              return (
+                <Box key={id}>
+                  {showGroupHeader && (
+                    <Text size="xs" fw={600} c="dimmed" tt="uppercase" px="xs" pt="sm" pb={4} style={{ letterSpacing: "0.05em" }}>
+                      {group}
+                    </Text>
+                  )}
+                  {id === "clearData" && <Divider my="xs" />}
+                  <NavLink
+                    label={t(label)}
+                    leftSection={<Icon size={17} stroke={1.7} />}
+                    active={activeSection === id}
+                    onClick={() => setActiveSection(id)}
+                    className="settings-nav-item"
+                    color={id === "clearData" ? "red" : undefined}
+                    pl={group ? "md" : undefined}
+                  />
+                </Box>
+              );
+            })}
           </Stack>
           <Text className="settings-sidebar__footer" size="xs" c="dimmed">{t("Settings are saved on this device")}</Text>
         </Box>
@@ -681,6 +687,15 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                 <PreferenceGroup title={t("Workspace navigation")} description={t("Choose where the project and chat sidebar sits.")}>
                   <SettingRow label={t("Sidebar position")} hint={t("This applies to the project navigation sidebar.")}>
                     <SegmentedControl value={preferences.sidebarSide} onChange={(value) => setPreference("sidebarSide", value as PanelSide)} data={[{ label: t("Left"), value: "left" }, { label: t("Right"), value: "right" }]} />
+                  </SettingRow>
+                  <SettingRow
+                    label="Mostrar conversas concluídas no menu lateral"
+                    hint="Por padrão, apenas conversas em progresso aparecem como subitens do projeto."
+                  >
+                    <Switch
+                      checked={Boolean(preferences.showCompletedThreadsInSidebar)}
+                      onChange={(event) => setPreference("showCompletedThreadsInSidebar", event.currentTarget.checked)}
+                    />
                   </SettingRow>
                 </PreferenceGroup>
                 <PreferenceGroup title={t("Tool panels")} description={t("Choose the opening side for each workspace panel.")}>
@@ -1266,7 +1281,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
               <Paper p="sm" radius="md" withBorder>
                 <Stack gap={6} align="center">
                   <Text size="xs" c="dimmed">Digite este código no GitHub:</Text>
-                  <Text size="xl" fw={700} ff="monospace" style={{ letterSpacing: 2 }}>{githubDeviceFlow.userCode}</Text>
+                  <Text size="xl" fw={600} ff="monospace" style={{ letterSpacing: 2, fontVariantNumeric: "tabular-nums" }}>{githubDeviceFlow.userCode}</Text>
                   <Anchor
                     size="xs"
                     onClick={() => void invoke("open_external_url", { url: githubDeviceFlow.verificationUri })}

@@ -7,6 +7,7 @@ import {
   Badge,
   Box,
   Button,
+  Checkbox,
   Group,
   MultiSelect,
   PasswordInput,
@@ -21,7 +22,7 @@ import {
 import { IconPencil, IconPlus, IconTrash, IconUpload } from "@tabler/icons-react";
 import type { Agent, Role, Tool, ToolStatus } from "../api/types";
 import { FERRAMENTAS } from "../api/types";
-import { excluirAgente, listarModelosDaFerramenta, listarModelosOpenAiCompatible, listarModelosOpenRouter, obterConfigOpenAiCompatible, openRouterConfigurado, salvarAgente, salvarChaveOpenRouter, type OpenAiCompatibleProvider } from "../api/agents";
+import { excluirAgente, lerPermissoesAntigravityAgente, listarModelosDaFerramenta, listarModelosOpenAiCompatible, listarModelosOpenRouter, obterConfigOpenAiCompatible, openRouterConfigurado, salvarAgente, salvarChaveOpenRouter, salvarPermissoesAntigravityAgente, type OpenAiCompatibleProvider } from "../api/agents";
 import { getProjectEnvironments, type EnvironmentProfile } from "../api/vault";
 import { lerPadroesAgente } from "../api/settings";
 import type { SkillInfo } from "../api/skills";
@@ -76,6 +77,7 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
   const t = useT();
   const textoDoErro = useTextoDoErro();
   const [draft, setDraft] = useState<Agent | null>(null);
+  const [agyPermissions, setAgyPermissions] = useState<string[]>([]);
   const [modelOptions, setModelOptions] = useState<string[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [connector, setConnector] = useState<"opencode" | "openrouter">("opencode");
@@ -182,6 +184,18 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
     }
   };
 
+  useEffect(() => {
+    if (!draft?.id || draft.tool !== "antigravity") {
+      setAgyPermissions([]);
+      return;
+    }
+    let ativo = true;
+    lerPermissoesAntigravityAgente(draft.id)
+      .then((perms) => { if (ativo) setAgyPermissions(perms); })
+      .catch(() => { if (ativo) setAgyPermissions([]); });
+    return () => { ativo = false; };
+  }, [draft?.id, draft?.tool]);
+
   const set = <K extends keyof Agent>(key: K, value: Agent[K]) => setDraft((current) => current && { ...current, [key]: value });
 
   const save = async () => {
@@ -202,6 +216,9 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
         ...draft,
         model: connector === "openrouter" && !model.startsWith("openrouter/") ? `openrouter/${model}` : model,
       });
+      if (saved.tool === "antigravity") {
+        await salvarPermissoesAntigravityAgente(saved.id, agyPermissions).catch(() => {});
+      }
       onAgentsChange(draft.id ? agents.map((agent) => agent.id === saved.id ? saved : agent) : [...agents, saved]);
       setDraft(null);
     } catch (e) {
@@ -442,6 +459,27 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
                 <SegmentedControl value={draft.permission} onChange={(value) => set("permission", value as Agent["permission"])} data={permissionOptions.map((option) => ({ ...option, label: t(option.label) }))} />
               </Box>
             </Group>
+            {draft.tool === "antigravity" && (
+              <Paper withBorder p="sm" radius="md">
+                <Stack gap={6}>
+                  <Text size="xs" fw={600}>{t("Permissões de sessão do Antigravity (headless)")}</Text>
+                  {draft.permission === "auto" ? (
+                    <Text size="xs" c="dimmed">
+                      {t("No modo Auto, todas as ferramentas do Antigravity são aprovadas automaticamente na sessão.")}
+                    </Text>
+                  ) : (
+                    <Checkbox.Group value={agyPermissions} onChange={setAgyPermissions}>
+                      <Group gap="md" wrap="wrap">
+                        <Checkbox value="command(*)" label={t("Comandos (Bash)")} size="xs" />
+                        <Checkbox value="subagent(*)" label={t("Subagentes")} size="xs" />
+                        <Checkbox value="web(*)" label={t("Web / Busca")} size="xs" />
+                        <Checkbox value="mcp(*)" label={t("MCP")} size="xs" />
+                      </Group>
+                    </Checkbox.Group>
+                  )}
+                </Stack>
+              </Paper>
+            )}
             <Stack gap={4}>
               <MultiSelect label={t("Agent-specific skills")} description={t("Optional additions for this agent; role skills are inherited automatically.")} placeholder={t("No agent-specific skills")} searchable data={skills.map((skill) => ({ value: skill.name, label: `/${skill.name}` }))} value={draft.skills} onChange={(value) => set("skills", value)} />
               {draft.role.trim() && (

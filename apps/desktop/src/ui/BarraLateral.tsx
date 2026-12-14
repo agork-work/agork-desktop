@@ -45,7 +45,7 @@ const projectIcon = {
 export interface ProjectThreadItem {
   id: string;
   title: string;
-  status?: "running" | "completed";
+  status?: "running" | "in_progress" | "done" | "completed";
 }
 
 interface Props {
@@ -56,6 +56,7 @@ interface Props {
   threadsPorProjeto: Record<string, ProjectThreadItem[]>;
   threadStatusPorId: Record<string, "running" | "completed">;
   threadSelecionadaId: string | null;
+  showCompletedThreads?: boolean;
   busca: string;
   onMudarModo: (chat: boolean) => void;
   onAdicionar: () => void;
@@ -93,6 +94,7 @@ export function BarraLateral({
   threadsPorProjeto,
   threadStatusPorId,
   threadSelecionadaId,
+  showCompletedThreads = false,
   busca,
   onMudarModo: _onMudarModo,
   onAdicionar,
@@ -405,7 +407,9 @@ export function BarraLateral({
                 );
               })
             : projetosFiltrados.map((projeto) => {
-                const todasThreads = threadsPorProjeto[projeto.root] ?? [];
+                const todasThreads = (threadsPorProjeto[projeto.root] ?? []).filter(
+                  (thread) => showCompletedThreads || thread.status !== "done",
+                );
                 const threadsVisiveis =
                   termo && !(projeto.appearance?.displayName || projeto.name).toLowerCase().includes(termo)
                     ? todasThreads.filter((thread) => thread.title.toLowerCase().includes(termo))
@@ -419,8 +423,8 @@ export function BarraLateral({
                 const fixado = pinnedRoots.includes(projeto.root);
                 const emHover = projetoHover === projeto.root;
                 return (
+                  <Stack key={projeto.root} gap={2}>
                   <NavLink
-                    key={projeto.root}
                     className="sidebar-list-item"
                     disableRightSectionRotation
                     onMouseEnter={() => setProjetoHover(projeto.root)}
@@ -433,11 +437,12 @@ export function BarraLateral({
                     }
                     label={projeto.appearance?.displayName || projeto.name}
                     active={projetoAtual?.root === projeto.root && !threadSelecionadaId}
-                    opened={temThreads ? expandido : false}
-                    onChange={(aberto) =>
-                      setAbertos((atual) => ({ ...atual, [projeto.root]: aberto }))
-                    }
-                    onClick={() => onAbrirProjeto(projeto)}
+                    onClick={() => {
+                      if (temThreads) {
+                        setAbertos((atual) => ({ ...atual, [projeto.root]: !expandido }));
+                      }
+                      onAbrirProjeto(projeto);
+                    }}
                     rightSection={
                       emHover ? (
                         <Group gap={2} wrap="nowrap" onClick={(event) => event.stopPropagation()}>
@@ -481,9 +486,13 @@ export function BarraLateral({
                         <IconPinnedFilled size={12} color="var(--mantine-color-blue-6)" />
                       ) : null
                     }
-                  >
+                  />
+                  {temThreads && expandido && (
+                    <Stack gap={2} pl="md">
                     {threadsVisiveis.map((thread) => {
-                      const status = threadStatusPorId[thread.id] ?? thread.status;
+                      const runtimeStatus = threadStatusPorId[thread.id];
+                      const isRunning = runtimeStatus === "running";
+                      const isDone = thread.status === "done";
                       return (
                       <NavLink
                         key={thread.id}
@@ -499,17 +508,34 @@ export function BarraLateral({
                           threadSelecionadaId === thread.id
                         }
                         rightSection={
-                          status === "running" ? (
+                          isRunning ? (
                             <Loader size={12} />
-                          ) : status === "completed" ? (
-                            <IconCircleCheck size={14} color="var(--mantine-color-green-6)" />
-                          ) : null
+                          ) : isDone ? (
+                            <Tooltip label="Concluída" withinPortal>
+                              <IconCircleCheck size={14} color="var(--mantine-color-green-6)" />
+                            </Tooltip>
+                          ) : (
+                            <Tooltip label="Em progresso" withinPortal>
+                              <span
+                                aria-label="Em progresso"
+                                style={{
+                                  display: "inline-block",
+                                  width: 8,
+                                  height: 8,
+                                  borderRadius: "50%",
+                                  background: "var(--mantine-color-yellow-6)",
+                                }}
+                              />
+                            </Tooltip>
+                          )
                         }
                         onClick={() => onAbrirThread(projeto, thread.id)}
                       />
                       );
                     })}
-                  </NavLink>
+                    </Stack>
+                  )}
+                  </Stack>
                 );
               })}
         </Stack>

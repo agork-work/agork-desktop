@@ -4,7 +4,10 @@
 use std::collections::BTreeMap;
 
 use agork_core::{
-    harness::{format_verification_feedback, run_verification_commands},
+    harness::{
+        format_verification_feedback, run_verification_commands_with_options, LoopGuard,
+        DEFAULT_MAX_REPEATED_EVENTS, DEFAULT_VERIFY_TIMEOUT,
+    },
     normalize_project_environments, AgentEvent, AgentRunner, McpServerConfig, PermissionMode,
     ProjectEnvironments, RunError, RunOutcome, RunRequest, Tool,
 };
@@ -514,6 +517,21 @@ impl EnvironmentRunner {
                 name,
                 summary: self.redact(&summary),
             },
+            AgentEvent::ToolActivity {
+                call_id,
+                name,
+                summary,
+                status,
+                input,
+                output,
+            } => AgentEvent::ToolActivity {
+                call_id,
+                name,
+                summary: self.redact(&summary),
+                status,
+                input: input.map(|v| self.redact(&v)),
+                output: output.map(|v| self.redact(&v)),
+            },
             AgentEvent::Limit { message } => AgentEvent::Limit {
                 message: self.redact(&message),
             },
@@ -544,13 +562,34 @@ impl AgentRunner for EnvironmentRunner {
         let mut current_request = enriched;
         let should_verify = !self.verification_commands.is_empty()
             && current_request.permission != PermissionMode::Plan;
+        let mut last_verification_feedback: Option<String> = None;
 
         for attempt in 0..=MAX_VERIFICATION_RETRIES {
+            let mut loop_guard = LoopGuard::new(DEFAULT_MAX_REPEATED_EVENTS);
+            let mut loop_detected_reason: Option<String> = None;
+            let cancel_flag = current_request.cancel.clone();
+
             let mut wrapped_cb = |event: AgentEvent| {
-                on_event(self.redact_event(event));
+                let redacted = self.redact_event(event);
+                if loop_detected_reason.is_none() {
+                    if let Some(reason) = loop_guard.observe(&redacted) {
+                        loop_detected_reason = Some(reason.clone());
+                        cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                        on_event(AgentEvent::Error(reason));
+                    }
+                }
+                on_event(redacted);
             };
 
-            let outcome = match self.inner.run(&current_request, &mut wrapped_cb) {
+            let run_result = self.inner.run(&current_request, &mut wrapped_cb);
+            if let Some(reason) = loop_detected_reason {
+                return Err(RunError::Failed {
+                    code: None,
+                    stderr: reason,
+                });
+            }
+
+            let outcome = match run_result {
                 Ok(mut out) => {
                     out.final_text = self.redact(&out.final_text);
                     out
@@ -575,11 +614,19 @@ impl AgentRunner for EnvironmentRunner {
                 return Ok(outcome);
             }
 
-            let results = run_verification_commands(
+            let results = run_verification_commands_with_options(
                 &current_request.working_dir,
                 &self.verification_commands,
                 &current_request.env_vars,
+                DEFAULT_VERIFY_TIMEOUT,
+                &current_request.cancel,
             );
+            if current_request
+                .cancel
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                return Err(RunError::Cancelled);
+            }
             let passed_count = results.iter().filter(|r| r.passed).count();
             on_event(AgentEvent::ToolUse {
                 name: "verification-gate".to_string(),
@@ -595,16 +642,25 @@ impl AgentRunner for EnvironmentRunner {
             };
             let feedback = self.redact(&raw_feedback);
 
+            if last_verification_feedback.as_deref() == Some(feedback.as_str()) {
+                return Err(RunError::Failed {
+                    code: None,
+                    stderr: format!(
+                        "VerificationGate estagnado: o mesmo erro se repetiu na tentativa {} sem progresso:\n{feedback}",
+                        attempt + 1
+                    ),
+                });
+            }
+            last_verification_feedback = Some(feedback.clone());
+
             if attempt == MAX_VERIFICATION_RETRIES {
-                let mut final_outcome = outcome;
-                if !final_outcome.final_text.is_empty() {
-                    final_outcome.final_text.push_str("\n\n");
-                }
-                final_outcome.final_text.push_str(&format!(
-                    "[VerificationGate falhou após {} tentativas]\n{feedback}",
-                    MAX_VERIFICATION_RETRIES + 1
-                ));
-                return Ok(final_outcome);
+                return Err(RunError::Failed {
+                    code: None,
+                    stderr: format!(
+                        "VerificationGate falhou após {} tentativas:\n{feedback}",
+                        MAX_VERIFICATION_RETRIES + 1
+                    ),
+                });
             }
 
             current_request.session_id = outcome.session_id.or(current_request.session_id);

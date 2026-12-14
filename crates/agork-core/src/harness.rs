@@ -4,12 +4,103 @@
 //! além do contrato de handoff entre etapas e do `VerificationGate` determinístico.
 
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use crate::runner::RunRequest;
+use crate::runner::{AgentEvent, RunRequest};
 
 const MAX_VERIFY_OUTPUT_CHARS: usize = 3_000;
+/// Tempo limite padrão para cada comando do `VerificationGate`.
+pub const DEFAULT_VERIFY_TIMEOUT: Duration = Duration::from_secs(120);
+/// Número padrão de eventos idênticos consecutivos para disparar detecção de *doom loop*.
+pub const DEFAULT_MAX_REPEATED_EVENTS: usize = 5;
+
+/// Detector de *doom loop* para o stream de eventos de um agente.
+///
+/// Observa chamadas de ferramenta (`AgentEvent::ToolUse`) e erros (`AgentEvent::Error`).
+/// Quando a mesma assinatura se repete consecutivamente `max_repeats` vezes, retorna o motivo
+/// do bloqueio para que o harness interrompa a execução.
+#[derive(Debug, Clone)]
+pub struct LoopGuard {
+    max_repeats: usize,
+    last_signature: Option<String>,
+    consecutive: usize,
+}
+
+impl LoopGuard {
+    pub fn new(max_repeats: usize) -> Self {
+        Self {
+            max_repeats: max_repeats.max(2),
+            last_signature: None,
+            consecutive: 0,
+        }
+    }
+
+    /// Observa um evento do agente e retorna `Some(motivo)` se um loop for detectado.
+    pub fn observe(&mut self, event: &AgentEvent) -> Option<String> {
+        let (signature, label) = match event {
+            AgentEvent::ToolUse { name, summary }
+            | AgentEvent::ToolActivity {
+                name,
+                summary,
+                status: crate::runner::ToolCallStatus::Running,
+                ..
+            } => {
+                let norm_name = name.trim().to_lowercase();
+                let norm_summary = normalize_loop_text(summary);
+                let sig = format!("tool:{norm_name}:{norm_summary}");
+                let desc = if summary.trim().is_empty() {
+                    format!("ferramenta '{name}'")
+                } else {
+                    format!("ferramenta '{name}' ({})", truncate_output(summary, 120))
+                };
+                (sig, desc)
+            }
+            AgentEvent::ToolActivity { .. } => return None,
+            AgentEvent::Error(msg) => {
+                let norm = normalize_loop_text(msg);
+                let sig = format!("error:{norm}");
+                let desc = format!("erro '{}'", truncate_output(msg, 120));
+                (sig, desc)
+            }
+            // Streaming de texto, uso de tokens e início de sessão não resetam o contador de
+            // chamadas repetitivas, pois modelos costumam emitir breves frases entre tentativas
+            // idênticas de ferramenta.
+            AgentEvent::SessionStarted(_)
+            | AgentEvent::Text(_)
+            | AgentEvent::TextDelta(_)
+            | AgentEvent::Usage(_)
+            | AgentEvent::Limit { .. } => return None,
+        };
+
+        if self.last_signature.as_deref() == Some(signature.as_str()) {
+            self.consecutive += 1;
+        } else {
+            self.last_signature = Some(signature);
+            self.consecutive = 1;
+        }
+
+        if self.consecutive >= self.max_repeats {
+            Some(format!(
+                "loop detectado: {label} repetiu {} vezes seguidas sem progresso",
+                self.consecutive
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+fn normalize_loop_text(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
 
 /// Diretriz base enxuta aplicada a qualquer modelo.
 pub const BASE_HARNESS_PROMPT: &str = "\
@@ -107,6 +198,63 @@ pub fn parse_handoff(text: &str) -> StepHandoff {
     handoff
 }
 
+/// Formata a saída de uma etapa para o próximo nó usando `StepHandoff` quando houver
+/// seções estruturadas (`---HANDOFF---` ou campos de arquivos/validações/pendências),
+/// mantendo o texto original como fallback seguro.
+pub fn format_handoff_context(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let has_delimiters = trimmed.contains("---HANDOFF---");
+    let handoff = parse_handoff(trimmed);
+    let has_structured_fields = !handoff.files_changed.is_empty()
+        || !handoff.validations.is_empty()
+        || !handoff.pending.is_empty();
+    if !has_delimiters && !has_structured_fields {
+        return trimmed.to_string();
+    }
+
+    let mut sections = Vec::new();
+    if !handoff.summary.trim().is_empty() {
+        sections.push(format!("Resumo: {}", handoff.summary.trim()));
+    }
+    if !handoff.files_changed.is_empty() {
+        sections.push(format!(
+            "Arquivos alterados:\n{}",
+            handoff
+                .files_changed
+                .iter()
+                .map(|f| format!("- {f}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
+    if !handoff.validations.is_empty() {
+        sections.push(format!(
+            "Validações:\n{}",
+            handoff
+                .validations
+                .iter()
+                .map(|v| format!("- {v}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
+    if !handoff.pending.is_empty() {
+        sections.push(format!(
+            "Pendências:\n{}",
+            handoff
+                .pending
+                .iter()
+                .map(|p| format!("- {p}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
+    sections.join("\n\n")
+}
+
 fn strip_prefix_ci<'a>(original: &'a str, lower: &str, prefixes: &[&str]) -> Option<&'a str> {
     for prefix in prefixes {
         if lower.starts_with(prefix) {
@@ -133,17 +281,45 @@ pub struct VerificationResult {
     pub output: String,
 }
 
-/// Executa comandos de verificação/dry-run do ambiente no diretório do projeto.
+/// Executa comandos de verificação/dry-run do ambiente no diretório do projeto
+/// com timeout padrão (`DEFAULT_VERIFY_TIMEOUT`).
 pub fn run_verification_commands(
     working_dir: &Path,
     commands: &[String],
     env_vars: &BTreeMap<String, String>,
+) -> Vec<VerificationResult> {
+    let cancel = AtomicBool::new(false);
+    run_verification_commands_with_options(
+        working_dir,
+        commands,
+        env_vars,
+        DEFAULT_VERIFY_TIMEOUT,
+        &cancel,
+    )
+}
+
+/// Executa comandos de verificação/dry-run com timeout por comando e suporte a cancelamento.
+pub fn run_verification_commands_with_options(
+    working_dir: &Path,
+    commands: &[String],
+    env_vars: &BTreeMap<String, String>,
+    timeout: Duration,
+    cancel: &AtomicBool,
 ) -> Vec<VerificationResult> {
     let mut results = Vec::with_capacity(commands.len());
     for raw_cmd in commands {
         let cmd = raw_cmd.trim();
         if cmd.is_empty() {
             continue;
+        }
+        if cancel.load(Ordering::Relaxed) {
+            results.push(VerificationResult {
+                command: cmd.to_string(),
+                passed: false,
+                exit_code: None,
+                output: "comando de verificação cancelado pelo usuário".to_string(),
+            });
+            break;
         }
         #[cfg(target_os = "windows")]
         let mut command = {
@@ -158,28 +334,16 @@ pub fn run_verification_commands(
             c
         };
 
-        command.current_dir(working_dir);
+        command
+            .current_dir(working_dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         for (k, v) in env_vars {
             command.env(k, v);
         }
 
-        match command.output() {
-            Ok(out) => {
-                let mut combined = String::from_utf8_lossy(&out.stdout).to_string();
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                if !stderr.trim().is_empty() {
-                    if !combined.is_empty() && !combined.ends_with('\n') {
-                        combined.push('\n');
-                    }
-                    combined.push_str(&stderr);
-                }
-                results.push(VerificationResult {
-                    command: cmd.to_string(),
-                    passed: out.status.success(),
-                    exit_code: out.status.code(),
-                    output: truncate_output(&combined, MAX_VERIFY_OUTPUT_CHARS),
-                });
-            }
+        let mut child = match command.spawn() {
+            Ok(child) => child,
             Err(err) => {
                 results.push(VerificationResult {
                     command: cmd.to_string(),
@@ -187,7 +351,111 @@ pub fn run_verification_commands(
                     exit_code: None,
                     output: format!("falha ao iniciar comando de verificação: {err}"),
                 });
+                continue;
             }
+        };
+
+        let stdout_handle = child.stdout.take().map(|mut pipe| {
+            thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = pipe.read_to_end(&mut buf);
+                buf
+            })
+        });
+        let stderr_handle = child.stderr.take().map(|mut pipe| {
+            thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = pipe.read_to_end(&mut buf);
+                buf
+            })
+        });
+
+        let started = Instant::now();
+        let mut cancelled = false;
+        let mut timed_out = false;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) => {
+                    if cancel.load(Ordering::Relaxed) {
+                        cancelled = true;
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
+                    }
+                    if started.elapsed() >= timeout {
+                        timed_out = true;
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
+                    }
+                    thread::sleep(Duration::from_millis(25));
+                }
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+            }
+        };
+
+        let stdout_bytes = stdout_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+        let stderr_bytes = stderr_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+
+        let mut combined = String::from_utf8_lossy(&stdout_bytes).to_string();
+        let stderr = String::from_utf8_lossy(&stderr_bytes);
+        if !stderr.trim().is_empty() {
+            if !combined.is_empty() && !combined.ends_with('\n') {
+                combined.push('\n');
+            }
+            combined.push_str(&stderr);
+        }
+
+        if cancelled {
+            results.push(VerificationResult {
+                command: cmd.to_string(),
+                passed: false,
+                exit_code: None,
+                output: "comando de verificação cancelado pelo usuário".to_string(),
+            });
+            break;
+        }
+        if timed_out {
+            let prefix = format!(
+                "tempo limite excedido ({}s) ao executar comando de verificação",
+                timeout.as_secs()
+            );
+            let output = if combined.trim().is_empty() {
+                prefix
+            } else {
+                format!("{prefix}\n{}", truncate_output(&combined, MAX_VERIFY_OUTPUT_CHARS))
+            };
+            results.push(VerificationResult {
+                command: cmd.to_string(),
+                passed: false,
+                exit_code: None,
+                output,
+            });
+            continue;
+        }
+
+        match status {
+            Some(st) => results.push(VerificationResult {
+                command: cmd.to_string(),
+                passed: st.success(),
+                exit_code: st.code(),
+                output: truncate_output(&combined, MAX_VERIFY_OUTPUT_CHARS),
+            }),
+            None => results.push(VerificationResult {
+                command: cmd.to_string(),
+                passed: false,
+                exit_code: None,
+                output: "falha ao aguardar conclusão do comando de verificação".to_string(),
+            }),
         }
     }
     results
@@ -368,5 +636,91 @@ Pendências: nenhuma
         let fb = format_verification_feedback(&fail).expect("feedback");
         assert!(fb.contains("erro-gate"));
         assert!(fb.contains("exit 2"));
+    }
+
+    #[test]
+    fn format_handoff_context_compacta_bloco_estruturado_e_preserva_texto_livre() {
+        let structured = "Texto introdutório longo que não precisa ir adiante.\n\
+---HANDOFF---
+Resumo: Implementado cache
+Arquivos:
+- src/cache.rs
+Validações:
+- cargo test
+Pendências: nenhuma
+---END_HANDOFF---";
+        let formatted = format_handoff_context(structured);
+        assert!(formatted.contains("Resumo: Implementado cache"));
+        assert!(formatted.contains("- src/cache.rs"));
+        assert!(formatted.contains("- cargo test"));
+        assert!(!formatted.contains("Texto introdutório longo"));
+
+        let free = "Apenas uma resposta em texto livre.";
+        assert_eq!(format_handoff_context(free), free);
+    }
+
+    #[test]
+    fn verification_gate_respeita_timeout_e_cancelamento() {
+        let dir = std::env::temp_dir();
+        let env = BTreeMap::new();
+        let cancel = AtomicBool::new(false);
+
+        let timed_out = run_verification_commands_with_options(
+            &dir,
+            &["sleep 2".to_string()],
+            &env,
+            Duration::from_millis(100),
+            &cancel,
+        );
+        assert_eq!(timed_out.len(), 1);
+        assert!(!timed_out[0].passed);
+        assert!(timed_out[0].output.contains("tempo limite excedido"));
+
+        cancel.store(true, Ordering::Relaxed);
+        let cancelled = run_verification_commands_with_options(
+            &dir,
+            &["echo nao-deve-rodar".to_string()],
+            &env,
+            Duration::from_secs(5),
+            &cancel,
+        );
+        assert_eq!(cancelled.len(), 1);
+        assert!(!cancelled[0].passed);
+        assert!(cancelled[0].output.contains("cancelado"));
+    }
+
+    #[test]
+    fn loop_guard_detecta_repeticao_consecutiva_e_ignora_texto_intermediario() {
+        let mut guard = LoopGuard::new(3);
+        let repeated = AgentEvent::ToolUse {
+            name: "bash".to_string(),
+            summary: "cargo test".to_string(),
+        };
+
+        assert!(guard.observe(&repeated).is_none());
+        assert!(guard.observe(&AgentEvent::TextDelta("tentando de novo".into())).is_none());
+        assert!(guard.observe(&repeated).is_none());
+        let reason = guard.observe(&repeated).expect("deve detectar loop na 3a vez");
+        assert!(reason.contains("loop detectado"));
+        assert!(reason.contains("bash"));
+    }
+
+    #[test]
+    fn loop_guard_reseta_quando_ferramenta_ou_resumo_muda() {
+        let mut guard = LoopGuard::new(3);
+        let a = AgentEvent::ToolUse {
+            name: "read_file".to_string(),
+            summary: "src/a.rs".to_string(),
+        };
+        let b = AgentEvent::ToolUse {
+            name: "read_file".to_string(),
+            summary: "src/b.rs".to_string(),
+        };
+
+        assert!(guard.observe(&a).is_none());
+        assert!(guard.observe(&a).is_none());
+        assert!(guard.observe(&b).is_none());
+        assert!(guard.observe(&a).is_none());
+        assert!(guard.observe(&a).is_none());
     }
 }

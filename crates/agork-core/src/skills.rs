@@ -16,6 +16,14 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 const SKILL_FILE: &str = "SKILL.md";
+
+const BUILTIN_AGENT_MGMT_MD: &str =
+    include_str!("../builtin_skills/agork-agent-mgmt/SKILL.md");
+
+/// Skills built-in distribuídas com o Agork `(nome_da_pasta, conteudo_skill_md)`.
+pub fn builtin_skill_templates() -> &'static [(&'static str, &'static str)] {
+    &[("agork-agent-mgmt", BUILTIN_AGENT_MGMT_MD)]
+}
 const MAX_DEPTH_REPO: usize = 8;
 
 /// Origem de uma skill descoberta.

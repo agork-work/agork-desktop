@@ -65,6 +65,24 @@ pub struct Usage {
     pub output_tokens: u64,
 }
 
+/// Estado de uma chamada de ferramenta durante a execução.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolCallStatus {
+    Running,
+    Completed,
+    Failed,
+}
+
+impl ToolCallStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 /// Evento normalizado emitido durante a execução, independente da ferramenta.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgentEvent {
@@ -76,6 +94,15 @@ pub enum AgentEvent {
     TextDelta(String),
     /// Chamada de ferramenta feita pelo agente (ler arquivo, rodar comando, editar).
     ToolUse { name: String, summary: String },
+    /// Chamada de ferramenta detalhada com ciclo de vida (`running` -> `completed`/`failed`), entrada e saída.
+    ToolActivity {
+        call_id: String,
+        name: String,
+        summary: String,
+        status: ToolCallStatus,
+        input: Option<String>,
+        output: Option<String>,
+    },
     /// Uso de tokens parcial ou final.
     Usage(Usage),
     /// Aviso de limite ou expiração de token, para notificar o usuário.

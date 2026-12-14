@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ActionIcon, Alert, Badge, Box, Button, Divider, Group, Loader, Paper, ScrollArea, SegmentedControl, Select, Stack, Text, Tooltip } from "@mantine/core";
-import { IconBook, IconCircleDot, IconExternalLink, IconGitBranch, IconGitCommit, IconGitPullRequest, IconRefresh, IconSparkles, IconTag, IconX } from "@tabler/icons-react";
+import { IconBook, IconCircleDot, IconExternalLink, IconGitBranch, IconGitCommit, IconGitPullRequest, IconRefresh, IconTag, IconX } from "@tabler/icons-react";
 import {
   carregarHistoricoRepositorio,
   carregarPainelGitHub,
@@ -190,7 +190,7 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
                 <IconCircleDot size={13} color="var(--mantine-color-green-6)" />
                 <Text size="xs" c="dimmed">Issues</Text>
               </Group>
-              <Text size="md" fw={700}>{openIssuesCount}</Text>
+              <Text size="md" fw={600} style={{ fontVariantNumeric: "tabular-nums" }}>{openIssuesCount}</Text>
             </Stack>
           </Paper>
           <Paper p="xs" radius="md" withBorder>
@@ -199,7 +199,7 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
                 <IconGitCommit size={13} color="var(--mantine-color-blue-6)" />
                 <Text size="xs" c="dimmed">Commits</Text>
               </Group>
-              <Text size="md" fw={700}>{commitsCount}</Text>
+              <Text size="md" fw={600} style={{ fontVariantNumeric: "tabular-nums" }}>{commitsCount}</Text>
             </Stack>
           </Paper>
           <Paper p="xs" radius="md" withBorder>
@@ -208,7 +208,7 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
                 <IconGitPullRequest size={13} color="var(--mantine-color-grape-6)" />
                 <Text size="xs" c="dimmed">PRs</Text>
               </Group>
-              <Text size="md" fw={700}>{openPrsCount}</Text>
+              <Text size="md" fw={600} style={{ fontVariantNumeric: "tabular-nums" }}>{openPrsCount}</Text>
             </Stack>
           </Paper>
         </Box>
@@ -239,7 +239,7 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
                   Essa branch ainda não tem PR, crie um PR com IA
                 </Text>
               </Box>
-              <Button size="xs" radius="md" leftSection={<IconSparkles size={14} />} onClick={criarPrComIa}>
+              <Button size="xs" radius="md" leftSection={<IconGitPullRequest size={14} />} onClick={criarPrComIa}>
                 Criar PR com IA
               </Button>
             </Stack>

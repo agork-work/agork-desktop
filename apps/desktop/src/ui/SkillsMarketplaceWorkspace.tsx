@@ -31,7 +31,7 @@ import {
   IconSearch,
   IconShieldCheck,
   IconShieldExclamation,
-  IconSparkles,
+  IconPackage,
   IconStar,
   IconTrash,
   IconUser,
@@ -65,6 +65,23 @@ function formatCompactNumber(value: number): string {
   return String(value);
 }
 
+function normalizeSkillKey(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+function extractFolderFromSkillPath(path?: string | null): string | null {
+  if (!path) return null;
+  const parts = path.replace(/\\/g, "/").split("/").filter(Boolean);
+  if (parts.length >= 2 && parts[parts.length - 1].toLowerCase() === "skill.md") {
+    return parts[parts.length - 2];
+  }
+  return parts[parts.length - 1] ?? null;
+}
+
 export function SkillsMarketplaceWorkspace({
   installedSkills,
   editingSkill,
@@ -83,7 +100,9 @@ export function SkillsMarketplaceWorkspace({
   const [marketplaceItems, setMarketplaceItems] = useState<MarketplaceSkill[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [installingId, setInstallingId] = useState<string | null>(null);
+  const [installSuccess, setInstallSuccess] = useState<{ name: string; path: string } | null>(null);
+  const [installingIds, setInstallingIds] = useState<Set<string>>(() => new Set());
+  const [recentlyInstalledById, setRecentlyInstalledById] = useState<Record<string, SkillInfo>>({});
   const [deleteTarget, setDeleteTarget] = useState<{ name: string; path: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [securityByPath, setSecurityByPath] = useState<Record<string, SkillSecurityReport>>({});
@@ -117,8 +136,16 @@ export function SkillsMarketplaceWorkspace({
 
   const installedByName = useMemo(() => {
     const map = new Map<string, SkillInfo>();
+    const register = (key: string | null | undefined, skill: SkillInfo) => {
+      if (!key) return;
+      const lower = key.trim().toLowerCase();
+      if (lower && !map.has(lower)) map.set(lower, skill);
+      const normalized = normalizeSkillKey(key);
+      if (normalized && !map.has(normalized)) map.set(normalized, skill);
+    };
     for (const skill of installedSkills) {
-      map.set(skill.name.toLowerCase(), skill);
+      register(skill.name, skill);
+      register(extractFolderFromSkillPath(skill.path), skill);
     }
     return map;
   }, [installedSkills]);
@@ -128,7 +155,12 @@ export function SkillsMarketplaceWorkspace({
     setError(null);
     try {
       const items = await listarMarketplaceSkills(src, q);
-      setMarketplaceItems(items);
+      const sorted = [...items].sort((a, b) => {
+        const starsDiff = (b.githubStars ?? -1) - (a.githubStars ?? -1);
+        if (starsDiff !== 0) return starsDiff;
+        return (b.installs ?? 0) - (a.installs ?? 0);
+      });
+      setMarketplaceItems(sorted);
     } catch (failure) {
       setError(textoDoErro(failure));
     } finally {
@@ -151,15 +183,34 @@ export function SkillsMarketplaceWorkspace({
   };
 
   const handleInstall = async (item: MarketplaceSkill) => {
-    setInstallingId(item.id);
+    setInstallingIds((prev) => {
+      const next = new Set(prev);
+      next.add(item.id);
+      return next;
+    });
     setError(null);
+    setInstallSuccess(null);
     try {
-      await instalarSkillMarketplace(item);
+      const installedFile = await instalarSkillMarketplace(item);
+      setRecentlyInstalledById((prev) => ({
+        ...prev,
+        [item.id]: {
+          name: installedFile.name,
+          description: installedFile.description,
+          source: "global",
+          path: installedFile.path,
+        },
+      }));
+      setInstallSuccess({ name: installedFile.name, path: installedFile.path });
       window.dispatchEvent(new Event("agork:skills-updated"));
     } catch (failure) {
       setError(textoDoErro(failure));
     } finally {
-      setInstallingId(null);
+      setInstallingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
     }
   };
 
@@ -171,6 +222,16 @@ export function SkillsMarketplaceWorkspace({
       await excluirSkill(deleteTarget.path);
       if (editingSkill?.path === deleteTarget.path) {
         onEditSkill(null);
+      }
+      setRecentlyInstalledById((prev) => {
+        const next: Record<string, SkillInfo> = {};
+        for (const [key, val] of Object.entries(prev)) {
+          if (val.path !== deleteTarget.path) next[key] = val;
+        }
+        return next;
+      });
+      if (installSuccess?.path === deleteTarget.path) {
+        setInstallSuccess(null);
       }
       window.dispatchEvent(new Event("agork:skills-updated"));
       setDeleteTarget(null);
@@ -211,7 +272,7 @@ export function SkillsMarketplaceWorkspace({
       >
         <Group justify="space-between" align="center" wrap="wrap" gap="sm">
           <Group gap="sm" align="center">
-            <IconSparkles size={20} />
+            <IconPackage size={20} stroke={1.5} />
             <Box>
               <Text fw={600} size="md" lh={1.2}>
                 {t("Skills Marketplace")}
@@ -254,6 +315,33 @@ export function SkillsMarketplaceWorkspace({
           mt="sm"
         >
           {error}
+        </Alert>
+      )}
+
+      {installSuccess && (
+        <Alert
+          color="green"
+          variant="light"
+          icon={<IconCheck size={16} />}
+          withCloseButton
+          onClose={() => setInstallSuccess(null)}
+          mx="lg"
+          mt="sm"
+        >
+          <Group justify="space-between" align="center" gap="sm" wrap="wrap">
+            <Text size="sm">
+              {t("Skill instalada:")} <strong>{installSuccess.name}</strong>
+            </Text>
+            <Button
+              size="xs"
+              variant="light"
+              color="green"
+              leftSection={<IconEdit size={13} />}
+              onClick={() => onEditSkill(installSuccess)}
+            >
+              {t("Abrir skill")}
+            </Button>
+          </Group>
         </Alert>
       )}
 
@@ -339,9 +427,12 @@ export function SkillsMarketplaceWorkspace({
               <SimpleGrid cols={{ base: 1, md: 2 }} spacing="sm">
                 {marketplaceItems.map((item, index) => {
                   const installed =
+                    recentlyInstalledById[item.id] ??
                     installedByName.get(item.slug.toLowerCase()) ??
-                    installedByName.get(item.name.toLowerCase());
-                  const isInstalling = installingId === item.id;
+                    installedByName.get(normalizeSkillKey(item.slug)) ??
+                    installedByName.get(item.name.toLowerCase()) ??
+                    installedByName.get(normalizeSkillKey(item.name));
+                  const isInstalling = installingIds.has(item.id);
 
                   return (
                     <Card key={item.id} withBorder radius="md" p="md">
@@ -414,7 +505,7 @@ export function SkillsMarketplaceWorkspace({
                           </Group>
 
                           <Group justify="flex-end" gap="xs">
-                            {installed && installed.path ? (
+                            {installed ? (
                               <>
                                 <Badge
                                   size="sm"
@@ -424,32 +515,36 @@ export function SkillsMarketplaceWorkspace({
                                 >
                                   {t("Instalada")}
                                 </Badge>
-                                <Button
-                                  size="xs"
-                                  variant="light"
-                                  leftSection={<IconEdit size={13} />}
-                                  onClick={() =>
-                                    onEditSkill({ path: installed.path!, name: installed.name })
-                                  }
-                                >
-                                  {t("Editar")}
-                                </Button>
-                                <Tooltip label={t("Excluir")}>
-                                  <ActionIcon
-                                    size="sm"
-                                    variant="subtle"
-                                    color="red"
-                                    onClick={() =>
-                                      setDeleteTarget({
-                                        name: installed.name,
-                                        path: installed.path!,
-                                      })
-                                    }
-                                    aria-label={t("Excluir")}
-                                  >
-                                    <IconTrash size={14} />
-                                  </ActionIcon>
-                                </Tooltip>
+                                {installed.path && (
+                                  <>
+                                    <Button
+                                      size="xs"
+                                      variant="light"
+                                      leftSection={<IconEdit size={13} />}
+                                      onClick={() =>
+                                        onEditSkill({ path: installed.path!, name: installed.name })
+                                      }
+                                    >
+                                      {t("Editar")}
+                                    </Button>
+                                    <Tooltip label={t("Excluir")}>
+                                      <ActionIcon
+                                        size="sm"
+                                        variant="subtle"
+                                        color="red"
+                                        onClick={() =>
+                                          setDeleteTarget({
+                                            name: installed.name,
+                                            path: installed.path!,
+                                          })
+                                        }
+                                        aria-label={t("Excluir")}
+                                      >
+                                        <IconTrash size={14} />
+                                      </ActionIcon>
+                                    </Tooltip>
+                                  </>
+                                )}
                               </>
                             ) : (
                               <Button
@@ -459,7 +554,7 @@ export function SkillsMarketplaceWorkspace({
                                 loading={isInstalling}
                                 onClick={() => void handleInstall(item)}
                               >
-                                {t("Instalar")}
+                                {isInstalling ? t("Instalando…") : t("Instalar")}
                               </Button>
                             )}
                           </Group>

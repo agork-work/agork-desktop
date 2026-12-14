@@ -458,7 +458,9 @@ pub async fn install_marketplace_skill(
                     "repositório GitHub ausente para instalar skill do skills.sh",
                 )
             })?;
-            install_from_skills_sh(&repo_slug, &slug)
+            tauri::async_runtime::spawn_blocking(move || install_from_skills_sh(&repo_slug, &slug))
+                .await
+                .map_err(|err| ErroApp::new("marketplace.task_failed", err.to_string()))?
         }
         other => Err(ErroApp::new(
             "marketplace.unsupported_registry",
@@ -502,6 +504,7 @@ fn install_from_skills_sh(repo: &str, slug: &str) -> Result<SkillFileDto, ErroAp
     let repo_url = format!("https://github.com/{repo}.git");
     let temp_dir = std::env::temp_dir().join(format!("agork-mp-{}", Uuid::new_v4()));
     let output = Command::new("git")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .args(["clone", "--depth", "1", &repo_url])
         .arg(&temp_dir)
         .output()
@@ -516,27 +519,41 @@ fn install_from_skills_sh(repo: &str, slug: &str) -> Result<SkillFileDto, ErroAp
         ));
     }
 
-    let discovered = agork_core::skills::discover_skills(&temp_dir, None);
+    let candidates = find_skill_dirs_recursive(&temp_dir, 5);
     let slug_lower = slug.to_lowercase();
-    let matched = discovered
+    let slug_norm = normalize_skill_key(slug);
+    let mut parsed_candidates = Vec::new();
+    for dir in candidates {
+        let skill_md_path = dir.join("SKILL.md");
+        if let Ok(content) = fs::read_to_string(&skill_md_path) {
+            if let Ok(parsed) = agork_core::skills::parse_skill_md(&content) {
+                parsed_candidates.push((dir, parsed));
+            }
+        }
+    }
+
+    let matched = parsed_candidates
         .iter()
-        .find(|s| {
-            s.name.to_lowercase() == slug_lower
-                || s.path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|n| n.to_lowercase() == slug_lower)
-                    .unwrap_or(false)
+        .find(|(dir, parsed)| {
+            let name_lower = parsed.name.to_lowercase();
+            let dir_name = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_lowercase();
+            name_lower == slug_lower
+                || normalize_skill_key(&parsed.name) == slug_norm
+                || (dir != &temp_dir && (dir_name == slug_lower || normalize_skill_key(&dir_name) == slug_norm))
         })
         .or_else(|| {
-            if discovered.len() == 1 {
-                discovered.first()
+            if parsed_candidates.len() == 1 {
+                parsed_candidates.first()
             } else {
                 None
             }
         });
 
-    let Some(skill) = matched else {
+    let Some((skill_dir, parsed)) = matched else {
         let _ = fs::remove_dir_all(&temp_dir);
         return Err(ErroApp::new(
             "marketplace.skill_not_found",
@@ -544,21 +561,19 @@ fn install_from_skills_sh(repo: &str, slug: &str) -> Result<SkillFileDto, ErroAp
         ));
     };
 
-    let skill_md_path = skill.path.join("SKILL.md");
-    let content = fs::read_to_string(&skill_md_path)
-        .map_err(|err| ErroApp::new("marketplace.read_failed", err.to_string()))?;
-    let parsed = agork_core::skills::parse_skill_md(&content).map_err(ErroApp::from)?;
-
     let skills_root = crate::commands::pasta_skills_global_pub()?;
     fs::create_dir_all(&skills_root)
         .map_err(|err| ErroApp::new("marketplace.io", err.to_string()))?;
 
-    let folder_name = skill
-        .path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or(slug)
-        .to_string();
+    let folder_name = if skill_dir == &temp_dir {
+        slug.to_string()
+    } else {
+        skill_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(slug)
+            .to_string()
+    };
     let dest = skills_root.join(&folder_name);
     if dest.exists() {
         let _ = fs::remove_dir_all(&temp_dir);
@@ -569,23 +584,73 @@ fn install_from_skills_sh(repo: &str, slug: &str) -> Result<SkillFileDto, ErroAp
         .param("name", &folder_name));
     }
 
-    copy_dir_recursive(&skill.path, &dest)
+    copy_dir_recursive(skill_dir, &dest)
         .map_err(|err| ErroApp::new("marketplace.copy_failed", err.to_string()))?;
     let _ = fs::remove_dir_all(&temp_dir);
 
     Ok(SkillFileDto {
-        name: parsed.name,
-        description: parsed.description,
+        name: parsed.name.clone(),
+        description: parsed.description.clone(),
         path: format!("@skills/{folder_name}/SKILL.md"),
     })
+}
+
+fn normalize_skill_key(value: &str) -> String {
+    value
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+fn find_skill_dirs_recursive(root: &Path, max_depth: usize) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    collect_skill_dirs(root, max_depth, &mut found);
+    found
+}
+
+fn collect_skill_dirs(dir: &Path, depth_left: usize, out: &mut Vec<PathBuf>) {
+    if dir.join("SKILL.md").is_file() {
+        out.push(dir.to_path_buf());
+    }
+    if depth_left == 0 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut subdirs: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_dir()
+                && !matches!(
+                    p.file_name().and_then(|n| n.to_str()),
+                    Some(".git" | "node_modules" | "target" | "dist" | "build")
+                )
+        })
+        .collect();
+    subdirs.sort();
+    for sub in subdirs {
+        collect_skill_dirs(&sub, depth_left - 1, out);
+    }
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
+        let name = entry.file_name();
+        if matches!(name.to_str(), Some(".git" | "node_modules")) {
+            continue;
+        }
         let file_type = entry.file_type()?;
-        let target: PathBuf = dst.join(entry.file_name());
+        let target: PathBuf = dst.join(&name);
         if file_type.is_dir() {
             copy_dir_recursive(&entry.path(), &target)?;
         } else {

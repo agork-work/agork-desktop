@@ -1,5 +1,16 @@
 import type { FileChange, Tool } from "../api/types";
 
+export interface ToolActivityItem {
+  callId?: string;
+  name: string;
+  summary: string;
+  status?: "running" | "completed" | "failed";
+  input?: string;
+  output?: string;
+  startedAt?: number;
+  finishedAt?: number;
+}
+
 export interface ChatMessage {
   role: "user" | "assistant";
   text: string;
@@ -10,7 +21,9 @@ export interface ChatMessage {
   model?: string;
   tool?: Tool | null;
   agentRole?: string;
-  tools?: { name: string; summary: string }[];
+  tools?: ToolActivityItem[];
+  pinned?: boolean;
+  threadStatus?: "in_progress" | "done";
   usage?: { inputTokens: number; outputTokens: number };
   images?: { root: string; path: string }[];
   /** Arquivos anexados pelo usuário, preservados para respostas futuras na mesma thread. */

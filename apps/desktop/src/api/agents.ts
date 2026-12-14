@@ -8,6 +8,12 @@ export const salvarAgente = (agent: Agent) => invoke<Agent>("save_agent", { agen
 
 export const excluirAgente = (id: string) => invoke<void>("delete_agent", { id });
 
+export const lerPermissoesAntigravityAgente = (agentId: string) =>
+  invoke<string[]>("get_agent_agy_permissions", { agentId });
+
+export const salvarPermissoesAntigravityAgente = (agentId: string, permissions: string[]) =>
+  invoke<string[]>("set_agent_agy_permissions", { agentId, permissions });
+
 export const statusFerramentas = () => invoke<ToolStatus[]>("tool_statuses");
 
 export interface RtkStatus {

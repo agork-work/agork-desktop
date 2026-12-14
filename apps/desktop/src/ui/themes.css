@@ -11,6 +11,9 @@
   --agork-user-message: color-mix(in srgb, var(--mantine-primary-color-filled) 11%, var(--mantine-color-body));
   --agork-user-border: color-mix(in srgb, var(--mantine-primary-color-filled) 24%, var(--mantine-color-default-border));
   --agork-sidebar-bg: color-mix(in srgb, var(--mantine-color-body) 92%, black);
+  --agork-window-radius: 26px;
+  --agork-frame-inset: 8px;
+  --agork-frame-radius: max(0px, calc(var(--agork-window-radius) - var(--agork-frame-inset)));
 }
 
 .sidebar-resize-handle {
@@ -248,7 +251,7 @@ body {
   gap: 0;
   overflow: hidden;
   box-sizing: border-box;
-  padding: calc(var(--app-shell-header-offset, 52px) + 4px) 8px 8px 8px;
+  padding: calc(var(--app-shell-header-offset, 52px) + 4px) var(--agork-frame-inset) var(--agork-frame-inset) var(--agork-frame-inset);
 }
 .workspace-main { flex: 1 1 auto; width: 100%; min-width: 0; }
 .workspace-main--split { flex: 1 1 0; width: auto !important; padding: 0 !important; }
@@ -261,7 +264,7 @@ body {
   height: 100%;
   overflow: hidden;
   border: 1px solid var(--mantine-color-default-border);
-  border-radius: 16px;
+  border-radius: var(--agork-frame-radius);
   background: var(--mantine-color-body);
 }
 .workspace-main > .chat-central {
@@ -269,10 +272,10 @@ body {
   width: auto;
   height: auto;
   min-height: 0;
-  margin: 4px 8px 8px 8px;
+  margin: 4px var(--agork-frame-inset) var(--agork-frame-inset) var(--agork-frame-inset);
   overflow: hidden;
   border: 1px solid var(--mantine-color-default-border);
-  border-radius: 16px;
+  border-radius: var(--agork-frame-radius);
   background: var(--agork-chat-bg);
   box-shadow: none;
 }
@@ -318,7 +321,7 @@ body {
 }
 .workspace-side-panel .react-flow__node .workflow-card--active {
   border-color: var(--mantine-color-green-6) !important;
-  box-shadow: 0 0 0 3px var(--mantine-color-green-light);
+  background: color-mix(in srgb, var(--mantine-color-green-6) 6%, var(--mantine-color-body)) !important;
 }
 .workspace-side-panel .react-flow__node .workflow-card--pending {
   border-color: var(--mantine-color-orange-5) !important;
@@ -384,7 +387,7 @@ body {
 .workspace-side-panel .panel-resize-handle:active span { height: 64px; opacity: 1; background: var(--mantine-primary-color-filled); }
 .app-content-frame--panel-left .workspace-side-panel .panel-resize-handle { right: 0 !important; left: auto !important; }
 .app-content-frame--panel-right .workspace-side-panel .panel-resize-handle { left: 0 !important; right: auto !important; }
-.app-content-frame--maximized .workspace-side-panel { position: absolute; inset: var(--app-shell-header-offset, 52px) 0 0; width: auto !important; max-width: none; min-width: 0; height: auto; flex: none; }
+.app-content-frame--maximized .workspace-side-panel { position: absolute; inset: calc(var(--app-shell-header-offset, 52px) + 4px) var(--agork-frame-inset) var(--agork-frame-inset) var(--agork-frame-inset); width: auto !important; max-width: none; min-width: 0; height: auto; flex: none; border-radius: var(--agork-frame-radius) !important; border: 1px solid var(--mantine-color-default-border); overflow: hidden; }
 .app-content-frame--maximized .workspace-main { display: none; }
 .app-content-frame--maximized { padding: 0; }
 .app-content-frame--maximized .workspace-side-panel::before { display: none; }
@@ -410,10 +413,10 @@ body {
   overflow: hidden !important;
 }
 .app-content-frame--panel-right .workspace-side-panel--split-tabs {
-  border-radius: 0 16px 16px 0 !important;
+  border-radius: 0 var(--agork-frame-radius) var(--agork-frame-radius) 0 !important;
 }
 .app-content-frame--panel-left .workspace-side-panel--split-tabs {
-  border-radius: 16px 0 0 16px !important;
+  border-radius: var(--agork-frame-radius) 0 0 var(--agork-frame-radius) !important;
 }
 .workspace-side-panel--split-tabs > .mantine-Paper-root {
   background: var(--mantine-color-body) !important;
@@ -453,7 +456,7 @@ body {
   max-width: 180px;
   min-width: 0;
   height: 32px;
-  padding: 0 8px 0 11px;
+  padding: 0 8px 0 12px;
   border: 1px solid transparent;
   border-bottom: 0;
   border-radius: 10px 10px 0 0;
