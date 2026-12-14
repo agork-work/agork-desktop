@@ -644,8 +644,12 @@ Pendências: nenhuma
         assert!(ok[0].passed);
         assert!(format_verification_feedback(&ok).is_none());
 
-        let fail =
-            run_verification_commands(&dir, &["echo erro-gate >&2; exit 2".to_string()], &env);
+        #[cfg(windows)]
+        let fail_cmd = "echo erro-gate 1>&2 & exit /b 2";
+        #[cfg(not(windows))]
+        let fail_cmd = "echo erro-gate >&2; exit 2";
+
+        let fail = run_verification_commands(&dir, &[fail_cmd.to_string()], &env);
         assert_eq!(fail.len(), 1);
         assert!(!fail[0].passed);
         let fb = format_verification_feedback(&fail).expect("feedback");
