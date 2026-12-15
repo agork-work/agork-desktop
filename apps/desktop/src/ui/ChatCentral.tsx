@@ -1728,7 +1728,6 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
     const agenteAtualObj = agenteDaThread ? agents.find((a) => a.id === agenteDaThread) : undefined;
     const novoAgenteObj = targetAgentId ? agents.find((a) => a.id === targetAgentId) : undefined;
     const ehTrocaDeAgenteNoDev = !chatOnly && Boolean(parentThreadId) && Boolean(agenteDaThread) && Boolean(targetAgentId) && agenteDaThread !== targetAgentId && !override?.direct;
-    const handoffPath = `.agork/handoffs/${threadId}.md`;
     const anexosCompletos = [...new Set([...anexos, ...anexosDaConversa, ...imagensDaConversa])];
 
     if (threadId) {
@@ -1741,40 +1740,65 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
     }
 
     if (ehTrocaDeAgenteNoDev && agenteAtualObj && novoAgenteObj) {
+      const mensagensThread = mensagensAtuais.current.filter(
+        (m) => m.id === threadId || m.threadId === threadId,
+      );
+      const pedidoOriginal = mensagensThread.find((m) => m.role === "user")?.text.trim() ?? "";
+      const tarefasThread = (tasks ?? []).filter((tk) => tk.threadId === threadId);
+      const arquivosAlterados = [...new Set([
+        ...mensagensThread.flatMap((m) => m.changes?.map((c) => c.path) ?? []),
+        ...mensagensThread.flatMap((m) =>
+          (m.tools ?? [])
+            .filter((tl) => /^(?:edit|write|multiedit|file_change|apply_patch|write_file|replace_file_content|patch)$/i.test(tl.name.trim()) && tl.summary.trim())
+            .map((tl) => tl.summary.trim()),
+        ),
+      ])].slice(0, 30);
+      const entregasRecentes = mensagensThread
+        .filter((m) => m.role === "assistant" && !m.id?.startsWith("tarefa:") && m.text.trim().length > 0)
+        .slice(-4)
+        .map((m) => {
+          const autor = m.name || "Agente";
+          const resumo = m.text.trim().length > 600 ? `${m.text.trim().slice(0, 600)}…` : m.text.trim();
+          return `### ${autor}\n${resumo}`;
+        });
+
+      const secoesHandoff: string[] = [
+        `Você está assumindo esta tarefa após @${agenteAtualObj.name}. Use o mapa estruturado abaixo sem precisar reler o histórico antigo.`,
+      ];
+      if (pedidoOriginal) {
+        secoesHandoff.push(`## Pedido original\n${pedidoOriginal.slice(0, 1000)}`);
+      }
+      if (tarefasThread.length > 0) {
+        const checklist = tarefasThread
+          .map((tk) => {
+            const box = tk.status === "completed" ? "[x]" : tk.status === "in-progress" ? "[~]" : "[ ]";
+            return `- ${box} **@${tk.agentName}**: ${tk.title}`;
+          })
+          .join("\n");
+        secoesHandoff.push(`## Mapa do plano / tarefas\n${checklist}`);
+      }
+      if (arquivosAlterados.length > 0) {
+        secoesHandoff.push(`## Arquivos já alterados\n${arquivosAlterados.map((p) => `- \`${p}\``).join("\n")}`);
+      }
+      if (entregasRecentes.length > 0) {
+        secoesHandoff.push(`## Resumo das últimas entregas\n${entregasRecentes.join("\n\n")}`);
+      }
+      secoesHandoff.push(`## Nova solicitação do usuário\n${request}`);
+
+      const promptNovoAgente = secoesHandoff.join("\n\n");
       setMessages((current) => [
         ...current,
         {
           id: crypto.randomUUID(),
           threadId,
           role: "assistant",
-          text: `Preparando contexto e plano de execução para **@${novoAgenteObj.name}** assumir…`,
+          text: `Contexto e mapa do plano transferidos instantaneamente para **@${novoAgenteObj.name}**.`,
           name: agenteAtualObj.name,
           agentId: agenteAtualObj.id,
           avatar: avatarGuardavel(agenteAtualObj.avatar),
         },
       ]);
-      const promptHandoff = [
-        `O usuário solicitou que @${novoAgenteObj.name} assuma esta tarefa a partir de agora.`,
-        `Antes de passar o bastão, gere o arquivo \`${handoffPath}\` no workspace contendo:`,
-        `1. **Contexto resumido:** o que já foi feito, decisões tomadas e arquivos relevantes.`,
-        `2. **Plano de execução:** os próximos passos claros para @${novoAgenteObj.name} continuar sem precisar reler o histórico.`,
-        `Pedido do usuário para a continuação: ${text}`,
-      ].join("\n\n");
-      const promptNovoAgente = [
-        `Você está assumindo esta tarefa após @${agenteAtualObj.name}.`,
-        `Leia apenas o arquivo de handoff \`${handoffPath}\` (que contém o contexto e o plano de execução preparados para você) e execute a solicitação abaixo sem reler o histórico antigo.`,
-        request,
-      ].join("\n\n");
 
-      filaExecucao.current.push({
-        request: promptHandoff,
-        selectedAgentId: agenteAtualObj.id,
-        chatOnly: false,
-        planMode: false,
-        attachments: anexosCompletos,
-        threadId,
-        runId: crypto.randomUUID(),
-      });
       filaExecucao.current.push({
         request: promptNovoAgente,
         selectedAgentId: novoAgenteObj.id,
@@ -1786,11 +1810,11 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
       });
 
       if (running) {
-        setAtividadeExecucao({ titulo: "Handoff na fila", detalhe: `${agenteAtualObj.name} preparará o contexto para ${novoAgenteObj.name}.` });
+        setAtividadeExecucao({ titulo: `${novoAgenteObj.name} na fila`, detalhe: "Assumirá assim que a etapa atual terminar." });
         return;
       }
       setRunning(true);
-      setAtividadeExecucao({ titulo: `${agenteAtualObj.name} está preparando o handoff…`, detalhe: `Gerando ${handoffPath} para ${novoAgenteObj.name}` });
+      setAtividadeExecucao({ titulo: `${novoAgenteObj.name} está assumindo…` });
       threadEmExecucao.current = threadId;
       chatOnlyExecucao.current = false;
       proximoDaFilaRef.current();
