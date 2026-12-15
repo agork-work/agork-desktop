@@ -694,7 +694,13 @@ export default function App() {
     };
     const fecharThread = () => {
       setThreadSelecionadaId(null);
-      setPainelAberto((atual) => atual === "thread" ? null : atual);
+      setPainelAberto((atual) => {
+        if (atual === "thread") {
+          setMaximizado(false);
+          return null;
+        }
+        return atual;
+      });
     };
     const atualizarStatusThread = (event: Event) => {
       const { threadId, status } = (event as CustomEvent<{ threadId?: string; status?: "running" | "completed" | "idle" }>).detail ?? {};
@@ -1243,7 +1249,10 @@ export default function App() {
           }}
           onDockerContainerAction={(action, id) => void executarAcaoContainer(action, id)}
           onAbrirProjeto={(projeto) => {
-            if (painelAberto === "thread") setPainelAberto(null);
+            if (painelAberto === "thread") {
+              setPainelAberto(null);
+              setMaximizado(false);
+            }
             setThreadSelecionadaId(null);
             void abrir(projeto);
           }}
@@ -1294,7 +1303,10 @@ export default function App() {
           }}
           onDockerContainerAction={(action, id) => void executarAcaoContainer(action, id)}
             onAbrirProjeto={(projeto) => {
-              if (painelAberto === "thread") setPainelAberto(null);
+              if (painelAberto === "thread") {
+                setPainelAberto(null);
+                setMaximizado(false);
+              }
               setThreadSelecionadaId(null);
               void abrir(projeto);
             }}
@@ -1318,7 +1330,7 @@ export default function App() {
           <Box className={`workspace-main${painelAberto && !skillEditor && !maximizado ? " workspace-main--split" : ""}`} style={{
             minWidth: 0,
             height: "100%",
-            display: maximizado ? "none" : "flex",
+            display: maximizado && painelAberto && !skillEditor ? "none" : "flex",
             flexDirection: "column",
             boxSizing: "border-box",
             padding: skillEditor

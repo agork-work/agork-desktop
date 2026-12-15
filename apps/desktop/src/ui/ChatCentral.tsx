@@ -30,9 +30,12 @@ import {
   IconCode,
   IconFile,
   IconFolder,
+  IconListCheck,
   IconPaperclip,
   IconPin,
   IconPinFilled,
+  IconPlayerPause,
+  IconPlayerPlay,
   IconPlayerStop,
   IconPlus,
   IconSend2,
@@ -45,6 +48,12 @@ import {
   IconMessageCircle,
 } from "@tabler/icons-react";
 import { ToolActivityCard } from "./ToolActivityCard";
+import {
+  extrairPlanoPorPassos,
+  montarPromptPasso,
+  montarPromptPlanejamentoPorPassos,
+  type StepPlanExecution,
+} from "./step-plan";
 import { invoke } from "@tauri-apps/api/core";
 import { lerImagemDoProjeto, listarDiretorio, restaurarArquivos } from "../api/project";
 import { listarSkills, type SkillInfo } from "../api/skills";
@@ -642,6 +651,13 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
   const [pendingApprovalId, setPendingApprovalId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState("");
   const [deciding, setDeciding] = useState(false);
+  const [modoPorPassos, setModoPorPassos] = useState(false);
+  const [stepPlan, setStepPlan] = useState<StepPlanExecution | null>(null);
+  const stepPlanRef = useRef<StepPlanExecution | null>(null);
+  stepPlanRef.current = stepPlan;
+  const planningRunIdRef = useRef<{ runId: string; planThreadId: string; originalRequest: string; selectedAgentId?: string; attachments: string[] } | null>(null);
+  const activeStepRunRef = useRef<{ runId: string; stepIndex: number; stepThreadId: string } | null>(null);
+  const executarProximoPassoRef = useRef<(plan: StepPlanExecution, stepIndex: number) => void>(() => {});
   const [taskFormOpen, setTaskFormOpen] = useState(false);
   const [taskTitle, setTaskTitle] = useState("");
   const [taskGoal, setTaskGoal] = useState("");
@@ -1292,6 +1308,71 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
           atualizarMensagensAtuais.current((current) => [...current, { id: crypto.randomUUID(), threadId: effectiveThreadId, role: "assistant", text: texto, name: "Agork", changes: changes.length ? changes : undefined }]);
         }
         if (!event.runId || runEmExecucao.current === event.runId) runEmExecucao.current = null;
+        if (planningRunIdRef.current && (!event.runId || event.runId === planningRunIdRef.current.runId)) {
+          const meta = planningRunIdRef.current;
+          planningRunIdRef.current = null;
+          if (event.status === "completed") {
+            const respostaPlano =
+              mensagensAtuais.current.find((m) => m.id === mensagemFinalId)?.text?.trim() ||
+              event.text?.trim() ||
+              "";
+            const parsed = extrairPlanoPorPassos(respostaPlano);
+            if (parsed && parsed.steps.length > 0) {
+              setStepPlan({
+                planThreadId: meta.planThreadId,
+                originalRequest: meta.originalRequest,
+                summary: parsed.summary,
+                steps: parsed.steps,
+                selectedAgentId: meta.selectedAgentId,
+                attachments: meta.attachments,
+                currentIndex: 0,
+                status: "awaiting_approval",
+                stepThreadIds: {},
+                completedStepIds: [],
+                changedFiles: [],
+              });
+            }
+          }
+        } else if (activeStepRunRef.current && (!event.runId || event.runId === activeStepRunRef.current.runId)) {
+          const stepMeta = activeStepRunRef.current;
+          activeStepRunRef.current = null;
+          const currentPlan = stepPlanRef.current;
+          if (currentPlan) {
+            if (event.status === "completed") {
+              const step = currentPlan.steps[stepMeta.stepIndex];
+              const novosArquivos = [...new Set([...currentPlan.changedFiles, ...changes.map((c) => c.path)])];
+              const completedStepIds = step && !currentPlan.completedStepIds.includes(step.id)
+                ? [...currentPlan.completedStepIds, step.id]
+                : currentPlan.completedStepIds;
+              atualizarMensagensAtuais.current((current) =>
+                current.map((msg) => (msg.id === stepMeta.stepThreadId ? { ...msg, threadStatus: "done" } : msg)),
+              );
+              const nextIndex = stepMeta.stepIndex + 1;
+              if (currentPlan.status === "running") {
+                const updatedPlan: StepPlanExecution = {
+                  ...currentPlan,
+                  completedStepIds,
+                  changedFiles: novosArquivos,
+                  currentIndex: nextIndex,
+                };
+                executarProximoPassoRef.current(updatedPlan, nextIndex);
+              } else {
+                setStepPlan({
+                  ...currentPlan,
+                  completedStepIds,
+                  changedFiles: novosArquivos,
+                  currentIndex: nextIndex,
+                  status: nextIndex >= currentPlan.steps.length ? "completed" : currentPlan.status,
+                });
+              }
+            } else {
+              setStepPlan({
+                ...currentPlan,
+                status: event.status === "cancelled" ? "cancelled" : "failed",
+              });
+            }
+          }
+        }
         proximoDaFilaRef.current();
       }
     })
@@ -1562,6 +1643,61 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
     await iniciarExecucao(contextualPrompt, agentId, isChatOnly, isPlanMode, attachments, threadEmExecucao.current ?? undefined, runId);
   };
 
+  executarProximoPassoRef.current = (plan, stepIndex) => {
+    if (stepIndex >= plan.steps.length) {
+      setStepPlan({
+        ...plan,
+        currentIndex: plan.steps.length,
+        status: "completed",
+      });
+      return;
+    }
+    const step = plan.steps[stepIndex];
+    const stepThreadId = crypto.randomUUID();
+    const stepRunId = crypto.randomUUID();
+    const updatedPlan: StepPlanExecution = {
+      ...plan,
+      status: "running",
+      currentIndex: stepIndex,
+      stepThreadIds: {
+        ...plan.stepThreadIds,
+        [step.id]: stepThreadId,
+      },
+    };
+    setStepPlan(updatedPlan);
+    activeStepRunRef.current = { runId: stepRunId, stepIndex, stepThreadId };
+    atualizarMensagensAtuais.current((current) => [
+      ...current,
+      {
+        id: stepThreadId,
+        role: "user",
+        text: `[Passo ${stepIndex + 1}/${plan.steps.length}] ${step.title}\n\n${step.prompt}`,
+        avatar: avatarGuardavel(profile.avatar),
+        name: profile.name,
+        threadStatus: "in_progress",
+      },
+    ]);
+    filaExecucao.current.push({
+      request: montarPromptPasso(updatedPlan, stepIndex),
+      selectedAgentId: updatedPlan.selectedAgentId,
+      chatOnly: false,
+      planMode: false,
+      attachments: updatedPlan.attachments,
+      threadId: stepThreadId,
+      runId: stepRunId,
+    });
+    if (!runEmExecucao.current) {
+      setRunning(true);
+      setAtividadeExecucao({
+        titulo: `Executando passo ${stepIndex + 1}/${plan.steps.length}`,
+        detalhe: step.title,
+      });
+      threadEmExecucao.current = stepThreadId;
+      chatOnlyExecucao.current = false;
+      proximoDaFilaRef.current();
+    }
+  };
+
   proximoDaFilaRef.current = () => {
     const next = filaExecucao.current.shift();
       if (!next) {
@@ -1707,12 +1843,23 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
     }
     const anexos = override ? [...(override.attachments ?? [])] : [...files];
     const request = [text, anexos.length ? `\n\n${t("Arquivos anexados:")}\n${anexos.map((file) => `- ${file}`).join("\n")}` : ""].join("").trim();
+    const usarModoPorPassos = modoPorPassos && !chatOnly && !parentThreadId && !override?.direct;
     // Perguntas e comandos operacionais respondem diretamente sem travar em aprovação de plano;
     // o fluxo de aprovação de plano só entra quando o usuário pedir explicitamente.
     const pediuPlano = /\b(?:plano|planej\w*|proposta|especific\w*|arquitet\w*)\b/i.test(text);
-    const usarPlano = !override?.direct && !chatOnly && pediuPlano;
+    const usarPlano = !usarModoPorPassos && !override?.direct && !chatOnly && pediuPlano;
+    const promptExecucao = usarModoPorPassos ? montarPromptPlanejamentoPorPassos(request) : request;
     const threadId = parentThreadId ?? crypto.randomUUID();
     const runId = crypto.randomUUID();
+    if (usarModoPorPassos) {
+      planningRunIdRef.current = {
+        runId,
+        planThreadId: threadId,
+        originalRequest: request,
+        selectedAgentId: targetAgentId,
+        attachments: [...anexos],
+      };
+    }
     const anexosDaConversa = contextoThread.flatMap((message) => message.attachments ?? []);
     const imagensDaConversa = chatOnly
       ? contextoThread.flatMap((message) => message.images ?? []).filter((image) => image.root === "chat").map((image) => image.path)
@@ -1822,14 +1969,14 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
     }
 
     if (running) {
-      filaExecucao.current.push({ request, selectedAgentId: targetAgentId, chatOnly, planMode: usarPlano, attachments: anexosCompletos, threadId, runId });
+      filaExecucao.current.push({ request: promptExecucao, selectedAgentId: targetAgentId, chatOnly, planMode: usarPlano, attachments: anexosCompletos, threadId, runId });
       setAtividadeExecucao({ titulo: "Mensagem na fila", detalhe: "A execução atual termina antes de iniciar esta solicitação." });
       return;
     }
     setRunning(true);
     setAtividadeExecucao({ titulo: "Preparando execução…", detalhe: anexos.length ? `Preparando ${anexos.length} arquivo(s) anexado(s)` : undefined });
     try {
-      const pedido = { request, selectedAgentId: targetAgentId, chatOnly, planMode: usarPlano, attachments: anexosCompletos, threadId, runId };
+      const pedido = { request: promptExecucao, selectedAgentId: targetAgentId, chatOnly, planMode: usarPlano, attachments: anexosCompletos, threadId, runId };
       filaExecucao.current.push(pedido);
       threadEmExecucao.current = threadId;
       chatOnlyExecucao.current = chatOnly;
@@ -2180,36 +2327,38 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
               const tool = message.tool ?? agent?.tool;
               const role = message.agentRole ?? agent?.role;
               const toolLabel = FERRAMENTAS.find((item) => item.valor === tool)?.rotulo ?? tool;
-              const avatarContent = avatarVisual(message);
+              const avatarContent = avatarVisual(message, 46);
               return (
               <Paper component="blockquote" key={index} id={`chat-msg-${message.id ?? index}`} className={`chat-message chat-message--${message.role}`}>
-                <Box className="chat-message__avatar">
-                  {agent ? (
-                    <Popover position="bottom-start" shadow="md" radius="md" withArrow>
-                      <Popover.Target>
-                        <UnstyledButton className="chat-agent-avatar-trigger" aria-label={`${message.name}: ${t("Agent details")}`}>
-                          {avatarContent}
-                        </UnstyledButton>
-                      </Popover.Target>
-                      <Popover.Dropdown className="chat-agent-card">
-                        <Stack gap="sm" align="center">
-                          {avatarVisual(message, 56)}
-                          <Text fw={600} ta="center">{message.name}</Text>
-                        </Stack>
-                        <Stack gap="xs" mt="md">
-                          <Group justify="space-between" gap="md" wrap="nowrap"><Text size="xs" c="dimmed">{t("Model")}</Text><Text size="xs" ta="right">{model || "—"}</Text></Group>
-                          <Group justify="space-between" gap="md" wrap="nowrap"><Text size="xs" c="dimmed">{t("Tool")}</Text><Text size="xs" ta="right">{toolLabel || "—"}</Text></Group>
-                          <Group justify="space-between" gap="md" wrap="nowrap"><Text size="xs" c="dimmed">{t("Role")}</Text><Text size="xs" ta="right">{role || "—"}</Text></Group>
-                        </Stack>
-                      </Popover.Dropdown>
-                    </Popover>
-                  ) : avatarContent}
-                </Box>
                 <Box className="chat-message__body">
-                  <Group className="chat-message__meta" justify="space-between" gap={8} mb={4} wrap="nowrap">
-                    <Text size="xs" fw={600} c="var(--mantine-color-text)">
-                      {message.role === "user" ? message.name || t("Você") : message.name || t("Agork")}
-                    </Text>
+                  <Group className="chat-message__meta" justify="space-between" align="center" gap={8} mb={6} wrap="nowrap">
+                    <Group className="chat-message__author" gap={10} align="center" wrap="nowrap" style={{ minWidth: 0 }}>
+                      <Box className="chat-message__avatar">
+                        {agent ? (
+                          <Popover position="bottom-start" shadow="md" radius="md" withArrow>
+                            <Popover.Target>
+                              <UnstyledButton className="chat-agent-avatar-trigger" aria-label={`${message.name}: ${t("Agent details")}`}>
+                                {avatarContent}
+                              </UnstyledButton>
+                            </Popover.Target>
+                            <Popover.Dropdown className="chat-agent-card">
+                              <Stack gap="sm" align="center">
+                                {avatarVisual(message, 56)}
+                                <Text fw={600} ta="center">{message.name}</Text>
+                              </Stack>
+                              <Stack gap="xs" mt="md">
+                                <Group justify="space-between" gap="md" wrap="nowrap"><Text size="xs" c="dimmed">{t("Model")}</Text><Text size="xs" ta="right">{model || "—"}</Text></Group>
+                                <Group justify="space-between" gap="md" wrap="nowrap"><Text size="xs" c="dimmed">{t("Tool")}</Text><Text size="xs" ta="right">{toolLabel || "—"}</Text></Group>
+                                <Group justify="space-between" gap="md" wrap="nowrap"><Text size="xs" c="dimmed">{t("Role")}</Text><Text size="xs" ta="right">{role || "—"}</Text></Group>
+                              </Stack>
+                            </Popover.Dropdown>
+                          </Popover>
+                        ) : avatarContent}
+                      </Box>
+                      <Text size="sm" fw={600} c="var(--mantine-color-text)" truncate>
+                        {message.role === "user" ? message.name || t("Você") : message.name || t("Agork")}
+                      </Text>
+                    </Group>
                     <Group className="chat-message__actions" gap={6} wrap="nowrap">
                       {message.role === "assistant" && message.usage && (message.usage.inputTokens > 0 || message.usage.outputTokens > 0) && (() => {
                         const total = message.usage.inputTokens + message.usage.outputTokens;
@@ -2508,6 +2657,141 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
             </Group>
           </Paper>
         )}
+        {stepPlan !== null && !threadViewId && (
+          <Paper className="chat-approval" p="sm" radius="lg" withBorder mb="sm">
+            <Group justify="space-between" gap="xs" mb="xs">
+              <Group gap="xs">
+                <IconListCheck size={18} />
+                <Text size="sm" fw={600}>
+                  {t("Plano por passos")} ({stepPlan.completedStepIds.length}/{stepPlan.steps.length})
+                </Text>
+              </Group>
+              <Badge
+                size="xs"
+                variant="light"
+                color={
+                  stepPlan.status === "completed" ? "green"
+                    : stepPlan.status === "running" ? "blue"
+                      : stepPlan.status === "failed" ? "red"
+                        : stepPlan.status === "paused" ? "yellow"
+                          : "gray"
+                }
+              >
+                {stepPlan.status === "awaiting_approval"
+                  ? t("Aguardando aprovação")
+                  : stepPlan.status === "running"
+                    ? t("Executando")
+                    : stepPlan.status === "paused"
+                      ? t("Pausado")
+                      : stepPlan.status === "completed"
+                        ? t("Concluído")
+                        : stepPlan.status === "failed"
+                          ? t("Falhou")
+                          : t("Cancelado")}
+              </Badge>
+            </Group>
+            <Text size="xs" c="dimmed" mb="xs">{stepPlan.summary}</Text>
+            <ScrollArea.Autosize mah={200} type="auto" mb="xs">
+              <Stack gap={4}>
+                {stepPlan.steps.map((step, index) => {
+                  const isDone = stepPlan.completedStepIds.includes(step.id);
+                  const isRunning = stepPlan.status === "running" && stepPlan.currentIndex === index;
+                  const stepThreadId = stepPlan.stepThreadIds[step.id];
+                  return (
+                    <Group key={step.id} justify="space-between" gap="xs" wrap="nowrap">
+                      <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
+                        {isRunning ? (
+                          <Loader size={12} />
+                        ) : isDone ? (
+                          <IconCircleCheck size={14} color="var(--mantine-color-green-6)" />
+                        ) : (
+                          <Text size="xs" c="dimmed" fw={600}>{index + 1}.</Text>
+                        )}
+                        <Text size="xs" truncate td={isDone ? "line-through" : undefined} c={isDone ? "dimmed" : undefined}>
+                          {step.title}
+                        </Text>
+                      </Group>
+                      {stepThreadId && (
+                        <Button
+                          size="compact-xs"
+                          variant="subtle"
+                          color="gray"
+                          onClick={() => window.dispatchEvent(new CustomEvent("agork:open-thread", { detail: stepThreadId }))}
+                        >
+                          {t("Abrir thread")}
+                        </Button>
+                      )}
+                    </Group>
+                  );
+                })}
+              </Stack>
+            </ScrollArea.Autosize>
+            <Group justify="flex-end" gap="xs">
+              {stepPlan.status === "awaiting_approval" && (
+                <>
+                  <Button size="xs" variant="default" color="red" leftSection={<IconX size={14} />} onClick={() => setStepPlan(null)}>
+                    {t("Cancelar")}
+                  </Button>
+                  <Button
+                    size="xs"
+                    leftSection={<IconPlayerPlay size={14} />}
+                    onClick={() => {
+                      atualizarMensagensAtuais.current((current) =>
+                        current.map((msg) => (msg.id === stepPlan.planThreadId ? { ...msg, threadStatus: "done" } : msg)),
+                      );
+                      executarProximoPassoRef.current({ ...stepPlan, status: "running" }, 0);
+                    }}
+                  >
+                    {t("Aprovar e executar passos")}
+                  </Button>
+                </>
+              )}
+              {stepPlan.status === "running" && (
+                <>
+                  <Button
+                    size="xs"
+                    variant="default"
+                    leftSection={<IconPlayerPause size={14} />}
+                    onClick={() => setStepPlan((current) => (current ? { ...current, status: "paused" } : null))}
+                  >
+                    {t("Pausar após este passo")}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="default"
+                    color="red"
+                    leftSection={<IconPlayerStop size={14} />}
+                    onClick={() => {
+                      setStepPlan((current) => (current ? { ...current, status: "cancelled" } : null));
+                      void cancelarExecucao().catch(() => {});
+                    }}
+                  >
+                    {t("Cancelar sequência")}
+                  </Button>
+                </>
+              )}
+              {(stepPlan.status === "paused" || stepPlan.status === "failed") && (
+                <>
+                  <Button size="xs" variant="default" onClick={() => setStepPlan(null)}>
+                    {t("Fechar")}
+                  </Button>
+                  <Button
+                    size="xs"
+                    leftSection={<IconPlayerPlay size={14} />}
+                    onClick={() => executarProximoPassoRef.current({ ...stepPlan, status: "running" }, stepPlan.currentIndex)}
+                  >
+                    {t("Retomar do passo")} {stepPlan.currentIndex + 1}
+                  </Button>
+                </>
+              )}
+              {(stepPlan.status === "completed" || stepPlan.status === "cancelled") && (
+                <Button size="xs" variant="default" onClick={() => setStepPlan(null)}>
+                  {t("Fechar")}
+                </Button>
+              )}
+            </Group>
+          </Paper>
+        )}
         <Paper className="chat-composer" p="sm" radius="lg" withBorder>
           {selectedAgent && (
             <Group gap="xs" mb="xs" className="chat-agent-selection">
@@ -2628,6 +2912,20 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
                   <Menu.Item leftSection={<IconClipboardCheck size={16} />} onClick={() => setTaskFormOpen(true)} disabled={!projetoAtual && !chatOnly}>{t("Estruturar tarefa")}</Menu.Item>
                 </Menu.Dropdown>
               </Menu>
+              {!chatOnly && !threadViewId && (
+                <Tooltip label={t("Planeja nesta thread e cria uma nova thread limpa para cada passo")} withArrow>
+                  <Button
+                    size="compact-xs"
+                    variant={modoPorPassos ? "light" : "subtle"}
+                    color={modoPorPassos ? "blue" : "gray"}
+                    leftSection={<IconListCheck size={14} />}
+                    onClick={() => setModoPorPassos((current) => !current)}
+                    disabled={!projetoAtual}
+                  >
+                    {t("Por passos")}
+                  </Button>
+                </Tooltip>
+              )}
               <Text size="xs" c="dimmed">{threadRespostaId ? `${t("Respondendo na thread")} · ${t("@ arquivos · / skills")}` : t("@ arquivos · / skills")}</Text>
             </Group>
             <Group gap={6} wrap="nowrap">
