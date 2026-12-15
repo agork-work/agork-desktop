@@ -152,6 +152,15 @@ export type RunEvent = (
   | { kind: "text-delta"; text: string }
   | { kind: "node-started"; nodeId: string; agentId: string | null }
   | { kind: "node-finished"; nodeId: string }
+  | {
+      kind: "subagent-status";
+      subagentRunId: string;
+      parentAgentId: string;
+      agentId: string;
+      agentName: string;
+      task: string;
+      status: "running" | "completed" | "failed" | "cancelled";
+    }
   | { kind: "agent"; id: string; name: string; avatar: string; model: string; tool: Tool | null; role: string }
   | {
       kind: "tool-use";

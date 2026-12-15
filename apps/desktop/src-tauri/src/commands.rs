@@ -4673,6 +4673,17 @@ pub fn cancel_run(state: State<'_, AppState>) -> Result<(), ErroApp> {
     Ok(())
 }
 
+#[tauri::command]
+pub fn cancel_subagent(
+    state: State<'_, AppState>,
+    subagent_run_id: String,
+) -> Result<bool, ErroApp> {
+    let slot = bloquear(&state.run)?;
+    Ok(slot
+        .as_ref()
+        .is_some_and(|sessao| sessao.cancelar_subagente(&subagent_run_id)))
+}
+
 // ---------------------------------------------------------------------------------------------
 // Terminal
 // ---------------------------------------------------------------------------------------------

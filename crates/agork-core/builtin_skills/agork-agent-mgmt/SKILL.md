@@ -24,7 +24,10 @@ Antes de sair executando tudo sozinho:
 ## 2. Delegação clara para os subagentes
 
 Para cada etapa que pertence a um subagente:
-- Delegue explicitamente mencionando `@NomeDoAgente` (usando o nome exato do subagente).
+- Quando tiver as ferramentas nativas disponíveis, **prefira sempre delegar via tool**:
+  - Use `delegate_to_subagent(agent, task, context)` para uma subtarefa sequencial.
+  - Use `delegate_parallel(tasks)` quando houver 2 ou mais subtarefas independentes que podem rodar ao mesmo tempo (defina `isolate: true` quando múltiplos subagentes forem editar código em paralelo no mesmo repositório Git).
+  - Só use menção textual `@NomeDoAgente` como fallback quando a ferramenta nativa não estiver disponível.
 - Informe na delegação:
   1. **Objetivo da tarefa**;
   2. **Contexto e contratos** (rotas, campos, portas, caminhos de arquivos);

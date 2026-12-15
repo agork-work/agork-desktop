@@ -12,6 +12,9 @@ export const decidirPlano = (approved: boolean, feedback: string, approvalId: st
 
 export const cancelarExecucao = () => invoke<void>("cancel_run");
 
+export const cancelarSubagente = (subagentRunId: string) =>
+  invoke<boolean>("cancel_subagent", { subagentRunId });
+
 export const salvarImagemColada = (bytes: number[], mimeType: string, chatOnly: boolean, selectedAgent?: string) =>
   invoke<string>("save_pasted_image", { bytes, mimeType, chatOnly, selectedAgent: selectedAgent ?? null });
 

@@ -154,6 +154,7 @@ fn main() {
             commands::start_run,
             commands::decide_plan,
             commands::cancel_run,
+            commands::cancel_subagent,
             commands::terminal_start,
             commands::terminal_write,
             commands::terminal_resize,

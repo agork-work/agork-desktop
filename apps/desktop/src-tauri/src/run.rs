@@ -17,6 +17,9 @@ use agork_adapters::opencode::OpenCodeRunner;
 use agork_core::engine::{
     run_workflow, ApprovalDecision, ApprovalGate, EngineError, EngineEvent, RunState, WorkflowRun,
 };
+use agork_core::runner::{
+    RunError, RunRequest, SubagentDelegate, SubagentSpec, SubagentTaskRequest, SubagentTaskResult,
+};
 use agork_core::{Agent, AgentEvent, AgentRunner, McpServerConfig, NodeId, Tool, Workflow};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
@@ -111,6 +114,19 @@ pub enum RunEvent {
         #[serde(rename = "closingLog")]
         closing_log: Option<String>,
     },
+    /// Status individual de um subagente delegado pelo agente pai.
+    SubagentStatus {
+        #[serde(rename = "subagentRunId")]
+        subagent_run_id: String,
+        #[serde(rename = "parentAgentId")]
+        parent_agent_id: String,
+        #[serde(rename = "agentId")]
+        agent_id: String,
+        #[serde(rename = "agentName")]
+        agent_name: String,
+        task: String,
+        status: String,
+    },
     /// Aviso do Agork durante a execução (ex.: plano aguardando aprovação).
     Notice {
         code: String,
@@ -202,6 +218,8 @@ impl RunEvent {
 pub struct RunSession {
     decisoes: mpsc::Sender<ApprovalDecision>,
     cancelar_flag: Arc<AtomicBool>,
+    /// Flags individuais de cancelamento por subagente em execução.
+    subagent_cancels: Arc<std::sync::Mutex<HashMap<String, Arc<AtomicBool>>>>,
     /// `true` enquanto a thread espera a decisão sobre um plano.
     esperando: Arc<AtomicBool>,
     pending_approval_id: Arc<std::sync::Mutex<Option<String>>>,
@@ -247,6 +265,11 @@ impl RunSession {
     /// Pede o cancelamento. Se o plano estiver aguardando, reprova para destravar a thread.
     pub fn cancelar(&self) {
         self.cancelar_flag.store(true, Ordering::SeqCst);
+        if let Ok(cancels) = self.subagent_cancels.lock() {
+            for flag in cancels.values() {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
         if self.esperando.swap(false, Ordering::SeqCst) {
             if let Ok(mut pending) = self.pending_approval_id.lock() {
                 *pending = None;
@@ -255,6 +278,17 @@ impl RunSession {
                 feedback: "cancelado".into(),
             });
         }
+    }
+
+    /// Cancela apenas um subagente específico sem interromper a execução principal.
+    pub fn cancelar_subagente(&self, subagent_run_id: &str) -> bool {
+        if let Ok(cancels) = self.subagent_cancels.lock() {
+            if let Some(flag) = cancels.get(subagent_run_id) {
+                flag.store(true, Ordering::SeqCst);
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -309,9 +343,658 @@ impl ApprovalGate for ChannelGate {
     }
 }
 
+const MAX_SUBAGENT_DEPTH: usize = 3;
+const MAX_PARALLEL_SUBAGENTS: usize = 3;
+
+static SUBAGENT_RUN_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+struct AgorkSubagentDelegate {
+    app: AppHandle,
+    agentes: Vec<Agent>,
+    parent_map: HashMap<String, String>,
+    working_dir: PathBuf,
+    mcp_servers: Vec<McpServerConfig>,
+    resolved_env: crate::vault_env::ResolvedRunEnvironment,
+    cancel: Arc<AtomicBool>,
+    subagent_cancels: Arc<std::sync::Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    event_context: EventContext,
+    depth: usize,
+}
+
+impl std::fmt::Debug for AgorkSubagentDelegate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgorkSubagentDelegate")
+            .field("depth", &self.depth)
+            .field("agents", &self.agentes.len())
+            .finish()
+    }
+}
+
+impl AgorkSubagentDelegate {
+    fn resolve_parent(&self, parent_role_or_name: &str) -> Option<&Agent> {
+        let extracted_name = parent_role_or_name
+            .strip_prefix("Seu nome é ")
+            .and_then(|rest| rest.split('.').next())
+            .map(str::trim)
+            .unwrap_or_else(|| parent_role_or_name.trim());
+        self.agentes.iter().find(|a| {
+            a.id.0.eq_ignore_ascii_case(extracted_name)
+                || a.name.eq_ignore_ascii_case(extracted_name)
+        })
+    }
+
+    fn is_subagent_allowed(&self, parent: &Agent, child: &Agent) -> bool {
+        let raw_rules = self
+            .app
+            .state::<AppState>()
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| {
+                store
+                    .setting(&format!("agent.permissions.{}", parent.id.0))
+                    .ok()
+                    .flatten()
+            });
+        let Some(raw) = raw_rules.filter(|s| !s.trim().is_empty()) else {
+            return true;
+        };
+        let rules: Vec<String> = serde_json::from_str::<Vec<String>>(&raw).unwrap_or_else(|_| {
+            raw.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        });
+        if rules.is_empty() {
+            return true;
+        }
+        rules.iter().any(|rule| {
+            let r = rule.trim().to_ascii_lowercase();
+            r == "subagent(*)"
+                || r == format!("subagent({})", child.name.to_ascii_lowercase())
+                || r == format!("subagent({})", child.id.0.to_ascii_lowercase())
+        })
+    }
+
+    fn run_in_isolated_worktree(
+        &self,
+        parent_role_or_name: &str,
+        item: &SubagentTaskRequest,
+    ) -> Result<String, RunError> {
+        let wt_id = SUBAGENT_RUN_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let wt_path = std::env::temp_dir().join(format!("agork-wt-{wt_id}"));
+        let created = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&self.working_dir)
+            .args(["worktree", "add", "--detach"])
+            .arg(&wt_path)
+            .arg("HEAD")
+            .output()
+            .is_ok_and(|out| out.status.success());
+
+        if !created {
+            return self.delegate(
+                parent_role_or_name,
+                &item.agent_ref,
+                &item.task,
+                item.context.as_deref(),
+            );
+        }
+
+        let isolated = AgorkSubagentDelegate {
+            app: self.app.clone(),
+            agentes: self.agentes.clone(),
+            parent_map: self.parent_map.clone(),
+            working_dir: wt_path.clone(),
+            mcp_servers: self.mcp_servers.clone(),
+            resolved_env: self.resolved_env.clone(),
+            cancel: Arc::clone(&self.cancel),
+            subagent_cancels: Arc::clone(&self.subagent_cancels),
+            event_context: self.event_context.clone(),
+            depth: self.depth,
+        };
+
+        let result = isolated.delegate(
+            parent_role_or_name,
+            &item.agent_ref,
+            &item.task,
+            item.context.as_deref(),
+        );
+
+        let status_out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&wt_path)
+            .args(["status", "--porcelain"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+
+        if status_out.is_empty() {
+            let _ = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&self.working_dir)
+                .args(["worktree", "remove", "--force"])
+                .arg(&wt_path)
+                .output();
+            return result;
+        }
+
+        let diff_stat = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&wt_path)
+            .args(["diff", "--stat"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+
+        result.map(|output| {
+            format!(
+                "{output}\n\n[Worktree isolada preservada em `{}`]\nArquivos alterados:\n{}\n{}",
+                wt_path.display(),
+                status_out,
+                diff_stat
+            )
+        })
+    }
+}
+
+impl SubagentDelegate for AgorkSubagentDelegate {
+    fn subagents_for(&self, parent_role_or_name: &str) -> Vec<SubagentSpec> {
+        if self.depth >= MAX_SUBAGENT_DEPTH {
+            return Vec::new();
+        }
+        let Some(parent) = self.resolve_parent(parent_role_or_name) else {
+            return Vec::new();
+        };
+        self.agentes
+            .iter()
+            .filter(|child| {
+                self.parent_map
+                    .get(&child.id.0)
+                    .is_some_and(|pid| pid == &parent.id.0)
+                    && self.is_subagent_allowed(parent, child)
+            })
+            .map(|child| SubagentSpec {
+                id: child.id.0.clone(),
+                name: child.name.clone(),
+                role: child
+                    .role
+                    .split("\n\nSiga estas instruções de skill")
+                    .next()
+                    .unwrap_or(&child.role)
+                    .trim()
+                    .to_string(),
+            })
+            .collect()
+    }
+
+    fn delegate(
+        &self,
+        parent_role_or_name: &str,
+        agent_ref: &str,
+        task: &str,
+        context: Option<&str>,
+    ) -> Result<String, RunError> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(RunError::Cancelled);
+        }
+        if self.depth >= MAX_SUBAGENT_DEPTH {
+            return Err(RunError::Protocol(
+                "limite máximo de profundidade de subagentes atingido".to_string(),
+            ));
+        }
+        let Some(parent) = self.resolve_parent(parent_role_or_name) else {
+            return Err(RunError::Protocol(
+                "não foi possível identificar o agente pai para delegação".to_string(),
+            ));
+        };
+        let normalized = agent_ref.trim().trim_start_matches('@');
+        let children: Vec<&Agent> = self
+            .agentes
+            .iter()
+            .filter(|child| {
+                self.parent_map
+                    .get(&child.id.0)
+                    .is_some_and(|pid| pid == &parent.id.0)
+                    && self.is_subagent_allowed(parent, child)
+            })
+            .collect();
+        let Some(target) = children.iter().copied().find(|child| {
+            child.id.0.eq_ignore_ascii_case(normalized)
+                || child.name.eq_ignore_ascii_case(normalized)
+        }) else {
+            let disponiveis = children
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(RunError::Protocol(format!(
+                "subagente '{agent_ref}' não encontrado entre os filhos diretos ({disponiveis})"
+            )));
+        };
+        let Some(tool) = target.tool else {
+            return Err(RunError::Protocol(format!(
+                "subagente '{}' não possui ferramenta configurada",
+                target.name
+            )));
+        };
+
+        let avatar = self
+            .app
+            .state::<AppState>()
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| {
+                store
+                    .setting(&format!("agent.avatar.{}", target.id.0))
+                    .ok()
+                    .flatten()
+            })
+            .unwrap_or_default();
+        self.event_context.emitir(
+            &self.app,
+            RunEvent::Agent {
+                id: target.id.0.clone(),
+                name: target.name.clone(),
+                avatar,
+                model: target.model.clone(),
+                tool: target.tool,
+                role: target
+                    .role
+                    .split("\n\nSiga estas instruções de skill")
+                    .next()
+                    .unwrap_or(&target.role)
+                    .trim()
+                    .to_string(),
+            },
+            None,
+        );
+
+        let subagent_run_id = format!(
+            "sub-{}-{}",
+            target.id.0,
+            SUBAGENT_RUN_COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        let sub_cancel = Arc::new(AtomicBool::new(self.cancel.load(Ordering::Relaxed)));
+        if let Ok(mut map) = self.subagent_cancels.lock() {
+            map.insert(subagent_run_id.clone(), Arc::clone(&sub_cancel));
+        }
+        self.event_context.emitir(
+            &self.app,
+            RunEvent::SubagentStatus {
+                subagent_run_id: subagent_run_id.clone(),
+                parent_agent_id: parent.id.0.clone(),
+                agent_id: target.id.0.clone(),
+                agent_name: target.name.clone(),
+                task: task.to_string(),
+                status: "running".to_string(),
+            },
+            None,
+        );
+
+        let prompt = match context {
+            Some(ctx) => format!(
+                "Delegação de @{}:\n\n## Tarefa\n{}\n\n## Contexto\n{}",
+                parent.name, task, ctx
+            ),
+            None => format!("Delegação de @{}:\n\n## Tarefa\n{}", parent.name, task),
+        };
+        let request = RunRequest {
+            tool,
+            model: target.model.clone(),
+            effort: target.effort,
+            role: format!(
+                "Seu nome é {}. Seu papel é: {}",
+                target.name.trim(),
+                target.role.trim()
+            ),
+            skills: target.skills.clone(),
+            permission: target.permission,
+            prompt,
+            working_dir: self.working_dir.clone(),
+            session_id: None,
+            mcp_servers: self.mcp_servers.clone(),
+            env_vars: std::collections::BTreeMap::new(),
+            environment_context: None,
+            cancel: Arc::clone(&sub_cancel),
+        };
+
+        let next_delegate: Arc<dyn SubagentDelegate> = Arc::new(AgorkSubagentDelegate {
+            app: self.app.clone(),
+            agentes: self.agentes.clone(),
+            parent_map: self.parent_map.clone(),
+            working_dir: self.working_dir.clone(),
+            mcp_servers: self.mcp_servers.clone(),
+            resolved_env: self.resolved_env.clone(),
+            cancel: Arc::clone(&sub_cancel),
+            subagent_cancels: Arc::clone(&self.subagent_cancels),
+            event_context: self.event_context.clone(),
+            depth: self.depth + 1,
+        });
+        let runners = adaptadores(&self.resolved_env, Some(next_delegate));
+        let Some(runner) = runners.get(&tool) else {
+            if let Ok(mut map) = self.subagent_cancels.lock() {
+                map.remove(&subagent_run_id);
+            }
+            self.event_context.emitir(
+                &self.app,
+                RunEvent::SubagentStatus {
+                    subagent_run_id,
+                    parent_agent_id: parent.id.0.clone(),
+                    agent_id: target.id.0.clone(),
+                    agent_name: target.name.clone(),
+                    task: task.to_string(),
+                    status: "failed".to_string(),
+                },
+                None,
+            );
+            return Err(RunError::Protocol(format!(
+                "adaptador indisponível para a ferramenta de '{}'",
+                target.name
+            )));
+        };
+
+        let run_result = runner.run(&request, &mut |evento| match evento {
+            AgentEvent::ToolUse { name, summary } => self.event_context.emitir(
+                &self.app,
+                RunEvent::ToolUse {
+                    call_id: None,
+                    name,
+                    summary,
+                    status: None,
+                    input: None,
+                    output: None,
+                },
+                None,
+            ),
+            AgentEvent::ToolActivity {
+                call_id,
+                name,
+                summary,
+                status,
+                input,
+                output,
+            } => self.event_context.emitir(
+                &self.app,
+                RunEvent::ToolUse {
+                    call_id: Some(call_id),
+                    name,
+                    summary,
+                    status: Some(status.as_str()),
+                    input,
+                    output,
+                },
+                None,
+            ),
+            AgentEvent::TextDelta(text) => {
+                self.event_context
+                    .emitir(&self.app, RunEvent::TextDelta { text }, None)
+            }
+            AgentEvent::Text(text) => {
+                self.event_context
+                    .emitir(&self.app, RunEvent::Log { text }, None)
+            }
+            AgentEvent::Usage(uso) => self.event_context.emitir(
+                &self.app,
+                RunEvent::Usage {
+                    input_tokens: uso.input_tokens,
+                    output_tokens: uso.output_tokens,
+                    tool,
+                    mode: if tool == Tool::OpenCode {
+                        "delta"
+                    } else {
+                        "snapshot"
+                    },
+                },
+                None,
+            ),
+            _ => {}
+        });
+
+        if let Ok(mut map) = self.subagent_cancels.lock() {
+            map.remove(&subagent_run_id);
+        }
+        let final_status = match &run_result {
+            Ok(_) => "completed",
+            Err(RunError::Cancelled) => "cancelled",
+            Err(_) => "failed",
+        };
+        self.event_context.emitir(
+            &self.app,
+            RunEvent::SubagentStatus {
+                subagent_run_id,
+                parent_agent_id: parent.id.0.clone(),
+                agent_id: target.id.0.clone(),
+                agent_name: target.name.clone(),
+                task: task.to_string(),
+                status: final_status.to_string(),
+            },
+            None,
+        );
+
+        let outcome = match run_result {
+            Ok(outcome) => outcome,
+            Err(RunError::Cancelled) => {
+                if self.cancel.load(Ordering::Relaxed) {
+                    return Err(RunError::Cancelled);
+                }
+                return Err(RunError::Protocol(format!(
+                    "subagente '{}' foi interrompido pelo usuário",
+                    target.name
+                )));
+            }
+            Err(err) => return Err(err),
+        };
+
+        // Restaura a identidade do agente pai no chat para a continuação após o retorno da tool.
+        let parent_avatar = self
+            .app
+            .state::<AppState>()
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| {
+                store
+                    .setting(&format!("agent.avatar.{}", parent.id.0))
+                    .ok()
+                    .flatten()
+            })
+            .unwrap_or_default();
+        self.event_context.emitir(
+            &self.app,
+            RunEvent::Agent {
+                id: parent.id.0.clone(),
+                name: parent.name.clone(),
+                avatar: parent_avatar,
+                model: parent.model.clone(),
+                tool: parent.tool,
+                role: parent
+                    .role
+                    .split("\n\nSiga estas instruções de skill")
+                    .next()
+                    .unwrap_or(&parent.role)
+                    .trim()
+                    .to_string(),
+            },
+            None,
+        );
+
+        Ok(outcome.final_text)
+    }
+
+    fn delegate_parallel(
+        &self,
+        parent_role_or_name: &str,
+        tasks: &[SubagentTaskRequest],
+    ) -> Result<Vec<SubagentTaskResult>, RunError> {
+        let mut results = Vec::with_capacity(tasks.len());
+        for chunk in tasks.chunks(MAX_PARALLEL_SUBAGENTS) {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err(RunError::Cancelled);
+            }
+            let chunk_results: Vec<Result<SubagentTaskResult, RunError>> = thread::scope(|scope| {
+                let handles: Vec<_> = chunk
+                    .iter()
+                    .map(|item| {
+                        scope.spawn(move || {
+                            let res = if item.isolate {
+                                self.run_in_isolated_worktree(parent_role_or_name, item)
+                            } else {
+                                self.delegate(
+                                    parent_role_or_name,
+                                    &item.agent_ref,
+                                    &item.task,
+                                    item.context.as_deref(),
+                                )
+                            };
+                            match res {
+                                Ok(output) => Ok(SubagentTaskResult {
+                                    agent_ref: item.agent_ref.clone(),
+                                    task: item.task.clone(),
+                                    status: "completed".to_string(),
+                                    output,
+                                }),
+                                Err(RunError::Cancelled) => Err(RunError::Cancelled),
+                                Err(err) => Ok(SubagentTaskResult {
+                                    agent_ref: item.agent_ref.clone(),
+                                    task: item.task.clone(),
+                                    status: "failed".to_string(),
+                                    output: err.to_string(),
+                                }),
+                            }
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| {
+                        h.join().unwrap_or_else(|_| {
+                            Err(RunError::Protocol(
+                                "thread do subagente encerrou inesperadamente".to_string(),
+                            ))
+                        })
+                    })
+                    .collect()
+            });
+            for res in chunk_results {
+                results.push(res?);
+            }
+        }
+        Ok(results)
+    }
+
+    fn manage_worktree(&self, action: &str, worktree_path: &str) -> Result<String, RunError> {
+        let wt = PathBuf::from(worktree_path);
+        let temp_dir = std::env::temp_dir();
+        let file_name = wt.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if !wt.starts_with(&temp_dir) || !file_name.starts_with("agork-wt-") {
+            return Err(RunError::Protocol(format!(
+                "caminho de worktree inválido ou fora do escopo permitido: {worktree_path}"
+            )));
+        }
+        if !wt.exists() {
+            return Err(RunError::Protocol(format!(
+                "worktree não encontrada: {worktree_path}"
+            )));
+        }
+
+        match action {
+            "discard" => {
+                let out = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&self.working_dir)
+                    .args(["worktree", "remove", "--force"])
+                    .arg(&wt)
+                    .output()
+                    .map_err(|e| RunError::Protocol(format!("falha ao executar git: {e}")))?;
+                if !out.status.success() {
+                    return Err(RunError::Protocol(format!(
+                        "falha ao remover worktree: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    )));
+                }
+                Ok(format!("Worktree `{worktree_path}` descartada e removida."))
+            }
+            "apply" => {
+                // Copia arquivos untracked novos da worktree para o workspace principal.
+                let untracked = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&wt)
+                    .args(["ls-files", "--others", "--exclude-standard"])
+                    .output()
+                    .ok()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                    .unwrap_or_default();
+                let mut copied = 0usize;
+                for rel in untracked.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                    let src = wt.join(rel);
+                    let dst = self.working_dir.join(rel);
+                    if let Some(parent_dir) = dst.parent() {
+                        let _ = fs::create_dir_all(parent_dir);
+                    }
+                    if fs::copy(&src, &dst).is_ok() {
+                        copied += 1;
+                    }
+                }
+
+                // Gera e aplica o diff dos arquivos rastreados.
+                let diff = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&wt)
+                    .args(["diff", "HEAD"])
+                    .output()
+                    .map_err(|e| RunError::Protocol(format!("falha ao gerar diff: {e}")))?;
+                if !diff.stdout.is_empty() {
+                    let mut child = std::process::Command::new("git")
+                        .arg("-C")
+                        .arg(&self.working_dir)
+                        .args(["apply", "--3way", "-"])
+                        .stdin(std::process::Stdio::piped())
+                        .stdout(std::process::Stdio::piped())
+                        .stderr(std::process::Stdio::piped())
+                        .spawn()
+                        .map_err(|e| {
+                            RunError::Protocol(format!("falha ao iniciar git apply: {e}"))
+                        })?;
+                    if let Some(mut stdin) = child.stdin.take() {
+                        use std::io::Write;
+                        let _ = stdin.write_all(&diff.stdout);
+                    }
+                    let apply_out = child.wait_with_output().map_err(|e| {
+                        RunError::Protocol(format!("falha ao aguardar git apply: {e}"))
+                    })?;
+                    if !apply_out.status.success() {
+                        return Err(RunError::Protocol(format!(
+                            "conflito ao aplicar patch da worktree (worktree preservada em `{worktree_path}`): {}",
+                            String::from_utf8_lossy(&apply_out.stderr).trim()
+                        )));
+                    }
+                }
+
+                let _ = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&self.working_dir)
+                    .args(["worktree", "remove", "--force"])
+                    .arg(&wt)
+                    .output();
+                Ok(format!(
+                    "Alterações da worktree `{worktree_path}` aplicadas no workspace principal ({copied} arquivo(s) novo(s) copiado(s)) e worktree removida."
+                ))
+            }
+            _ => Err(RunError::Protocol(format!(
+                "ação inválida para manage_subagent_worktree: '{action}' (use 'apply' ou 'discard')"
+            ))),
+        }
+    }
+}
+
 /// Adaptadores disponíveis. DeepSeek ainda aguarda a integração de provedor prevista no plano.
 fn adaptadores(
     resolved_env: &crate::vault_env::ResolvedRunEnvironment,
+    subagent_delegate: Option<Arc<dyn SubagentDelegate>>,
 ) -> HashMap<Tool, Arc<dyn AgentRunner>> {
     let mut mapa: HashMap<Tool, Arc<dyn AgentRunner>> = HashMap::new();
     mapa.insert(
@@ -342,10 +1025,14 @@ fn adaptadores(
             resolved_env,
         )),
     );
+    let openai_runner = match subagent_delegate {
+        Some(delegate) => OpenAiCompatibleRunner::with_subagent_delegate(delegate),
+        None => OpenAiCompatibleRunner::default(),
+    };
     mapa.insert(
         Tool::OpenAiCompatible,
         Arc::from(crate::vault_env::EnvironmentRunner::wrap(
-            Box::new(OpenAiCompatibleRunner),
+            Box::new(openai_runner),
             resolved_env,
         )),
     );
@@ -370,12 +1057,14 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
     } = config;
     let (decisoes_tx, decisoes_rx) = mpsc::channel::<ApprovalDecision>();
     let cancelar_flag = Arc::new(AtomicBool::new(false));
+    let subagent_cancels = Arc::new(std::sync::Mutex::new(HashMap::new()));
     let esperando = Arc::new(AtomicBool::new(false));
     let pending_approval_id = Arc::new(std::sync::Mutex::new(None));
 
     let sessao = RunSession {
         decisoes: decisoes_tx,
         cancelar_flag: cancelar_flag.clone(),
+        subagent_cancels: subagent_cancels.clone(),
         esperando: esperando.clone(),
         pending_approval_id: pending_approval_id.clone(),
     };
@@ -427,7 +1116,38 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
             return;
         }
         let before = snapshot_files(&pasta_de_trabalho);
-        let mapa = adaptadores(&resolved_env);
+        let parent_map: HashMap<String, String> = app
+            .state::<AppState>()
+            .store
+            .lock()
+            .ok()
+            .map(|store| {
+                agentes
+                    .iter()
+                    .filter_map(|a| {
+                        store
+                            .setting(&format!("agent.parent.{}", a.id.0))
+                            .ok()
+                            .flatten()
+                            .filter(|v| !v.trim().is_empty())
+                            .map(|pid| (a.id.0.clone(), pid))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let subagent_delegate: Arc<dyn SubagentDelegate> = Arc::new(AgorkSubagentDelegate {
+            app: app.clone(),
+            agentes: agentes.clone(),
+            parent_map,
+            working_dir: pasta_de_trabalho.clone(),
+            mcp_servers: mcp_servers.clone(),
+            resolved_env: resolved_env.clone(),
+            cancel: Arc::clone(&cancelar_flag),
+            subagent_cancels: Arc::clone(&subagent_cancels),
+            event_context: event_context.clone(),
+            depth: 0,
+        });
+        let mapa = adaptadores(&resolved_env, Some(subagent_delegate));
         let agent_node_ids = workflow
             .nodes
             .iter()
@@ -917,6 +1637,7 @@ mod tests {
         let sessao = RunSession {
             decisoes: sender,
             cancelar_flag: Arc::new(AtomicBool::new(false)),
+            subagent_cancels: Arc::new(std::sync::Mutex::new(HashMap::new())),
             esperando: Arc::new(AtomicBool::new(true)),
             pending_approval_id: Arc::new(std::sync::Mutex::new(Some("approval-current".into()))),
         };

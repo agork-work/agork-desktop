@@ -48,7 +48,7 @@ import { ToolActivityCard } from "./ToolActivityCard";
 import { invoke } from "@tauri-apps/api/core";
 import { lerImagemDoProjeto, listarDiretorio, restaurarArquivos } from "../api/project";
 import { listarSkills, type SkillInfo } from "../api/skills";
-import { cancelarExecucao, decidirPlano, iniciarExecucao, ouvirRunEvent, salvarImagemColada } from "../api/run";
+import { cancelarExecucao, cancelarSubagente, decidirPlano, iniciarExecucao, ouvirRunEvent, salvarImagemColada } from "../api/run";
 import { lerPerfil } from "../api/settings";
 import { FERRAMENTAS, type Agent, type FileChange, type FileEntry, type ProjectInfo, type RunEvent, type WorkflowTask } from "../api/types";
 import { lerPermissoesAntigravityAgente, listarAgentes, salvarPermissoesAntigravityAgente } from "../api/agents";
@@ -631,6 +631,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
   const [arquivosEmEdicao, setArquivosEmEdicao] = useState<string[]>(() =>
     threadViewId ? (atividadePorThread.get(threadViewId)?.arquivos ?? []) : []
   );
+  const [subagentesAtivos, setSubagentesAtivos] = useState<Array<{ subagentRunId: string; agentId: string; agentName: string; task: string; status: "running" | "completed" | "failed" | "cancelled" }>>([]);
   const [eventsReady, setEventsReady] = useState(false);
   const [profile, setProfile] = useState<{ name: string; avatar: string }>({ name: "", avatar: "" });
   const [error, setError] = useState<string | null>(null);
@@ -757,11 +758,18 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
       setAtividadeExecucao(detail.atividade ?? null);
       setArquivosEmEdicao(detail.arquivos ?? []);
     };
+    const sincronizarSubagentes = (event: Event) => {
+      const detail = (event as CustomEvent<{ threadId?: string; items?: Array<{ subagentRunId: string; agentId: string; agentName: string; task: string; status: "running" | "completed" | "failed" | "cancelled" }> }>).detail;
+      if (!detail || (detail.threadId && detail.threadId !== threadViewId)) return;
+      setSubagentesAtivos(detail.items ?? []);
+    };
     window.addEventListener("agork:thread-status", sincronizarStatusThread);
     window.addEventListener("agork:thread-activity", sincronizarAtividadeThread);
+    window.addEventListener("agork:subagent-status", sincronizarSubagentes);
     return () => {
       window.removeEventListener("agork:thread-status", sincronizarStatusThread);
       window.removeEventListener("agork:thread-activity", sincronizarAtividadeThread);
+      window.removeEventListener("agork:subagent-status", sincronizarSubagentes);
     };
   }, [threadViewId]);
 
@@ -775,14 +783,26 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
       const taskKey = `tarefa:${detail.taskId}`;
       atualizarMensagensAtuais.current((current) => {
         if (current.some((message) => message.id === taskKey)) return current;
-        return [...current, {
+        const taskMessage: ChatMessage = {
           id: taskKey,
           threadId: detail.threadId,
           role: "assistant",
           text: `Iniciando tarefa: **${detail.title}**`,
           name: detail.agentName,
           agentId: detail.agentId,
-        }];
+        };
+        const last = current.at(-1);
+        if (
+          last
+          && last.id === mensagemAgenteAtual.current
+          && !last.text.trim()
+          && !last.tools?.length
+          && !last.changes?.length
+          && !last.images?.length
+        ) {
+          return [...current.slice(0, -1), taskMessage, last];
+        }
+        return [...current, taskMessage];
       });
     };
     const anunciarFimTarefa = (event: Event) => {
@@ -967,6 +987,14 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
     };
     ouvirRunEvent((event: RunEvent) => {
       if (event.runId && runEmExecucao.current && event.runId !== runEmExecucao.current) return;
+      const effectiveThreadId = event.threadId ?? threadEmExecucao.current ?? undefined;
+      if (event.threadId && !threadEmExecucao.current && event.kind !== "done") {
+        threadEmExecucao.current = event.threadId;
+      }
+      if (event.runId && !runEmExecucao.current && event.kind !== "done") {
+        runEmExecucao.current = event.runId;
+        setRunning(true);
+      }
       if (event.kind === "log" || event.kind === "text-delta") {
         // Só troca o estado quando o título muda: deltas chegam em rajada e não devem re-renderizar à toa.
         const titulo = `${agenteExecucaoAtual.current ?? "O agente"} está respondendo`;
@@ -1002,7 +1030,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
         setAtividadeExecucao({ titulo: `${event.name} está trabalhando` });
         const messageId = crypto.randomUUID();
         mensagemAgenteAtual.current = messageId;
-        atualizarMensagensAtuais.current((current) => [...current, { id: messageId, threadId: threadEmExecucao.current ?? undefined, role: "assistant", text: "", agentId: event.id, name: event.name, avatar: avatarGuardavel(event.avatar), model: event.model, tool: event.tool, agentRole: event.role }]);
+        atualizarMensagensAtuais.current((current) => [...current, { id: messageId, threadId: effectiveThreadId, role: "assistant", text: "", agentId: event.id, name: event.name, avatar: avatarGuardavel(event.avatar), model: event.model, tool: event.tool, agentRole: event.role }]);
       } else if (event.kind === "tool-use") {
         flushDeltas();
         const agenteAtivo = agenteExecucaoAtual.current;
@@ -1014,10 +1042,46 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
           setArquivosEmEdicao((atual) => (atual.includes(caminhoEditado) ? atual : [...atual, caminhoEditado]));
         }
         atualizarMensagensAtuais.current((current) => {
-          const last = current.at(-1);
-          if (!last || last.role !== "assistant") return current;
-          const prevTools = last.tools ?? [];
+          const alvoId = mensagemAgenteAtual.current;
+          let targetIdx = alvoId ? current.findIndex((item) => item.id === alvoId) : -1;
+          if (targetIdx < 0) {
+            for (let i = current.length - 1; i >= 0; i -= 1) {
+              const item = current[i];
+              if (
+                item.role === "assistant"
+                && !item.id?.startsWith("tarefa:")
+                && (!effectiveThreadId || item.threadId === effectiveThreadId)
+              ) {
+                targetIdx = i;
+                break;
+              }
+            }
+          }
           const now = Date.now();
+          if (targetIdx < 0) {
+            const novoId = crypto.randomUUID();
+            mensagemAgenteAtual.current = novoId;
+            return [...current, {
+              id: novoId,
+              threadId: effectiveThreadId,
+              role: "assistant",
+              text: "",
+              agentId: agenteIdExecucaoAtual.current ?? undefined,
+              name: agenteExecucaoAtual.current ?? "Agork",
+              tools: [{
+                callId: event.callId,
+                name: event.name,
+                summary: event.summary,
+                status: event.status ?? "completed",
+                input: event.input,
+                output: event.output,
+                startedAt: now,
+                finishedAt: event.status === "running" ? undefined : now,
+              }],
+            }];
+          }
+          const alvo = current[targetIdx];
+          const prevTools = alvo.tools ?? [];
           const existingIdx = event.callId
             ? prevTools.findIndex((item) => item.callId === event.callId)
             : -1;
@@ -1044,7 +1108,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
                   finishedAt: event.status === "running" ? undefined : now,
                 },
               ];
-          return [...current.slice(0, -1), { ...last, tools: nextTools }];
+          return current.map((item, idx) => (idx === targetIdx ? { ...alvo, tools: nextTools } : item));
         });
       } else if (event.kind === "usage") {
         flushDeltas();
@@ -1093,6 +1157,24 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
         setPendingStepApproval(Boolean(event.stepApproval));
         setPendingPlan(event.plan);
         setFeedback("");
+      } else if (event.kind === "subagent-status") {
+        setSubagentesAtivos((atual) => {
+          const idx = atual.findIndex((item) => item.subagentRunId === event.subagentRunId);
+          const nextItem = {
+            subagentRunId: event.subagentRunId,
+            agentId: event.agentId,
+            agentName: event.agentName,
+            task: event.task,
+            status: event.status,
+          };
+          const next = idx >= 0
+            ? atual.map((item, i) => (i === idx ? nextItem : item))
+            : [...atual, nextItem];
+          window.dispatchEvent(new CustomEvent("agork:subagent-status", {
+            detail: { threadId: effectiveThreadId, items: next },
+          }));
+          return next;
+        });
       } else if (event.kind === "task-update") {
         // A lista de tarefas acompanha este evento no nível do app.
       } else if (event.kind === "tasks-awaiting-release") {
@@ -1145,12 +1227,16 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
         setPendingPlan(null);
         setAtividadeExecucao(null);
         setArquivosEmEdicao([]);
+        setSubagentesAtivos([]);
+        window.dispatchEvent(new CustomEvent("agork:subagent-status", {
+          detail: { threadId: effectiveThreadId, items: [] },
+        }));
         agenteExecucaoAtual.current = null;
         agenteIdExecucaoAtual.current = null;
         mensagemAgenteAtual.current = null;
-        if (threadEmExecucao.current) {
+        if (effectiveThreadId) {
           window.dispatchEvent(new CustomEvent("agork:thread-status", {
-            detail: { threadId: threadEmExecucao.current, status: event.status === "completed" ? "completed" : "idle" },
+            detail: { threadId: effectiveThreadId, status: event.status === "completed" ? "completed" : "idle" },
           }));
         }
         if (event.status === "completed" && imagensAntesDaExecucao.current) {
@@ -1191,7 +1277,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
             if (idx >= 0) {
               return current.map((item, i) => (i === idx ? { ...item, changes } : item));
             }
-            return [...current, { id: crypto.randomUUID(), threadId: threadEmExecucao.current ?? undefined, role: "assistant", text: "", name: "Agork", changes }];
+            return [...current, { id: crypto.randomUUID(), threadId: effectiveThreadId, role: "assistant", text: "", name: "Agork", changes }];
           });
         } else if (event.status !== "completed" || event.warnings.length > 0 || changes.length > 0) {
           const traduzir = tAtual.current;
@@ -1203,7 +1289,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
               ? traduzir("Execução cancelada")
               : traduzir("Execução falhou: {reason}", { reason: event.error ? textoDoErroAtual.current(event.error) : event.text });
           if (event.warnings.length > 0) texto += ` ${traduzir("(avisos: {warnings})", { warnings: event.warnings.join("; ") })}`;
-          atualizarMensagensAtuais.current((current) => [...current, { id: crypto.randomUUID(), threadId: threadEmExecucao.current ?? undefined, role: "assistant", text: texto, name: "Agork", changes: changes.length ? changes : undefined }]);
+          atualizarMensagensAtuais.current((current) => [...current, { id: crypto.randomUUID(), threadId: effectiveThreadId, role: "assistant", text: texto, name: "Agork", changes: changes.length ? changes : undefined }]);
         }
         if (!event.runId || runEmExecucao.current === event.runId) runEmExecucao.current = null;
         proximoDaFilaRef.current();
@@ -1810,11 +1896,18 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
       setAtividadeExecucao(detail.atividade ?? null);
       setArquivosEmEdicao(detail.arquivos ?? []);
     };
+    const sincronizarSubagentes = (event: Event) => {
+      const detail = (event as CustomEvent<{ threadId?: string; items?: Array<{ subagentRunId: string; agentId: string; agentName: string; task: string; status: "running" | "completed" | "failed" | "cancelled" }> }>).detail;
+      if (!detail || (detail.threadId && detail.threadId !== threadViewId)) return;
+      setSubagentesAtivos(detail.items ?? []);
+    };
     window.addEventListener("agork:thread-status", sincronizarStatusThread);
     window.addEventListener("agork:thread-activity", sincronizarAtividadeThread);
+    window.addEventListener("agork:subagent-status", sincronizarSubagentes);
     return () => {
       window.removeEventListener("agork:thread-status", sincronizarStatusThread);
       window.removeEventListener("agork:thread-activity", sincronizarAtividadeThread);
+      window.removeEventListener("agork:subagent-status", sincronizarSubagentes);
     };
   }, [threadViewId]);
 
@@ -2472,6 +2565,32 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
             </Paper>
           )}
 
+          {subagentesAtivos.length > 0 && (
+            <Stack gap={4} mb="xs">
+              {subagentesAtivos.map((sub) => (
+                <Group key={sub.subagentRunId} justify="space-between" gap="xs" wrap="nowrap" px="xs" py={4} style={{ borderRadius: 6, background: "var(--mantine-color-dark-6, rgba(128,128,128,0.1))" }}>
+                  <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
+                    {sub.status === "running" && <Loader size={12} />}
+                    <Badge size="xs" variant="light" color={sub.status === "running" ? "blue" : sub.status === "completed" ? "green" : sub.status === "cancelled" ? "gray" : "red"}>
+                      @{sub.agentName}
+                    </Badge>
+                    <Text size="xs" c="dimmed" truncate>{sub.task}</Text>
+                  </Group>
+                  {sub.status === "running" && (
+                    <ActionIcon
+                      size="xs"
+                      color="red"
+                      variant="subtle"
+                      aria-label={t("Parar subagente")}
+                      onClick={() => void cancelarSubagente(sub.subagentRunId).catch((e) => setError(textoDoErro(e)))}
+                    >
+                      <IconPlayerStop size={14} />
+                    </ActionIcon>
+                  )}
+                </Group>
+              ))}
+            </Stack>
+          )}
           <Group justify="space-between" mt="xs">
             <Group gap={4}>
               <ActionIcon variant="subtle" color="gray" aria-label={t("Anexar arquivos")} onClick={() => void attachFiles()} disabled={!chatOnly && !projetoAtual}>
@@ -2489,7 +2608,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
             </Group>
             <Group gap={6} wrap="nowrap">
               {running && (chatOnly || disableThreads || Boolean(threadViewId)) && (
-                <ActionIcon color="red" variant="subtle" aria-label={t("Parar")} onClick={() => { filaExecucao.current = []; void cancelarExecucao().catch((e) => setError(textoDoErro(e))); }}>
+                <ActionIcon color="red" variant="subtle" aria-label={t("Parar")} onClick={() => { filaExecucao.current = []; setAtividadeExecucao({ titulo: "Cancelando…" }); void cancelarExecucao().catch((e) => setError(textoDoErro(e))); }}>
                   <IconPlayerStop size={18} />
                 </ActionIcon>
               )}

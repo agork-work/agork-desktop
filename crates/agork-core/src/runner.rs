@@ -154,6 +154,87 @@ impl fmt::Display for RunError {
 
 impl std::error::Error for RunError {}
 
+/// Descrição de um subagente direto disponível para delegação.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentSpec {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+}
+
+/// Uma subtarefa a ser delegada a um subagente.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentTaskRequest {
+    pub agent_ref: String,
+    pub task: String,
+    pub context: Option<String>,
+    /// Quando `true` em um repositório Git, executa o subagente em uma `git worktree` isolada.
+    pub isolate: bool,
+}
+
+/// Resultado consolidado de uma subtarefa delegada.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentTaskResult {
+    pub agent_ref: String,
+    pub task: String,
+    pub status: String,
+    pub output: String,
+}
+
+/// Executor de delegação para subagentes diretos no fluxo de trabalho.
+pub trait SubagentDelegate: fmt::Debug + Send + Sync {
+    /// Lista os subagentes diretos disponíveis para o agente pai informado (por id ou nome).
+    fn subagents_for(&self, parent_role_or_name: &str) -> Vec<SubagentSpec>;
+
+    /// Executa uma tarefa delegada em um subagente direto e devolve o texto final da entrega.
+    fn delegate(
+        &self,
+        parent_role_or_name: &str,
+        agent_ref: &str,
+        task: &str,
+        context: Option<&str>,
+    ) -> Result<String, RunError>;
+
+    /// Executa múltiplas subtarefas em paralelo (com limite de concorrência) e retorna os resultados.
+    fn delegate_parallel(
+        &self,
+        parent_role_or_name: &str,
+        tasks: &[SubagentTaskRequest],
+    ) -> Result<Vec<SubagentTaskResult>, RunError> {
+        let mut results = Vec::with_capacity(tasks.len());
+        for item in tasks {
+            match self.delegate(
+                parent_role_or_name,
+                &item.agent_ref,
+                &item.task,
+                item.context.as_deref(),
+            ) {
+                Ok(output) => results.push(SubagentTaskResult {
+                    agent_ref: item.agent_ref.clone(),
+                    task: item.task.clone(),
+                    status: "completed".to_string(),
+                    output,
+                }),
+                Err(RunError::Cancelled) => return Err(RunError::Cancelled),
+                Err(err) => results.push(SubagentTaskResult {
+                    agent_ref: item.agent_ref.clone(),
+                    task: item.task.clone(),
+                    status: "failed".to_string(),
+                    output: err.to_string(),
+                }),
+            }
+        }
+        Ok(results)
+    }
+
+    /// Aplica (`"apply"`) ou descarta (`"discard"`) uma worktree temporária criada por subagente.
+    fn manage_worktree(&self, _action: &str, _worktree_path: &str) -> Result<String, RunError> {
+        Err(RunError::Protocol(
+            "gerenciamento de worktree não suportado por este executor".to_string(),
+        ))
+    }
+}
+
 /// Implementado por cada adaptador de ferramenta.
 pub trait AgentRunner: Send + Sync {
     /// Ferramenta que este adaptador executa.

@@ -10,12 +10,14 @@ use std::io::{BufRead, BufReader};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use agork_core::domain::{PermissionMode, Tool};
 use agork_core::harness::system_instructions;
 use agork_core::runner::{
-    AgentEvent, AgentRunner, RunError, RunOutcome, RunRequest, ToolCallStatus, Usage,
+    AgentEvent, AgentRunner, RunError, RunOutcome, RunRequest, SubagentDelegate, SubagentSpec,
+    SubagentTaskRequest, ToolCallStatus, Usage,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -325,8 +327,225 @@ pub fn list_models_for_provider(provider: Option<&str>) -> Vec<String> {
     out
 }
 
+const MAX_HTTP_RETRIES: usize = 5;
+
+fn sleep_cancellable(duration: Duration, cancel: &AtomicBool) -> bool {
+    let step = Duration::from_millis(100);
+    let mut elapsed = Duration::ZERO;
+    while elapsed < duration {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        let remaining = duration.saturating_sub(elapsed);
+        let chunk = remaining.min(step);
+        std::thread::sleep(chunk);
+        elapsed += chunk;
+    }
+    !cancel.load(Ordering::Relaxed)
+}
+
+fn is_retryable_status(status: u16) -> bool {
+    matches!(status, 408 | 429 | 502 | 503 | 504 | 520..=524)
+}
+
+fn send_with_retry(
+    client: &reqwest::blocking::Client,
+    endpoint: &str,
+    api_key: Option<&str>,
+    payload: &Value,
+    cancel: &AtomicBool,
+    on_event: &mut dyn FnMut(AgentEvent),
+) -> Result<reqwest::blocking::Response, RunError> {
+    let total_attempts = MAX_HTTP_RETRIES + 1;
+    for attempt in 1..=total_attempts {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(RunError::Cancelled);
+        }
+        let mut http_req = client.post(endpoint).json(payload);
+        if let Some(key) = api_key {
+            http_req = http_req.bearer_auth(key);
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(http_req.send());
+        });
+        let send_result = loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(RunError::Cancelled);
+            }
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(res) => break res,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(RunError::Failed {
+                        code: None,
+                        stderr: format!(
+                            "erro ao chamar {endpoint}: conexão encerrada inesperadamente"
+                        ),
+                    });
+                }
+            }
+        };
+        match send_result {
+            Ok(resp) => {
+                let code = resp.status().as_u16();
+                if is_retryable_status(code) && attempt < total_attempts {
+                    let backoff = Duration::from_secs((1_u64 << (attempt - 1)).min(15));
+                    on_event(AgentEvent::ToolUse {
+                        name: "retry".to_string(),
+                        summary: format!(
+                            "HTTP {code}; tentando novamente ({}/{total_attempts})…",
+                            attempt + 1
+                        ),
+                    });
+                    if !sleep_cancellable(backoff, cancel) {
+                        return Err(RunError::Cancelled);
+                    }
+                    continue;
+                }
+                return Ok(resp);
+            }
+            Err(e) => {
+                if attempt < total_attempts {
+                    let backoff = Duration::from_secs((1_u64 << (attempt - 1)).min(15));
+                    on_event(AgentEvent::ToolUse {
+                        name: "retry".to_string(),
+                        summary: format!(
+                            "conexão interrompida; tentando novamente ({}/{total_attempts})…",
+                            attempt + 1
+                        ),
+                    });
+                    if !sleep_cancellable(backoff, cancel) {
+                        return Err(RunError::Cancelled);
+                    }
+                    continue;
+                }
+                return Err(RunError::Failed {
+                    code: None,
+                    stderr: format!("erro ao chamar {endpoint}: {e}"),
+                });
+            }
+        }
+    }
+    unreachable!("loop always returns on the final attempt")
+}
+
 #[derive(Debug, Default)]
-pub struct OpenAiCompatibleRunner;
+pub struct OpenAiCompatibleRunner {
+    subagent_delegate: Option<Arc<dyn SubagentDelegate>>,
+}
+
+impl OpenAiCompatibleRunner {
+    pub fn with_subagent_delegate(delegate: Arc<dyn SubagentDelegate>) -> Self {
+        Self {
+            subagent_delegate: Some(delegate),
+        }
+    }
+}
+
+fn subagent_tool_definition(subagents: &[SubagentSpec]) -> Value {
+    let lista = subagents
+        .iter()
+        .map(|s| {
+            let papel = s.role.lines().next().unwrap_or("").trim();
+            if papel.is_empty() {
+                format!("@{} (id: {})", s.name, s.id)
+            } else {
+                format!("@{} (id: {}): {}", s.name, s.id, truncate(papel, 120))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    json!({
+        "type": "function",
+        "function": {
+            "name": "delegate_to_subagent",
+            "description": format!(
+                "Delega uma subtarefa para um subagente direto disponível no fluxo de trabalho e retorna o resultado da entrega para você revisar ou continuar. Subagentes disponíveis: {lista}."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "agent": {
+                        "type": "string",
+                        "description": "Nome exato ou id do subagente direto (ex.: Backend, Frontend)."
+                    },
+                    "task": {
+                        "type": "string",
+                        "description": "Descrição clara e objetiva da subtarefa que o subagente deve executar."
+                    },
+                    "context": {
+                        "type": "string",
+                        "description": "Contexto adicional opcional (arquivos relevantes, decisões, critérios de aceite)."
+                    }
+                },
+                "required": ["agent", "task"]
+            }
+        }
+    })
+}
+
+fn subagent_parallel_tool_definition(subagents: &[SubagentSpec]) -> Value {
+    let lista = subagents
+        .iter()
+        .map(|s| format!("@{} (id: {})", s.name, s.id))
+        .collect::<Vec<_>>()
+        .join(", ");
+    json!({
+        "type": "function",
+        "function": {
+            "name": "delegate_parallel",
+            "description": format!(
+                "Executa múltiplas subtarefas independentes em paralelo (até 3 simultâneas) nos subagentes diretos disponíveis ({lista}) e retorna o resultado consolidado de cada um."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "tasks": {
+                        "type": "array",
+                        "description": "Lista de subtarefas independentes para executar em paralelo.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "agent": { "type": "string", "description": "Nome exato ou id do subagente direto." },
+                                "task": { "type": "string", "description": "Descrição clara da subtarefa." },
+                                "context": { "type": "string", "description": "Contexto adicional opcional." },
+                                "isolate": { "type": "boolean", "description": "Se true (recomendado quando múltiplos subagentes editam código em paralelo), executa em uma git worktree isolada." }
+                            },
+                            "required": ["agent", "task"]
+                        }
+                    }
+                },
+                "required": ["tasks"]
+            }
+        }
+    })
+}
+
+fn subagent_worktree_tool_definition() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": "manage_subagent_worktree",
+            "description": "Aplica no workspace principal ou descarta uma git worktree isolada criada por um subagente em `delegate_parallel(isolate: true)`.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["apply", "discard"],
+                        "description": "`apply` aplica o diff da worktree no workspace principal e remove a worktree; `discard` remove a worktree sem aplicar."
+                    },
+                    "worktree_path": {
+                        "type": "string",
+                        "description": "Caminho exato da worktree isolada retornado pelo subagente (ex.: /tmp/agork-wt-1)."
+                    }
+                },
+                "required": ["action", "worktree_path"]
+            }
+        }
+    })
+}
 
 impl AgentRunner for OpenAiCompatibleRunner {
     fn tool(&self) -> Tool {
@@ -342,7 +561,10 @@ impl AgentRunner for OpenAiCompatibleRunner {
         let cfg = load_config(Some(&provider));
         let api_key = load_api_key(Some(&provider));
         let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(180))
+            .connect_timeout(Duration::from_secs(30))
+            .timeout(Duration::from_secs(600))
+            .tcp_keepalive(Duration::from_secs(30))
+            .pool_idle_timeout(Duration::from_secs(30))
             .build()
             .map_err(|e| RunError::Protocol(e.to_string()))?;
 
@@ -372,6 +594,11 @@ impl AgentRunner for OpenAiCompatibleRunner {
                 });
             },
         );
+        let available_subagents = self
+            .subagent_delegate
+            .as_ref()
+            .map(|d| d.subagents_for(&request.role))
+            .unwrap_or_default();
         let mut use_tools = true;
         let mut use_stream_options = true;
         let mut total_usage = Usage::default();
@@ -396,19 +623,25 @@ impl AgentRunner for OpenAiCompatibleRunner {
                     .cloned()
                     .unwrap_or_default();
                 all_tools.extend(mcp_pool.openai_tool_definitions());
+                if !available_subagents.is_empty() {
+                    all_tools.push(subagent_tool_definition(&available_subagents));
+                    if available_subagents.len() > 1 {
+                        all_tools.push(subagent_parallel_tool_definition(&available_subagents));
+                        all_tools.push(subagent_worktree_tool_definition());
+                    }
+                }
                 payload["tools"] = Value::Array(all_tools);
                 payload["tool_choice"] = json!("auto");
             }
 
-            let mut http_req = client.post(&endpoint).json(&payload);
-            if let Some(ref key) = api_key {
-                http_req = http_req.bearer_auth(key);
-            }
-
-            let resp = http_req.send().map_err(|e| RunError::Failed {
-                code: None,
-                stderr: format!("erro ao chamar {endpoint}: {e}"),
-            })?;
+            let resp = send_with_retry(
+                &client,
+                &endpoint,
+                api_key.as_deref(),
+                &payload,
+                &request.cancel,
+                on_event,
+            )?;
             let status = resp.status();
 
             if !status.is_success() {
@@ -442,7 +675,7 @@ impl AgentRunner for OpenAiCompatibleRunner {
                 .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
 
             let (content, reasoning, tool_calls, message, turn_usage, streamed) = if is_sse {
-                let turn = read_sse_stream(BufReader::new(resp), &request.cancel, on_event)?;
+                let turn = read_sse_stream_cancellable(resp, &request.cancel, on_event)?;
                 let msg = build_assistant_message(&turn.content, &turn.tool_calls);
                 (
                     turn.content,
@@ -524,6 +757,7 @@ impl AgentRunner for OpenAiCompatibleRunner {
                 let initial_summary = args
                     .get("command")
                     .or_else(|| args.get("path"))
+                    .or_else(|| args.get("agent"))
                     .and_then(Value::as_str)
                     .map(|s| s.lines().next().unwrap_or(s).trim().to_string())
                     .filter(|s| !s.is_empty())
@@ -538,7 +772,146 @@ impl AgentRunner for OpenAiCompatibleRunner {
                     output: None,
                 });
 
-                let (summary, output) = if mcp_pool.is_mcp_tool(&name) {
+                let mut tool_status = ToolCallStatus::Completed;
+                let (summary, output) = if name == "delegate_to_subagent" {
+                    let agent_ref = args
+                        .get("agent")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let task = args
+                        .get("task")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let extra_context = args
+                        .get("context")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if let Some(delegate) = &self.subagent_delegate {
+                        match delegate.delegate(&request.role, agent_ref, task, extra_context) {
+                            Ok(result) => (format!("@{agent_ref}"), result),
+                            Err(RunError::Cancelled) => return Err(RunError::Cancelled),
+                            Err(err) => {
+                                tool_status = ToolCallStatus::Failed;
+                                (
+                                    format!("@{agent_ref}"),
+                                    format!("Falha ao delegar para {agent_ref}: {err}"),
+                                )
+                            }
+                        }
+                    } else {
+                        tool_status = ToolCallStatus::Failed;
+                        (
+                            format!("@{agent_ref}"),
+                            "Delegação de subagentes não está habilitada nesta execução."
+                                .to_string(),
+                        )
+                    }
+                } else if name == "delegate_parallel" {
+                    let raw_tasks = args
+                        .get("tasks")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    let parsed_tasks: Vec<SubagentTaskRequest> = raw_tasks
+                        .iter()
+                        .filter_map(|item| {
+                            let agent_ref = item.get("agent")?.as_str()?.trim().to_string();
+                            let task = item.get("task")?.as_str()?.trim().to_string();
+                            if agent_ref.is_empty() || task.is_empty() {
+                                return None;
+                            }
+                            let context = item
+                                .get("context")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToOwned::to_owned);
+                            let isolate = item
+                                .get("isolate")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            Some(SubagentTaskRequest {
+                                agent_ref,
+                                task,
+                                context,
+                                isolate,
+                            })
+                        })
+                        .collect();
+                    if parsed_tasks.is_empty() {
+                        tool_status = ToolCallStatus::Failed;
+                        (
+                            "0 subagentes".to_string(),
+                            "Nenhuma subtarefa válida informada em `tasks`.".to_string(),
+                        )
+                    } else if let Some(delegate) = &self.subagent_delegate {
+                        let summary_label =
+                            format!("{} subagentes em paralelo", parsed_tasks.len());
+                        match delegate.delegate_parallel(&request.role, &parsed_tasks) {
+                            Ok(results) => {
+                                let any_failed = results.iter().any(|r| r.status != "completed");
+                                if any_failed {
+                                    tool_status = ToolCallStatus::Failed;
+                                }
+                                let consolidated = results
+                                    .iter()
+                                    .map(|r| {
+                                        format!(
+                                            "### @{} [{}]\nTarefa: {}\n\n{}",
+                                            r.agent_ref, r.status, r.task, r.output
+                                        )
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join("\n\n---\n\n");
+                                (summary_label, consolidated)
+                            }
+                            Err(RunError::Cancelled) => return Err(RunError::Cancelled),
+                            Err(err) => {
+                                tool_status = ToolCallStatus::Failed;
+                                (summary_label, format!("Falha na delegação paralela: {err}"))
+                            }
+                        }
+                    } else {
+                        tool_status = ToolCallStatus::Failed;
+                        (
+                            "subagentes".to_string(),
+                            "Delegação de subagentes não está habilitada nesta execução."
+                                .to_string(),
+                        )
+                    }
+                } else if name == "manage_subagent_worktree" {
+                    let action = args
+                        .get("action")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let wt_path = args
+                        .get("worktree_path")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if let Some(delegate) = &self.subagent_delegate {
+                        match delegate.manage_worktree(action, wt_path) {
+                            Ok(msg) => (format!("{action} worktree"), msg),
+                            Err(err) => {
+                                tool_status = ToolCallStatus::Failed;
+                                (
+                                    format!("{action} worktree"),
+                                    format!("Falha ao gerenciar worktree: {err}"),
+                                )
+                            }
+                        }
+                    } else {
+                        tool_status = ToolCallStatus::Failed;
+                        (
+                            format!("{action} worktree"),
+                            "Gerenciamento de worktree indisponível nesta execução.".to_string(),
+                        )
+                    }
+                } else if mcp_pool.is_mcp_tool(&name) {
                     mcp_pool.call_tool(&name, &args)
                 } else {
                     execute_tool(&name, &args, &request.working_dir, request.permission)
@@ -548,7 +921,7 @@ impl AgentRunner for OpenAiCompatibleRunner {
                     call_id: call_id.clone(),
                     name: name.clone(),
                     summary,
-                    status: ToolCallStatus::Completed,
+                    status: tool_status,
                     input: tool_input,
                     output: Some(truncated_output.clone()),
                 });
@@ -891,6 +1264,141 @@ fn extract_delta_content(delta: &Value) -> String {
             .collect::<String>();
     }
     String::new()
+}
+
+fn read_sse_stream_cancellable(
+    resp: reqwest::blocking::Response,
+    cancel: &AtomicBool,
+    on_event: &mut dyn FnMut(AgentEvent),
+) -> Result<StreamedTurn, RunError> {
+    let (tx, rx) = std::sync::mpsc::channel::<Result<Option<String>, String>>();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(resp);
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) => {
+                    let _ = tx.send(Ok(None));
+                    break;
+                }
+                Ok(_) => {
+                    if tx.send(Ok(Some(line))).is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e.to_string()));
+                    break;
+                }
+            }
+        }
+    });
+
+    let mut content = String::new();
+    let mut reasoning = String::new();
+    let mut tool_calls_map: BTreeMap<usize, AccumulatedToolCall> = BTreeMap::new();
+    let mut usage: Option<Usage> = None;
+
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(RunError::Cancelled);
+        }
+        let line = match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(Ok(Some(line))) => line,
+            Ok(Ok(None)) => break,
+            Ok(Err(e)) => {
+                return Err(RunError::Failed {
+                    code: None,
+                    stderr: format!("erro ao ler stream SSE: {e}"),
+                });
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(':') {
+            continue;
+        }
+        let Some(raw_data) = trimmed.strip_prefix("data:") else {
+            continue;
+        };
+        let data = raw_data.trim();
+        if data == "[DONE]" {
+            break;
+        }
+        let Ok(chunk) = serde_json::from_str::<Value>(data) else {
+            continue;
+        };
+        if let Some(u) = parse_usage(&chunk) {
+            usage = Some(u);
+        }
+        let Some(delta) = chunk.pointer("/choices/0/delta") else {
+            continue;
+        };
+        let text = extract_delta_content(delta);
+        if !text.is_empty() {
+            content.push_str(&text);
+            on_event(AgentEvent::TextDelta(text));
+        }
+        if let Some(r) = delta
+            .get("reasoning_content")
+            .or_else(|| delta.get("reasoning"))
+            .and_then(Value::as_str)
+        {
+            if !r.is_empty() {
+                reasoning.push_str(r);
+            }
+        }
+        if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
+            for call in calls {
+                let idx = call.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let entry = tool_calls_map.entry(idx).or_default();
+                if let Some(id) = call.get("id").and_then(Value::as_str) {
+                    if !id.is_empty() {
+                        entry.id = id.to_owned();
+                    }
+                }
+                if let Some(func) = call.get("function") {
+                    if let Some(name) = func.get("name").and_then(Value::as_str) {
+                        if !name.is_empty() {
+                            entry.name = name.to_owned();
+                        }
+                    }
+                    if let Some(args) = func.get("arguments").and_then(Value::as_str) {
+                        entry.arguments.push_str(args);
+                    }
+                }
+            }
+        }
+    }
+
+    let tool_calls = tool_calls_map
+        .into_values()
+        .filter(|c| !c.name.is_empty())
+        .enumerate()
+        .map(|(i, c)| {
+            let id = if c.id.is_empty() {
+                format!("call_{i}")
+            } else {
+                c.id
+            };
+            json!({
+                "id": id,
+                "type": "function",
+                "function": {
+                    "name": c.name,
+                    "arguments": c.arguments,
+                }
+            })
+        })
+        .collect();
+
+    Ok(StreamedTurn {
+        content,
+        reasoning,
+        tool_calls,
+        usage,
+    })
 }
 
 fn read_sse_stream<R: BufRead>(
