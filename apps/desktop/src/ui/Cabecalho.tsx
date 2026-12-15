@@ -18,6 +18,7 @@ import {
   IconSettings,
   IconBriefcase,
   IconCode,
+  IconCpu,
   IconDatabase,
   IconDeviceDesktop,
   IconFolder,
@@ -55,7 +56,7 @@ const projectIcon = {
 } as const;
 
 /** Painéis que abrem pela barra superior. Só um fica aberto por vez. */
-export type PainelId = "terminal" | "workflow" | "tasks" | "git" | "thread" | "split";
+export type PainelId = "terminal" | "workflow" | "tasks" | "git" | "thread" | "split" | "agents";
 
 interface Props {
   sidebarAberta: boolean;
@@ -78,6 +79,7 @@ interface Props {
   updateVersion: string | null;
   updateUrl: string | null;
   taskCount: number;
+  activeAgentCount?: number;
 }
 
 // Barra superior: recolher/expandir a sidebar e o breadcrumb à esquerda; à direita, os ícones
@@ -103,6 +105,7 @@ export function Cabecalho({
   updateVersion,
   updateUrl,
   taskCount: _taskCount,
+  activeAgentCount = 0,
 }: Props) {
   const t = useT();
   const [envConfig, setEnvConfig] = useState<ProjectEnvironments>({ activeId: null, environments: [] });
@@ -430,6 +433,20 @@ export function Cabecalho({
           <Anchor href={updateUrl} target="_blank" rel="noreferrer" size="xs" fw={600} c="blue">
             {t("Update available: {version}", { version: updateVersion })}
           </Anchor>
+        )}
+        {!modoChatAtivo && (
+          <Tooltip label={painelAberto === "agents" ? t("Fechar painel de agentes") : t("Acompanhar agentes e subagentes")}>
+            <Button
+              size="compact-xs"
+              variant={painelAberto === "agents" ? "light" : activeAgentCount > 0 ? "light" : "subtle"}
+              color={painelAberto === "agents" || activeAgentCount > 0 ? "blue" : "gray"}
+              leftSection={<IconCpu size={15} stroke={1.6} />}
+              onClick={() => onAlternarPainel("agents")}
+              aria-pressed={painelAberto === "agents"}
+            >
+              {activeAgentCount > 0 ? `${t("Agentes")} (${activeAgentCount})` : t("Agentes")}
+            </Button>
+          </Tooltip>
         )}
         {!modoChatAtivo && (
           <Tooltip label={painelAberto === "split" ? t("Fechar painel dividido") : t("Abrir painel dividido")}>

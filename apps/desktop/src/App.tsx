@@ -37,6 +37,8 @@ import "./ui/chat-central.css";
 const PainelTerminal = lazy(() => import("./ui/PainelTerminal").then((module) => ({ default: module.PainelTerminal })));
 const PainelWorkflow = lazy(() => import("./ui/PainelWorkflow").then((module) => ({ default: module.PainelWorkflow })));
 const PainelTarefas = lazy(() => import("./ui/PainelTarefas").then((module) => ({ default: module.PainelTarefas })));
+const PainelAgentes = lazy(() => import("./ui/PainelAgentes").then((module) => ({ default: module.PainelAgentes })));
+import type { TrackedAgentRun } from "./ui/PainelAgentes";
 const PainelGit = lazy(() => import("./ui/PainelGit").then((module) => ({ default: module.PainelGit })));
 const SkillEditorWorkspace = lazy(() => import("./ui/SkillEditorWorkspace").then((module) => ({ default: module.SkillEditorWorkspace })));
 const SkillsMarketplaceWorkspace = lazy(() => import("./ui/SkillsMarketplaceWorkspace").then((module) => ({ default: module.SkillsMarketplaceWorkspace })));
@@ -369,6 +371,7 @@ export default function App() {
   const [setupInicial, setSetupInicial] = useState(false);
   const [updateVersion, setUpdateVersion] = useState<string | null>(null);
   const [quadroTarefas, setQuadroTarefas] = useState<{ batchId: string | null; tasks: WorkflowTask[] }>({ batchId: null, tasks: [] });
+  const [execucoesAgentes, setExecucoesAgentes] = useState<TrackedAgentRun[]>([]);
   const tarefasProjetoCarregado = useRef<string | null>(null);
   const [tarefasAguardandoLiberacao, setTarefasAguardandoLiberacao] = useState(false);
   const [_planoPendente, setPlanoPendente] = useState<string | null>(null);
@@ -428,11 +431,80 @@ export default function App() {
         setPainelAberto("tasks");
         return;
       }
+      if (payload.kind === "agent") {
+        setExecucoesAgentes((atual) => {
+          const isSubagentRunning = atual.some((item) => item.kind === "subagent" && item.agentId === payload.id && item.status === "running");
+          if (isSubagentRunning) return atual;
+          const runKey = `coord:${payload.runId ?? "current"}:${payload.id}`;
+          const exists = atual.some((item) => item.id === runKey);
+          if (exists) return atual;
+          return [
+            ...atual,
+            {
+              id: runKey,
+              kind: "coordinator",
+              agentId: payload.id,
+              agentName: payload.name,
+              task: payload.role || "Executando tarefa principal",
+              status: "running",
+              startedAt: Date.now(),
+            },
+          ];
+        });
+        return;
+      }
+      if (payload.kind === "subagent-status") {
+        setExecucoesAgentes((atual) => {
+          const idx = atual.findIndex((item) => item.id === payload.subagentRunId);
+          const finishedAt = payload.status === "running" ? undefined : Date.now();
+          if (idx >= 0) {
+            return atual.map((item, i) =>
+              i === idx ? { ...item, status: payload.status, finishedAt: finishedAt ?? item.finishedAt } : item,
+            );
+          }
+          return [
+            ...atual,
+            {
+              id: payload.subagentRunId,
+              kind: "subagent",
+              agentId: payload.agentId,
+              agentName: payload.agentName,
+              parentAgentId: payload.parentAgentId,
+              task: payload.task,
+              status: payload.status,
+              startedAt: Date.now(),
+              finishedAt,
+            },
+          ];
+        });
+        return;
+      }
+      if (payload.kind === "tool-use") {
+        const label = payload.summary ? `${payload.name}: ${payload.summary}` : payload.name;
+        setExecucoesAgentes((atual) => {
+          let targetIdx = -1;
+          for (let i = atual.length - 1; i >= 0; i -= 1) {
+            if (atual[i].status === "running") {
+              targetIdx = i;
+              break;
+            }
+          }
+          if (targetIdx < 0) return atual;
+          return atual.map((item, i) => (i === targetIdx ? { ...item, lastTool: label } : item));
+        });
+        return;
+      }
       if (payload.kind === "done") {
         setTarefasAguardandoLiberacao(false);
         setPlanoPendente(null);
         setApprovalIdPendente(null);
         window.dispatchEvent(new CustomEvent("agork:approval-state", { detail: null }));
+        const finalStatus = payload.status === "completed" ? "completed" : payload.status === "cancelled" ? "cancelled" : "failed";
+        setExecucoesAgentes((atual) =>
+          atual.map((item) =>
+            item.status === "running" ? { ...item, status: finalStatus, finishedAt: Date.now() } : item,
+          ),
+        );
         return;
       }
       if (payload.kind !== "task-update") return;
@@ -675,8 +747,9 @@ export default function App() {
     git: "Git",
     thread: "Thread",
     split: "Painel dividido",
+    agents: "Agentes e subagentes",
   };
-  const ladoPainel = painelAberto && painelAberto !== "thread" && painelAberto !== "tasks" && painelAberto !== "split" ? preferencias.panelSides[painelAberto] : "right";
+  const ladoPainel = painelAberto && painelAberto !== "thread" && painelAberto !== "tasks" && painelAberto !== "split" && painelAberto !== "agents" ? preferencias.panelSides[painelAberto] : "right";
 
   const painel = !skillEditor && painelAberto && (
     <Box className={`workspace-side-panel${maximizado ? " workspace-side-panel--maximized" : ""}${painelAberto === "split" ? " workspace-side-panel--split-tabs" : ""}`} style={{ width: maximizado ? undefined : `min(${preferencias.panelWidth}px, 100%)` }}>
@@ -744,6 +817,12 @@ export default function App() {
           setTarefasAguardandoLiberacao(false);
         }} />}
         {painelAberto === "git" && <PainelGit maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} />}
+        {painelAberto === "agents" && (
+          <PainelAgentes
+            runs={execucoesAgentes}
+            onClearFinished={() => setExecucoesAgentes((atual) => atual.filter((item) => item.status === "running"))}
+          />
+        )}
         {painelAberto === "thread" && threadSelecionadaId && (() => {
           const mensagensAtuais = chatOnly ? mensagensChat : mensagensProjeto;
           const mensagensDaThread = mensagensAtuais.filter((message) => message.id === threadSelecionadaId || message.threadId === threadSelecionadaId);
@@ -1128,6 +1207,7 @@ export default function App() {
           updateVersion={updateVersion}
           updateUrl={updateVersion ? RELEASES_PAGE : null}
           taskCount={quadroTarefas.tasks.filter((task) => task.status === "pending" || task.status === "in-progress").length}
+          activeAgentCount={execucoesAgentes.filter((item) => item.status === "running").length}
         />
       </AppShell.Header>
 
