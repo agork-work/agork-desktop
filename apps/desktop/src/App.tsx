@@ -820,6 +820,7 @@ export default function App() {
         {painelAberto === "agents" && (
           <PainelAgentes
             runs={execucoesAgentes}
+            tasks={quadroTarefas.tasks}
             onClearFinished={() => setExecucoesAgentes((atual) => atual.filter((item) => item.status === "running"))}
           />
         )}
