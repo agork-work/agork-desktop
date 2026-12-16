@@ -580,7 +580,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
               <Text size="xs" c="dimmed">{t("Agork preferences")}</Text>
             </Box>
           </Group>
-          <Stack gap={3}>
+          <Stack gap={1}>
             {sections.map(({ id, label, icon: Icon, group }, index) => {
               const prevGroup = index > 0 ? sections[index - 1].group : undefined;
               const showGroupHeader = Boolean(group && group !== prevGroup);
