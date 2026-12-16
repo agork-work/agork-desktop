@@ -3,14 +3,14 @@
  * Theme selectors live on :root so they also reach portaled modals and menus.
  */
 :root {
-  --agork-chat-bg: var(--mantine-color-body);
+  --agork-chat-bg: color-mix(in srgb, var(--mantine-color-body) 95%, white);
   --agork-chat-text: var(--mantine-color-text);
   --agork-chat-message: var(--mantine-color-default);
   --agork-chat-composer: var(--mantine-color-default);
   --agork-chat-border: var(--mantine-color-default-border);
   --agork-user-message: color-mix(in srgb, var(--mantine-primary-color-filled) 11%, var(--mantine-color-body));
   --agork-user-border: color-mix(in srgb, var(--mantine-primary-color-filled) 24%, var(--mantine-color-default-border));
-  --agork-sidebar-bg: color-mix(in srgb, var(--mantine-color-body) 92%, black);
+  --agork-sidebar-bg: color-mix(in srgb, var(--mantine-color-body) 90%, black);
   --agork-window-radius: 26px;
   --agork-frame-inset: 8px;
   --agork-frame-radius: max(0px, calc(var(--agork-window-radius) - var(--agork-frame-inset)));
@@ -198,7 +198,6 @@
 
 :root[data-agork-theme="claude-light"],
 :root[data-agork-theme="claude-dark"] {
-  --agork-chat-bg: var(--mantine-color-body);
   --agork-chat-text: var(--mantine-color-text);
   --agork-chat-message: var(--mantine-color-default);
   --agork-chat-composer: var(--mantine-color-default);
@@ -208,11 +207,27 @@
 :root[data-agork-theme="codex-light"],
 :root[data-agork-theme="codex-dark"],
 :root[data-agork-theme="sublime-mariana"] {
-  --agork-chat-bg: var(--mantine-color-body);
   --agork-chat-text: var(--mantine-color-text);
   --agork-chat-message: var(--mantine-color-default);
   --agork-chat-composer: var(--mantine-color-default);
   --agork-chat-border: var(--mantine-color-default-border);
+}
+
+:root[data-mantine-color-scheme="dark"],
+:root[data-agork-theme="dark"],
+:root[data-agork-theme="claude-dark"],
+:root[data-agork-theme="codex-dark"],
+:root[data-agork-theme="sublime-mariana"] {
+  --agork-chat-bg: color-mix(in srgb, var(--mantine-color-body) 93%, white);
+  --agork-sidebar-bg: color-mix(in srgb, var(--mantine-color-body) 84%, black);
+}
+
+:root[data-mantine-color-scheme="light"],
+:root[data-agork-theme="light"],
+:root[data-agork-theme="claude-light"],
+:root[data-agork-theme="codex-light"] {
+  --agork-chat-bg: color-mix(in srgb, var(--mantine-color-body) 50%, white);
+  --agork-sidebar-bg: color-mix(in srgb, var(--mantine-color-body) 93%, black);
 }
 
 :root[data-agork-theme="light"] { color-scheme: light; }
