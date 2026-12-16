@@ -1,6 +1,9 @@
 import { useState } from "react";
-import { ActionIcon, Badge, Box, Button, Divider, Group, Loader, NavLink, ScrollArea, Stack, Text, Tooltip } from "@mantine/core";
+import { ActionIcon, Badge, Box, Divider, Group, Loader, NavLink, ScrollArea, Stack, Text, Tooltip } from "@mantine/core";
+import { spotlight } from "@mantine/spotlight";
 import {
+  IconArrowLeft,
+  IconArrowRight,
   IconBox,
   IconBriefcase,
   IconCircleCheck,
@@ -9,6 +12,7 @@ import {
   IconDatabase,
   IconDeviceDesktop,
   IconFolder,
+  IconLayoutSidebarLeftCollapse,
   IconNetwork,
   IconPalette,
   IconPhoto,
@@ -18,6 +22,7 @@ import {
   IconPlayerStop,
   IconPlus,
   IconRocket,
+  IconSearch,
   IconSettings,
   IconPuzzle,
   IconStack2,
@@ -82,6 +87,10 @@ interface Props {
   onEditarProjeto?: (projeto: ProjectInfo) => void;
   onConfiguracoes: () => void;
   onMinimizarSidebar?: () => void;
+  podeVoltar?: boolean;
+  podeAvancar?: boolean;
+  onVoltar?: () => void;
+  onAvancar?: () => void;
 }
 
 // Conteúdo da sidebar: novo projeto/chat, lista de projetos com suas threads como subitens
@@ -119,7 +128,11 @@ export function BarraLateral({
   onExcluirProjeto,
   onEditarProjeto,
   onConfiguracoes: _onConfiguracoes,
-  onMinimizarSidebar: _onMinimizarSidebar,
+  onMinimizarSidebar,
+  podeVoltar = false,
+  podeAvancar = false,
+  onVoltar,
+  onAvancar,
 }: Props) {
   const t = useT();
   const [abertos, setAbertos] = useState<Record<string, boolean>>({});
@@ -172,9 +185,9 @@ export function BarraLateral({
     <Stack h="100%" gap="sm">
       <Group
         h={52}
-        justify="space-between"
+        justify="flex-start"
         align="center"
-        gap="xs"
+        gap={4}
         wrap="nowrap"
         data-tauri-drag-region
         style={{
@@ -183,25 +196,43 @@ export function BarraLateral({
           padding: "0 8px 0 12px",
         }}
       >
-        <Text size="sm" fw={600} truncate>
-          {t(containersAtivo ? "Containers" : skillsAtivo ? "Skills" : modoChatAtivo ? "Histórico de mensagens" : "Projetos")}
-        </Text>
-        <Tooltip label={t(skillsAtivo ? "Nova skill" : modoChatAtivo ? "Novo chat" : "Novo projeto")} position="bottom">
-          <Button
-            variant="subtle"
-            color="gray"
-            size="compact-xs"
-            leftSection={<IconPlus size={14} />}
-            onClick={onAdicionar}
-            aria-label={t("New")}
-          >
-            {t("New")}
-          </Button>
+        {onMinimizarSidebar && (
+          <Tooltip label={t("Recolher sidebar")} position="bottom">
+            <ActionIcon variant="subtle" color="gray" size="sm" onClick={onMinimizarSidebar} aria-label={t("Recolher sidebar")}>
+              <IconLayoutSidebarLeftCollapse size={16} />
+            </ActionIcon>
+          </Tooltip>
+        )}
+        <Tooltip label={t("Voltar")} position="bottom">
+          <ActionIcon variant="subtle" color="gray" size="sm" disabled={!podeVoltar} onClick={onVoltar} aria-label={t("Voltar")}>
+            <IconArrowLeft size={16} />
+          </ActionIcon>
+        </Tooltip>
+        <Tooltip label={t("Avançar")} position="bottom">
+          <ActionIcon variant="subtle" color="gray" size="sm" disabled={!podeAvancar} onClick={onAvancar} aria-label={t("Avançar")}>
+            <IconArrowRight size={16} />
+          </ActionIcon>
+        </Tooltip>
+        <Tooltip label={t("Buscar")} position="bottom">
+          <ActionIcon variant="subtle" color="gray" size="sm" onClick={() => spotlight.open()} aria-label={t("Buscar")}>
+            <IconSearch size={16} />
+          </ActionIcon>
         </Tooltip>
       </Group>
 
       <ScrollArea flex={1} mih={0} type="auto">
         <Stack gap={2}>
+          {!containersAtivo && (
+            <Tooltip label={t(skillsAtivo ? "Nova skill" : modoChatAtivo ? "Novo chat" : "Novo projeto")} position="right">
+              <NavLink
+                className="sidebar-list-item"
+                leftSection={<IconPlus size={17} />}
+                label={t("New")}
+                onClick={onAdicionar}
+                aria-label={t("New")}
+              />
+            </Tooltip>
+          )}
           {containersAtivo && dockerStacks.length === 0 && (
             <Text size="sm" c="dimmed">
               {t("Nenhum container ou stack Docker encontrado.")}

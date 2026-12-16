@@ -232,30 +232,32 @@ export function Cabecalho({
       data-tauri-drag-region
     >
       <Group gap="sm" wrap="nowrap" data-tauri-drag-region>
-        <Group gap={4} wrap="nowrap">
-          {!ocultarToggleSidebar && (
-            <Tooltip label={rotulo} position="bottom">
-              <ActionIcon variant="subtle" color="gray" size="sm" onClick={onAlternarSidebar} aria-label={rotulo}>
-                {sidebarAberta ? <IconLayoutSidebarLeftCollapse size={16} /> : <IconLayoutSidebarLeftExpand size={16} />}
+        {(!sidebarAberta || ocultarToggleSidebar) && (
+          <Group gap={4} wrap="nowrap">
+            {!ocultarToggleSidebar && (
+              <Tooltip label={rotulo} position="bottom">
+                <ActionIcon variant="subtle" color="gray" size="sm" onClick={onAlternarSidebar} aria-label={rotulo}>
+                  {sidebarAberta ? <IconLayoutSidebarLeftCollapse size={16} /> : <IconLayoutSidebarLeftExpand size={16} />}
+                </ActionIcon>
+              </Tooltip>
+            )}
+            <Tooltip label={t("Voltar")} position="bottom">
+              <ActionIcon variant="subtle" color="gray" size="sm" disabled={!podeVoltar} onClick={onVoltar} aria-label={t("Voltar")}>
+                <IconArrowLeft size={16} />
               </ActionIcon>
             </Tooltip>
-          )}
-          <Tooltip label={t("Voltar")} position="bottom">
-            <ActionIcon variant="subtle" color="gray" size="sm" disabled={!podeVoltar} onClick={onVoltar} aria-label={t("Voltar")}>
-              <IconArrowLeft size={16} />
-            </ActionIcon>
-          </Tooltip>
-          <Tooltip label={t("Avançar")} position="bottom">
-            <ActionIcon variant="subtle" color="gray" size="sm" disabled={!podeAvancar} onClick={onAvancar} aria-label={t("Avançar")}>
-              <IconArrowRight size={16} />
-            </ActionIcon>
-          </Tooltip>
-          <Tooltip label={t("Buscar")} position="bottom">
-            <ActionIcon variant="subtle" color="gray" size="sm" onClick={() => spotlight.open()} aria-label={t("Buscar")}>
-              <IconSearch size={16} />
-            </ActionIcon>
-          </Tooltip>
-        </Group>
+            <Tooltip label={t("Avançar")} position="bottom">
+              <ActionIcon variant="subtle" color="gray" size="sm" disabled={!podeAvancar} onClick={onAvancar} aria-label={t("Avançar")}>
+                <IconArrowRight size={16} />
+              </ActionIcon>
+            </Tooltip>
+            <Tooltip label={t("Buscar")} position="bottom">
+              <ActionIcon variant="subtle" color="gray" size="sm" onClick={() => spotlight.open()} aria-label={t("Buscar")}>
+                <IconSearch size={16} />
+              </ActionIcon>
+            </Tooltip>
+          </Group>
+        )}
         {!modoChatAtivo && (
           <>
             <Menu position="bottom-start" withinPortal>

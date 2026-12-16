@@ -1263,6 +1263,10 @@ export default function App() {
           onEditarProjeto={editarConfiguracaoProjeto}
           onConfiguracoes={abrirSettings}
           onMinimizarSidebar={alternarSidebar}
+          podeVoltar={navIndex > 0}
+          podeAvancar={navIndex < navHistory.length - 1}
+          onVoltar={voltarNavegacao}
+          onAvancar={avancarNavegacao}
         />
         <SidebarResizeHandle
           side="left"
@@ -1315,6 +1319,11 @@ export default function App() {
             onExcluirChat={excluirChat}
             onExcluirProjeto={(projeto) => void excluirProjeto(projeto)}
             onConfiguracoes={abrirSettings}
+            onMinimizarSidebar={alternarSidebar}
+            podeVoltar={navIndex > 0}
+            podeAvancar={navIndex < navHistory.length - 1}
+            onVoltar={voltarNavegacao}
+            onAvancar={avancarNavegacao}
           />
           <SidebarResizeHandle
             side="right"
