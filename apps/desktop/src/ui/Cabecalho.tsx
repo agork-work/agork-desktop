@@ -203,7 +203,8 @@ export function Cabecalho({
   return (
     <Group
       h="100%"
-      px="md"
+      pl={0}
+      pr="md"
       align="center"
       gap="sm"
       wrap="nowrap"
