@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ActionIcon, Badge, Box, Divider, Group, Loader, NavLink, ScrollArea, Stack, Text, Tooltip } from "@mantine/core";
+import { ActionIcon, Badge, Box, Divider, Group, Loader, Menu, NavLink, ScrollArea, Stack, Text, Tooltip } from "@mantine/core";
 import { spotlight } from "@mantine/spotlight";
 import {
   IconArrowLeft,
@@ -10,6 +10,7 @@ import {
   IconCode,
   IconDatabase,
   IconDeviceDesktop,
+  IconDots,
   IconFolder,
   IconLayoutSidebarLeftCollapse,
   IconNetwork,
@@ -138,6 +139,7 @@ export function BarraLateral({
   const [stacksAbertas, setStacksAbertas] = useState<Record<string, boolean>>({});
   const [containersAbertos, setContainersAbertos] = useState<Record<string, boolean>>({});
   const [projetoHover, setProjetoHover] = useState<string | null>(null);
+  const [menuProjetoAberto, setMenuProjetoAberto] = useState<string | null>(null);
   const [pinnedRoots, setPinnedRoots] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem("agork.pinnedProjects");
@@ -420,18 +422,29 @@ export function BarraLateral({
                   active={chatAtualId === chat.id}
                   onClick={() => onAbrirChat(chat)}
                   rightSection={
-                    <ActionIcon
-                      variant="subtle"
-                      color="red"
-                      size="sm"
-                      aria-label={t("Excluir chat {name}", { name: tituloLimpo })}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        onExcluirChat(chat);
-                      }}
-                    >
-                      <IconTrash size={14} />
-                    </ActionIcon>
+                    <Box onClick={(event) => event.stopPropagation()}>
+                      <Menu position="bottom-end" withinPortal>
+                        <Menu.Target>
+                          <ActionIcon
+                            variant="subtle"
+                            color="gray"
+                            size="xs"
+                            aria-label={t("Ações do chat")}
+                          >
+                            <IconDots size={14} />
+                          </ActionIcon>
+                        </Menu.Target>
+                        <Menu.Dropdown>
+                          <Menu.Item
+                            color="red"
+                            leftSection={<IconTrash size={14} />}
+                            onClick={() => onExcluirChat(chat)}
+                          >
+                            {t("Excluir chat")}
+                          </Menu.Item>
+                        </Menu.Dropdown>
+                      </Menu>
+                    </Box>
                   }
                 />
                 );
@@ -474,44 +487,50 @@ export function BarraLateral({
                       onAbrirProjeto(projeto);
                     }}
                     rightSection={
-                      emHover ? (
-                        <Group gap={2} wrap="nowrap" onClick={(event) => event.stopPropagation()}>
-                          <Tooltip label={fixado ? t("Desafixar projeto") : t("Fixar no topo")} position="top">
-                            <ActionIcon
-                              variant="subtle"
-                              color={fixado ? "blue" : "gray"}
-                              size="xs"
-                              aria-label={fixado ? t("Desafixar projeto") : t("Fixar no topo")}
-                              onClick={() => alternarPin(projeto.root)}
-                            >
-                              {fixado ? <IconPinnedFilled size={13} /> : <IconPin size={13} />}
-                            </ActionIcon>
-                          </Tooltip>
-                          {onEditarProjeto && projeto.kind !== "google-drive" && (
-                            <Tooltip label={t("Propriedades do projeto")} position="top">
+                      emHover || menuProjetoAberto === projeto.root ? (
+                        <Box onClick={(event) => event.stopPropagation()}>
+                          <Menu
+                            position="bottom-end"
+                            withinPortal
+                            opened={menuProjetoAberto === projeto.root}
+                            onChange={(opened) => setMenuProjetoAberto(opened ? projeto.root : null)}
+                          >
+                            <Menu.Target>
                               <ActionIcon
                                 variant="subtle"
                                 color="gray"
                                 size="xs"
-                                aria-label={t("Propriedades do projeto")}
-                                onClick={() => onEditarProjeto(projeto)}
+                                aria-label={t("Ações do projeto")}
                               >
-                                <IconSettings size={13} />
+                                <IconDots size={14} />
                               </ActionIcon>
-                            </Tooltip>
-                          )}
-                          <Tooltip label={t("Excluir projeto")} position="top">
-                            <ActionIcon
-                              variant="subtle"
-                              color="red"
-                              size="xs"
-                              aria-label={t("Remover projeto {name}", { name: projeto.name })}
-                              onClick={() => onExcluirProjeto(projeto)}
-                            >
-                              <IconTrash size={13} />
-                            </ActionIcon>
-                          </Tooltip>
-                        </Group>
+                            </Menu.Target>
+                            <Menu.Dropdown>
+                              <Menu.Item
+                                leftSection={fixado ? <IconPinnedFilled size={14} /> : <IconPin size={14} />}
+                                onClick={() => alternarPin(projeto.root)}
+                              >
+                                {fixado ? t("Desafixar projeto") : t("Fixar no topo")}
+                              </Menu.Item>
+                              {onEditarProjeto && projeto.kind !== "google-drive" && (
+                                <Menu.Item
+                                  leftSection={<IconSettings size={14} />}
+                                  onClick={() => onEditarProjeto(projeto)}
+                                >
+                                  {t("Propriedades do projeto")}
+                                </Menu.Item>
+                              )}
+                              <Menu.Divider />
+                              <Menu.Item
+                                color="red"
+                                leftSection={<IconTrash size={14} />}
+                                onClick={() => onExcluirProjeto(projeto)}
+                              >
+                                {t("Excluir projeto")}
+                              </Menu.Item>
+                            </Menu.Dropdown>
+                          </Menu>
+                        </Box>
                       ) : fixado ? (
                         <IconPinnedFilled size={12} color="var(--mantine-color-blue-6)" />
                       ) : null
