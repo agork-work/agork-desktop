@@ -1,7 +1,8 @@
-import { ActionIcon, Box, Stack, Tooltip } from "@mantine/core";
+import { ActionIcon, Box, Indicator, Stack, Tooltip } from "@mantine/core";
 import {
   IconBox,
   IconCode,
+  IconInbox,
   IconMessage,
   IconPuzzle,
   IconRoute,
@@ -12,11 +13,14 @@ import { useT } from "./i18n";
 export const ICON_RAIL_WIDTH = 92;
 
 interface Props {
+  inboxAtivo?: boolean;
+  inboxUnreadCount?: number;
   modoChatAtivo: boolean;
   workflowAtivo?: boolean;
   skillsAtivo: boolean;
   containersAtivo: boolean;
   settingsAtivo?: boolean;
+  onAbrirInbox?: () => void;
   onMudarModo: (chat: boolean) => void;
   onAbrirWorkflow?: () => void;
   onAbrirSkills: () => void;
@@ -25,11 +29,14 @@ interface Props {
 }
 
 export function IconRail({
+  inboxAtivo = false,
+  inboxUnreadCount = 0,
   modoChatAtivo,
   workflowAtivo = false,
   skillsAtivo,
   containersAtivo,
   settingsAtivo = false,
+  onAbrirInbox,
   onMudarModo,
   onAbrirWorkflow,
   onAbrirSkills,
@@ -37,10 +44,28 @@ export function IconRail({
   onConfiguracoes,
 }: Props) {
   const t = useT();
-  const chatAtivo = !settingsAtivo && !workflowAtivo && !skillsAtivo && !containersAtivo && modoChatAtivo;
-  const codigoAtivo = !settingsAtivo && !workflowAtivo && !skillsAtivo && !containersAtivo && !modoChatAtivo;
+  const chatAtivo = !settingsAtivo && !inboxAtivo && !workflowAtivo && !skillsAtivo && !containersAtivo && modoChatAtivo;
+  const codigoAtivo = !settingsAtivo && !inboxAtivo && !workflowAtivo && !skillsAtivo && !containersAtivo && !modoChatAtivo;
 
   const items = [
+    {
+      key: "inbox",
+      label: t("Caixa de entrada"),
+      active: !settingsAtivo && inboxAtivo,
+      onClick: () => onAbrirInbox?.(),
+      icon: (
+        <Indicator
+          inline
+          label={inboxUnreadCount > 99 ? "99+" : inboxUnreadCount}
+          size={16}
+          color="blue"
+          disabled={inboxUnreadCount <= 0}
+          offset={2}
+        >
+          <IconInbox size={26} stroke={1.6} />
+        </Indicator>
+      ),
+    },
     {
       key: "chat",
       label: t("Modo chat"),

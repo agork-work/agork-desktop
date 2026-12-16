@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ActionIcon, Badge, Box, Divider, Group, Loader, Menu, NavLink, ScrollArea, Stack, Text, Tooltip } from "@mantine/core";
+import { ActionIcon, Badge, Box, Divider, Group, Loader, Menu, NavLink, ScrollArea, SegmentedControl, Stack, Text, Tooltip } from "@mantine/core";
 import { spotlight } from "@mantine/spotlight";
 import {
   IconArrowLeft,
@@ -35,6 +35,7 @@ import type { DockerStack } from "../api/docker";
 import type { DockerSelection } from "./DockerWorkspace";
 import { useT } from "./i18n";
 import type { ChatSession } from "./chat-types";
+import type { InboxItem } from "./inbox-types";
 
 const projectIcon = {
   folder: IconFolder,
@@ -73,6 +74,10 @@ interface Props {
   onAbrirSkill?: (skill: SkillInfo) => void;
   containersAtivo?: boolean;
   onAbrirContainers?: () => void;
+  inboxAtivo?: boolean;
+  inboxItems?: InboxItem[];
+  inboxSelecionadoId?: string | null;
+  onSelecionarInboxItem?: (item: InboxItem) => void;
   webAtivo?: boolean;
   onAbrirWeb?: () => void;
   dockerStacks?: DockerStack[];
@@ -115,6 +120,10 @@ export function BarraLateral({
   onAbrirSkill,
   containersAtivo = false,
   onAbrirContainers: _onAbrirContainers,
+  inboxAtivo = false,
+  inboxItems = [],
+  inboxSelecionadoId = null,
+  onSelecionarInboxItem,
   webAtivo: _webAtivo = false,
   onAbrirWeb: _onAbrirWeb,
   dockerStacks = [],
@@ -140,6 +149,7 @@ export function BarraLateral({
   const [containersAbertos, setContainersAbertos] = useState<Record<string, boolean>>({});
   const [projetoHover, setProjetoHover] = useState<string | null>(null);
   const [menuProjetoAberto, setMenuProjetoAberto] = useState<string | null>(null);
+  const [inboxFiltro, setInboxFiltro] = useState<"unread" | "all">("all");
   const [pinnedRoots, setPinnedRoots] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem("agork.pinnedProjects");
@@ -223,7 +233,21 @@ export function BarraLateral({
 
       <ScrollArea flex={1} mih={0} type="auto">
         <Stack gap={1}>
-          {!containersAtivo && (
+          {inboxAtivo && (
+            <Box px={4} pb="xs">
+              <SegmentedControl
+                fullWidth
+                size="xs"
+                value={inboxFiltro}
+                onChange={(val) => setInboxFiltro(val as "unread" | "all")}
+                data={[
+                  { label: t("Todas"), value: "all" },
+                  { label: `${t("Não lidas")} (${inboxItems.filter((i) => !i.read).length})`, value: "unread" },
+                ]}
+              />
+            </Box>
+          )}
+          {!inboxAtivo && !containersAtivo && (
             <Tooltip label={t(skillsAtivo ? "Nova skill" : modoChatAtivo ? "Novo chat" : "Novo projeto")} position="right">
               <NavLink
                 className="sidebar-list-item"
@@ -234,27 +258,89 @@ export function BarraLateral({
               />
             </Tooltip>
           )}
-          {containersAtivo && dockerStacks.length === 0 && (
+          {inboxAtivo && (() => {
+            const filtrados = inboxFiltro === "unread" ? inboxItems.filter((i) => !i.read) : inboxItems;
+            if (filtrados.length === 0) {
+              return (
+                <Text size="sm" c="dimmed" px="xs" py="xs">
+                  {inboxFiltro === "unread" ? t("Nenhuma mensagem não lida.") : t("Caixa de entrada vazia.")}
+                </Text>
+              );
+            }
+            return filtrados.map((item) => (
+              <NavLink
+                key={item.id}
+                className="sidebar-list-item"
+                active={inboxSelecionadoId === item.id}
+                onClick={() => onSelecionarInboxItem?.(item)}
+                leftSection={
+                  <span
+                    style={{
+                      display: "inline-block",
+                      width: 8,
+                      height: 8,
+                      borderRadius: "50%",
+                      background: item.read ? "transparent" : "var(--mantine-color-blue-5)",
+                      flexShrink: 0,
+                    }}
+                  />
+                }
+                label={
+                  <Group justify="space-between" gap={4} wrap="nowrap">
+                    <Text size="xs" fw={item.read ? 400 : 650} truncate="end">
+                      {item.title}
+                    </Text>
+                    <Text size="xs" c="dimmed" ff="monospace" style={{ fontSize: 10, flexShrink: 0 }}>
+                      {item.id}
+                    </Text>
+                  </Group>
+                }
+                description={
+                  <Group justify="space-between" gap={4} wrap="nowrap">
+                    <Text size="xs" c="dimmed" truncate="end" style={{ fontSize: 11 }}>
+                      {item.projectName}
+                    </Text>
+                    <Badge
+                      size="xs"
+                      variant="light"
+                      color={
+                        item.status === "pending" ? "yellow"
+                          : item.status === "approved" ? "green"
+                            : item.status === "rejected" ? "red"
+                              : "teal"
+                      }
+                    >
+                      {item.status === "pending" ? t("Pendente")
+                        : item.status === "approved" ? t("Aprovado")
+                          : item.status === "rejected" ? t("Reprovado")
+                            : t("Concluído")}
+                    </Badge>
+                  </Group>
+                }
+              />
+            ));
+          })()}
+          {!inboxAtivo && containersAtivo && dockerStacks.length === 0 && (
             <Text size="sm" c="dimmed">
               {t("Nenhum container ou stack Docker encontrado.")}
             </Text>
           )}
-          {!containersAtivo && skillsAtivo && skillsFiltradas.length === 0 && (
+          {!inboxAtivo && !containersAtivo && skillsAtivo && skillsFiltradas.length === 0 && (
             <Text size="sm" c="dimmed">
               {skills.length === 0 ? t("Nenhuma skill ainda") : t("Nenhum resultado")}
             </Text>
           )}
-          {!containersAtivo && !skillsAtivo && modoChatAtivo && chatsFiltrados.length === 0 && (
+          {!inboxAtivo && !containersAtivo && !skillsAtivo && modoChatAtivo && chatsFiltrados.length === 0 && (
             <Text size="sm" c="dimmed">
               {chats.length === 0 ? t("Nenhum chat ainda") : t("Nenhum resultado")}
             </Text>
           )}
-          {!containersAtivo && !skillsAtivo && !modoChatAtivo && projetosFiltrados.length === 0 && (
+          {!inboxAtivo && !containersAtivo && !skillsAtivo && !modoChatAtivo && projetosFiltrados.length === 0 && (
             <Text size="sm" c="dimmed">
               {projetos.length === 0 ? t("Nenhum projeto ainda") : t("Nenhum resultado")}
             </Text>
           )}
-          {containersAtivo
+          {inboxAtivo ? null : containersAtivo
             ? dockerStacks.map((stack, stackIndex) => {
                 const aberta = Boolean(stacksAbertas[stack.name]);
                 const stackSelecionada =

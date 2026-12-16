@@ -30,6 +30,8 @@ import { PainelLateral } from "./ui/PainelLateral";
 import type { SkillSelection } from "./ui/SkillEditorWorkspace";
 import type { DockerSelection } from "./ui/DockerWorkspace";
 import { carregarMensagensProjeto, salvarMensagensProjeto, semImagensEmbutidas, type ChatMessage, type ChatSession } from "./ui/chat-types";
+import { carregarInboxItems, gerarProximoInboxId, salvarInboxItems, type InboxItem } from "./ui/inbox-types";
+import { InboxWorkspace } from "./ui/InboxWorkspace";
 import { DEFAULT_PREFERENCES, type AppPreferences, type AppTheme } from "./ui/app-preferences";
 import { I18nProvider, TextoDoErro, useT, type Language } from "./ui/i18n";
 import "./ui/chat-central.css";
@@ -256,6 +258,68 @@ export default function App() {
   const [projetoAtual, setProjetoAtual] = useState<ProjectInfo | null>(null);
   const [branchAtual, setBranchAtual] = useState<string | null>(null);
   const [chatOnly, setChatOnly] = useState(true);
+  const [inboxAtivo, setInboxAtivo] = useState(false);
+  const [inboxItems, setInboxItems] = useState<InboxItem[]>(() => carregarInboxItems());
+  const [inboxSelecionadoId, setInboxSelecionadoId] = useState<string | null>(null);
+
+  useEffect(() => {
+    salvarInboxItems(inboxItems);
+  }, [inboxItems]);
+
+  useEffect(() => {
+    const onInboxAdd = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        kind: InboxItem["kind"];
+        status?: InboxItem["status"];
+        title: string;
+        summary: string;
+        body: string;
+        projectRoot: string;
+        projectName: string;
+        threadId: string;
+        agentName?: string;
+        approvalId?: string;
+        steps?: InboxItem["steps"];
+        changedFiles?: string[];
+        autoOpen?: boolean;
+      }>).detail;
+      if (!detail) return;
+      const now = Date.now();
+      const shouldAutoOpen = Boolean(
+        detail.autoOpen &&
+        !settingsAberto &&
+        !workflowAtivo &&
+        !skillsAtivo &&
+        !containersAtivo &&
+        (!detail.projectRoot || projetoAtual?.root === detail.projectRoot),
+      );
+      const novoItem: InboxItem = {
+        id: gerarProximoInboxId(),
+        kind: detail.kind,
+        status: detail.status ?? "pending",
+        read: shouldAutoOpen,
+        title: detail.title,
+        summary: detail.summary,
+        body: detail.body,
+        projectRoot: detail.projectRoot,
+        projectName: detail.projectName,
+        threadId: detail.threadId,
+        agentName: detail.agentName,
+        approvalId: detail.approvalId,
+        steps: detail.steps,
+        changedFiles: detail.changedFiles,
+        createdAt: now,
+        updatedAt: now,
+      };
+      setInboxItems((atual) => [novoItem, ...atual]);
+      if (shouldAutoOpen) {
+        setInboxAtivo(true);
+        setInboxSelecionadoId(novoItem.id);
+      }
+    };
+    window.addEventListener("agork:inbox-add", onInboxAdd);
+    return () => window.removeEventListener("agork:inbox-add", onInboxAdd);
+  }, [settingsAberto, workflowAtivo, skillsAtivo, containersAtivo, projetoAtual?.root]);
   const [navHistory, setNavHistory] = useState<
     { mode: "chat" | "project" | "workflow" | "skills" | "containers"; projectRoot?: string | null }[]
   >([{ mode: "chat", projectRoot: null }]);
@@ -1144,13 +1208,24 @@ export default function App() {
   return (
     <I18nProvider language={preferencias.language}>
     <IconRail
+      inboxAtivo={inboxAtivo}
+      inboxUnreadCount={inboxItems.filter((item) => !item.read).length}
       modoChatAtivo={chatOnly}
       workflowAtivo={workflowAtivo}
       skillsAtivo={skillsAtivo}
       containersAtivo={containersAtivo}
       settingsAtivo={settingsAberto}
+      onAbrirInbox={() => {
+        if (settingsAberto) fecharSettings();
+        setInboxAtivo(true);
+        setWorkflowAtivo(false);
+        setSkillsAtivo(false);
+        setContainersAtivo(false);
+        setSkillEditor(null);
+      }}
       onMudarModo={(chat) => {
         if (settingsAberto) fecharSettings();
+        setInboxAtivo(false);
         setWorkflowAtivo(false);
         setSkillsAtivo(false);
         setSkillEditor(null);
@@ -1158,6 +1233,7 @@ export default function App() {
       }}
       onAbrirWorkflow={() => {
         if (settingsAberto) fecharSettings();
+        setInboxAtivo(false);
         setWorkflowAtivo(true);
         setSkillsAtivo(false);
         setContainersAtivo(false);
@@ -1165,11 +1241,13 @@ export default function App() {
       }}
       onAbrirSkills={() => {
         if (settingsAberto) fecharSettings();
+        setInboxAtivo(false);
         setWorkflowAtivo(false);
         void abrirSkills();
       }}
       onAbrirContainers={() => {
         if (settingsAberto) fecharSettings();
+        setInboxAtivo(false);
         setWorkflowAtivo(false);
         void abrirContainers();
       }}
@@ -1250,6 +1328,15 @@ export default function App() {
           }}
           containersAtivo={containersAtivo}
           onAbrirContainers={() => void abrirContainers()}
+          inboxAtivo={inboxAtivo}
+          inboxItems={inboxItems}
+          inboxSelecionadoId={inboxSelecionadoId}
+          onSelecionarInboxItem={(item) => {
+            setInboxSelecionadoId(item.id);
+            if (!item.read) {
+              setInboxItems((atual) => atual.map((i) => (i.id === item.id ? { ...i, read: true } : i)));
+            }
+          }}
           dockerStacks={dockerStacks}
           dockerSelection={dockerSelection}
           onSelectDocker={(sel) => {
@@ -1308,6 +1395,15 @@ export default function App() {
           }}
           containersAtivo={containersAtivo}
           onAbrirContainers={() => void abrirContainers()}
+          inboxAtivo={inboxAtivo}
+          inboxItems={inboxItems}
+          inboxSelecionadoId={inboxSelecionadoId}
+          onSelecionarInboxItem={(item) => {
+            setInboxSelecionadoId(item.id);
+            if (!item.read) {
+              setInboxItems((atual) => atual.map((i) => (i.id === item.id ? { ...i, read: true } : i)));
+            }
+          }}
           dockerStacks={dockerStacks}
           dockerSelection={dockerSelection}
           onSelectDocker={(sel) => {
@@ -1363,7 +1459,66 @@ export default function App() {
               <Box style={{ flex: 1, minHeight: 0, display: workflowAtivo ? "flex" : "none", flexDirection: "column" }}>
                 <PainelWorkflow versao={versaoConfiguracoes} onEditAgent={editarAgenteWorkflow} />
               </Box>
-              {workflowAtivo ? null : containersAtivo ? (
+              {inboxAtivo && (
+                <InboxWorkspace
+                  item={inboxItems.find((i) => i.id === inboxSelecionadoId) ?? inboxItems[0] ?? null}
+                  onToggleRead={(id) => {
+                    setInboxItems((atual) => atual.map((i) => (i.id === id ? { ...i, read: !i.read } : i)));
+                  }}
+                  onUpdateSteps={(id, steps) => {
+                    setInboxItems((atual) => atual.map((i) => (i.id === id ? { ...i, steps, updatedAt: Date.now() } : i)));
+                  }}
+                  onApprove={(item, editedSteps) => {
+                    setInboxItems((atual) => atual.map((i) => (
+                      i.id === item.id
+                        ? { ...i, status: "approved", read: true, steps: editedSteps ?? i.steps, updatedAt: Date.now() }
+                        : i
+                    )));
+                    window.dispatchEvent(new CustomEvent("agork:inbox-decision", {
+                      detail: { item, approved: true, editedSteps, feedback: "" },
+                    }));
+                    setInboxAtivo(false);
+                    const proj = projetos.find((p) => p.root === item.projectRoot);
+                    if (proj && projetoAtual?.root !== proj.root) void abrir(proj);
+                  }}
+                  onReject={(item, feedbackText) => {
+                    setInboxItems((atual) => atual.map((i) => (
+                      i.id === item.id
+                        ? { ...i, status: "rejected", read: true, feedback: feedbackText, updatedAt: Date.now() }
+                        : i
+                    )));
+                    window.dispatchEvent(new CustomEvent("agork:inbox-decision", {
+                      detail: { item, approved: false, feedback: feedbackText },
+                    }));
+                    setInboxAtivo(false);
+                    const proj = projetos.find((p) => p.root === item.projectRoot);
+                    if (proj && projetoAtual?.root !== proj.root) void abrir(proj);
+                  }}
+                  onOpenInChat={(item) => {
+                    setInboxAtivo(false);
+                    const proj = projetos.find((p) => p.root === item.projectRoot);
+                    if (proj) {
+                      void abrirThreadDoProjeto(proj, item.threadId);
+                    }
+                  }}
+                  onDelete={(id) => {
+                    setInboxItems((atual) => atual.filter((i) => i.id !== id));
+                    setInboxSelecionadoId((atual) => (atual === id ? null : atual));
+                  }}
+                />
+              )}
+              <Box style={{ flex: 1, minHeight: 0, display: !inboxAtivo && !workflowAtivo && !containersAtivo && !skillsAtivo && !skillEditor ? "flex" : "none", flexDirection: "column" }}>
+                <ChatCentral
+                  key={chatOnly ? chatAtualId ?? "chat" : projetoAtual?.root ?? "project"}
+                  projetoAtual={chatOnly ? null : projetoAtual}
+                  chatOnly={chatOnly}
+                  messages={chatOnly ? mensagensChat : mensagensProjeto}
+                  setMessages={chatOnly ? setMensagensChat : atualizarMensagensProjeto}
+                  tasks={chatOnly ? undefined : quadroTarefas.tasks}
+                  keepToolActivityInChat={preferencias.keepToolActivityInChat !== false}
+                />
+              </Box>
+              {inboxAtivo || workflowAtivo ? null : containersAtivo ? (
                 <DockerWorkspace
                   stacks={dockerStacks}
                   selection={dockerSelection}
@@ -1383,17 +1538,7 @@ export default function App() {
                   initialSkill={skillEditor}
                   onClose={() => setSkillEditor(null)}
                 />
-              ) : (
-                <ChatCentral
-                  key={chatOnly ? chatAtualId ?? "chat" : projetoAtual?.root ?? "project"}
-                  projetoAtual={chatOnly ? null : projetoAtual}
-                  chatOnly={chatOnly}
-                  messages={chatOnly ? mensagensChat : mensagensProjeto}
-                  setMessages={chatOnly ? setMensagensChat : atualizarMensagensProjeto}
-                  tasks={chatOnly ? undefined : quadroTarefas.tasks}
-                  keepToolActivityInChat={preferencias.keepToolActivityInChat !== false}
-                />
-              )}
+              ) : null}
           </Box>
           {painel}
         </Box>

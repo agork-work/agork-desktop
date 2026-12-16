@@ -52,8 +52,10 @@ import {
   extrairPlanoPorPassos,
   montarPromptPasso,
   montarPromptPlanejamentoPorPassos,
+  type PlannedStep,
   type StepPlanExecution,
 } from "./step-plan";
+import { carregarInboxItems, formatarInboxItemParaAgente, type InboxItem } from "./inbox-types";
 import { invoke } from "@tauri-apps/api/core";
 import { lerImagemDoProjeto, listarDiretorio, restaurarArquivos } from "../api/project";
 import { listarSkills, type SkillInfo } from "../api/skills";
@@ -700,6 +702,65 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
     fimDoHistorico.current?.scrollIntoView({ block: "end" });
   }, [messages, running, atividadeExecucao, arquivosEmEdicao, pendingPlan, threadViewId]);
   useEffect(() => {
+    const onInboxDecision = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        item: InboxItem;
+        approved: boolean;
+        editedSteps?: PlannedStep[];
+        feedback: string;
+      }>).detail;
+      if (!detail?.item) return;
+      if (detail.item.kind === "workflow-approval" && detail.item.approvalId) {
+        void decidirPlano(detail.approved, detail.feedback || "", detail.item.approvalId).catch(() => {});
+        setPendingPlan(null);
+        setPendingApprovalId(null);
+        return;
+      }
+      if (detail.item.kind === "step-plan") {
+        const current = stepPlanRef.current;
+        if (!current || current.planThreadId !== detail.item.threadId) return;
+        if (detail.approved) {
+          const stepsFinais = detail.editedSteps && detail.editedSteps.length > 0 ? detail.editedSteps : current.steps;
+          atualizarMensagensAtuais.current((msgs) =>
+            msgs.map((msg) => (msg.id === current.planThreadId ? { ...msg, threadStatus: "done" } : msg)),
+          );
+          executarProximoPassoRef.current({ ...current, steps: stepsFinais, status: "running" }, 0);
+        } else {
+          setStepPlan(null);
+          const novoRunId = crypto.randomUUID();
+          planningRunIdRef.current = {
+            runId: novoRunId,
+            planThreadId: current.planThreadId,
+            originalRequest: current.originalRequest,
+            selectedAgentId: current.selectedAgentId,
+            attachments: current.attachments,
+          };
+          const promptRevisao = montarPromptPlanejamentoPorPassos(
+            `${current.originalRequest}\n\nAjustes solicitados pelo usuário no plano [${detail.item.id}]:\n${detail.feedback}`,
+          );
+          filaExecucao.current.push({
+            request: promptRevisao,
+            selectedAgentId: current.selectedAgentId,
+            chatOnly: false,
+            planMode: false,
+            attachments: current.attachments,
+            threadId: current.planThreadId,
+            runId: novoRunId,
+          });
+          if (!runEmExecucao.current) {
+            setRunning(true);
+            threadEmExecucao.current = current.planThreadId;
+            chatOnlyExecucao.current = false;
+            proximoDaFilaRef.current();
+          }
+        }
+      }
+    };
+    window.addEventListener("agork:inbox-decision", onInboxDecision);
+    return () => window.removeEventListener("agork:inbox-decision", onInboxDecision);
+  }, []);
+
+  useEffect(() => {
     const sincronizarAprovacao = (event: Event) => {
       const detail = (event as CustomEvent<{ plan: string; stepApproval: boolean; approvalId: string } | null>).detail;
       if (!detail) {
@@ -1174,6 +1235,23 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
         setPendingStepApproval(Boolean(event.stepApproval));
         setPendingPlan(event.plan);
         setFeedback("");
+        if (!event.plan.trimStart().startsWith("[PERGUNTAS]")) {
+          window.dispatchEvent(new CustomEvent("agork:inbox-add", {
+            detail: {
+              kind: "workflow-approval",
+              status: "pending",
+              title: event.stepApproval ? "Autorização de etapa" : "Plano aguardando aprovação",
+              summary: event.plan.slice(0, 240),
+              body: event.plan,
+              projectRoot: projetoAtual?.root ?? "",
+              projectName: projetoAtual?.appearance?.displayName || projetoAtual?.name || "Chat",
+              threadId: effectiveThreadId ?? "",
+              agentName: agenteExecucaoAtual.current ?? undefined,
+              approvalId: event.approvalId,
+              autoOpen: true,
+            },
+          }));
+        }
       } else if (event.kind === "subagent-status") {
         setSubagentesAtivos((atual) => {
           const idx = atual.findIndex((item) => item.subagentRunId === event.subagentRunId);
@@ -1332,6 +1410,21 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
                 completedStepIds: [],
                 changedFiles: [],
               });
+              window.dispatchEvent(new CustomEvent("agork:inbox-add", {
+                detail: {
+                  kind: "step-plan",
+                  status: "pending",
+                  title: meta.originalRequest.slice(0, 80) || "Plano por passos",
+                  summary: parsed.summary,
+                  body: respostaPlano,
+                  projectRoot: projetoAtual?.root ?? "",
+                  projectName: projetoAtual?.appearance?.displayName || projetoAtual?.name || "Projeto",
+                  threadId: meta.planThreadId,
+                  agentName: paiNome ?? undefined,
+                  steps: parsed.steps,
+                  autoOpen: true,
+                },
+              }));
             }
           }
         } else if (activeStepRunRef.current && (!event.runId || event.runId === activeStepRunRef.current.runId)) {
@@ -1635,7 +1728,14 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
       : "";
     ultimoPromptExecucao.current = prompt;
     ultimosAnexosExecucao.current = attachments ?? [];
-    const contextualPrompt = [extraContextAtual.current, instructions, contextoSubagentes, prompt].filter(Boolean).join("\n\n");
+    const inboxMatches = [...new Set((prompt.match(/\bINB-\d{3,}\b/gi) ?? []).map((id) => id.toUpperCase()))];
+    const contextoInbox = inboxMatches.length > 0
+      ? carregarInboxItems()
+          .filter((item) => inboxMatches.includes(item.id.toUpperCase()))
+          .map((item) => formatarInboxItemParaAgente(item))
+          .join("\n\n---\n\n")
+      : "";
+    const contextualPrompt = [extraContextAtual.current, instructions, contextoSubagentes, contextoInbox, prompt].filter(Boolean).join("\n\n");
     if (threadEmExecucao.current) {
       window.dispatchEvent(new CustomEvent("agork:thread-status", {
         detail: { threadId: threadEmExecucao.current, status: "running" },
@@ -1651,6 +1751,21 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
         currentIndex: plan.steps.length,
         status: "completed",
       });
+      window.dispatchEvent(new CustomEvent("agork:inbox-add", {
+        detail: {
+          kind: "delivery",
+          status: "completed",
+          title: `Entrega concluída: ${plan.originalRequest.slice(0, 65)}`,
+          summary: plan.summary,
+          body: plan.steps.map((s, idx) => `${idx + 1}. ${s.title}`).join("\n"),
+          projectRoot: projetoAtual?.root ?? "",
+          projectName: projetoAtual?.appearance?.displayName || projetoAtual?.name || "Projeto",
+          threadId: plan.planThreadId,
+          steps: plan.steps,
+          changedFiles: plan.changedFiles,
+          autoOpen: false,
+        },
+      }));
       return;
     }
     const step = plan.steps[stepIndex];
@@ -1993,6 +2108,65 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
       setError(textoDoErro(e));
     }
   };
+
+  useEffect(() => {
+    const onInboxDecision = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        item: InboxItem;
+        approved: boolean;
+        editedSteps?: PlannedStep[];
+        feedback: string;
+      }>).detail;
+      if (!detail?.item) return;
+      if (detail.item.kind === "workflow-approval" && detail.item.approvalId) {
+        void decidirPlano(detail.approved, detail.feedback || "", detail.item.approvalId).catch(() => {});
+        setPendingPlan(null);
+        setPendingApprovalId(null);
+        return;
+      }
+      if (detail.item.kind === "step-plan") {
+        const current = stepPlanRef.current;
+        if (!current || current.planThreadId !== detail.item.threadId) return;
+        if (detail.approved) {
+          const stepsFinais = detail.editedSteps && detail.editedSteps.length > 0 ? detail.editedSteps : current.steps;
+          atualizarMensagensAtuais.current((msgs) =>
+            msgs.map((msg) => (msg.id === current.planThreadId ? { ...msg, threadStatus: "done" } : msg)),
+          );
+          executarProximoPassoRef.current({ ...current, steps: stepsFinais, status: "running" }, 0);
+        } else {
+          setStepPlan(null);
+          const novoRunId = crypto.randomUUID();
+          planningRunIdRef.current = {
+            runId: novoRunId,
+            planThreadId: current.planThreadId,
+            originalRequest: current.originalRequest,
+            selectedAgentId: current.selectedAgentId,
+            attachments: current.attachments,
+          };
+          const promptRevisao = montarPromptPlanejamentoPorPassos(
+            `${current.originalRequest}\n\nAjustes solicitados pelo usuário no plano [${detail.item.id}]:\n${detail.feedback}`,
+          );
+          filaExecucao.current.push({
+            request: promptRevisao,
+            selectedAgentId: current.selectedAgentId,
+            chatOnly: false,
+            planMode: false,
+            attachments: current.attachments,
+            threadId: current.planThreadId,
+            runId: novoRunId,
+          });
+          if (!runEmExecucao.current) {
+            setRunning(true);
+            threadEmExecucao.current = current.planThreadId;
+            chatOnlyExecucao.current = false;
+            proximoDaFilaRef.current();
+          }
+        }
+      }
+    };
+    window.addEventListener("agork:inbox-decision", onInboxDecision);
+    return () => window.removeEventListener("agork:inbox-decision", onInboxDecision);
+  }, []);
 
   useEffect(() => {
     const sincronizarAprovacao = (event: Event) => {
