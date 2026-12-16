@@ -112,7 +112,14 @@ export function ToolActivityCard({ tools, projectRoot, t }: Props) {
             </>
           )}
         </Box>
-        {cardOpen ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
+        <Box style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+          {!activeTool && tools.length > 0 && (
+            <span role="img" aria-label={t("Concluído")} style={{ fontSize: 13, lineHeight: 1 }}>
+              ✅
+            </span>
+          )}
+          {cardOpen ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
+        </Box>
       </Box>
 
       {cardOpen && (
