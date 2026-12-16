@@ -53,6 +53,24 @@
   line-height: 1.3;
 }
 
+.nav-history-btn,
+.nav-history-btn:hover,
+.nav-history-btn:disabled,
+.nav-history-btn[data-disabled] {
+  background: transparent !important;
+  border-color: transparent !important;
+}
+
+.nav-history-btn:not(:disabled):not([data-disabled]) {
+  color: var(--mantine-color-text);
+}
+
+.nav-history-btn:disabled,
+.nav-history-btn[data-disabled] {
+  color: var(--mantine-color-dimmed);
+  opacity: 0.35;
+}
+
 :root[data-agork-theme="claude-light"] {
   color-scheme: light;
   --mantine-color-body: #f7f5f0;

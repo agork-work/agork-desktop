@@ -221,12 +221,12 @@ export function Cabecalho({
               </Tooltip>
             )}
             <Tooltip label={t("Voltar")} position="bottom">
-              <ActionIcon variant="subtle" color="gray" size="sm" disabled={!podeVoltar} onClick={onVoltar} aria-label={t("Voltar")}>
+              <ActionIcon className="nav-history-btn" variant="subtle" color="gray" size="sm" disabled={!podeVoltar} onClick={onVoltar} aria-label={t("Voltar")}>
                 <IconArrowLeft size={16} />
               </ActionIcon>
             </Tooltip>
             <Tooltip label={t("Avançar")} position="bottom">
-              <ActionIcon variant="subtle" color="gray" size="sm" disabled={!podeAvancar} onClick={onAvancar} aria-label={t("Avançar")}>
+              <ActionIcon className="nav-history-btn" variant="subtle" color="gray" size="sm" disabled={!podeAvancar} onClick={onAvancar} aria-label={t("Avançar")}>
                 <IconArrowRight size={16} />
               </ActionIcon>
             </Tooltip>
