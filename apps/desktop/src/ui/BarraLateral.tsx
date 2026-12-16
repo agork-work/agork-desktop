@@ -221,7 +221,7 @@ export function BarraLateral({
       </Group>
 
       <ScrollArea flex={1} mih={0} type="auto">
-        <Stack gap={2}>
+        <Stack gap={1}>
           {!containersAtivo && (
             <Tooltip label={t(skillsAtivo ? "Nova skill" : modoChatAtivo ? "Novo chat" : "Novo projeto")} position="right">
               <NavLink
@@ -454,7 +454,7 @@ export function BarraLateral({
                 const fixado = pinnedRoots.includes(projeto.root);
                 const emHover = projetoHover === projeto.root;
                 return (
-                  <Stack key={projeto.root} gap={2}>
+                  <Stack key={projeto.root} gap={1}>
                   <NavLink
                     className="sidebar-list-item"
                     disableRightSectionRotation

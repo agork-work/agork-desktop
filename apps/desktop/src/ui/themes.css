@@ -48,6 +48,9 @@
 .sidebar-list-item {
   border-radius: var(--mantine-radius-md);
   overflow: hidden;
+  padding: 4px 8px;
+  min-height: 28px;
+  line-height: 1.3;
 }
 
 :root[data-agork-theme="claude-light"] {
