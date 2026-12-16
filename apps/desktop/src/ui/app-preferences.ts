@@ -16,6 +16,7 @@ export interface AppPreferences {
   terminalFont: string;
   terminalFontSize: number;
   showCompletedThreadsInSidebar: boolean;
+  keepToolActivityInChat: boolean;
 }
 
 export const DEFAULT_PREFERENCES: AppPreferences = {
@@ -30,4 +31,5 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   terminalFont: "Fira Mono",
   terminalFontSize: 13,
   showCompletedThreadsInSidebar: false,
+  keepToolActivityInChat: true,
 };

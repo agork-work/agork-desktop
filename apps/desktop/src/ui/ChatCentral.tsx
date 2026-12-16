@@ -80,6 +80,7 @@ interface Props {
   messages: ChatMessage[];
   setMessages: Dispatch<SetStateAction<ChatMessage[]>>;
   tasks?: WorkflowTask[];
+  keepToolActivityInChat?: boolean;
 }
 
 interface PedidoEnfileirado { request: string; selectedAgentId?: string; chatOnly: boolean; planMode: boolean; attachments: string[]; threadId: string; runId: string }
@@ -600,7 +601,7 @@ interface AtividadeThreadSnapshot {
 
 const atividadePorThread = new Map<string, AtividadeThreadSnapshot>();
 
-export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, tasks = [] }: Props) {
+export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, tasks = [], keepToolActivityInChat = true }: Props) {
   const t = useT();
   const textoDoErro = useTextoDoErro();
   // O ouvinte de eventos da execução é registrado uma vez; lê o tradutor atual por aqui.
@@ -2486,6 +2487,10 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
                 />}
                 {message.images?.filter((image) => image.root === projetoAtual?.root || image.root === "chat").map((image) => <ImagemDoProjeto key={`${image.root}:${image.path}`} path={image.path} />)}
                 {message.tools && message.tools.length > 0 && (
+                  keepToolActivityInChat ||
+                  (running && Boolean(message.id && mensagemAgenteAtual.current === message.id)) ||
+                  message.tools.some((tool) => tool.status === "running")
+                ) && (
                   <ToolActivityCard tools={message.tools} projectRoot={projetoAtual?.root} t={t} />
                 )}
                 {mostrarBotaoThread && <Group className="chat-thread-actions" gap="xs">

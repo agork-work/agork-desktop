@@ -851,7 +851,7 @@ export default function App() {
               return [...outrasMensagens, ...threadAtualizada];
             });
           };
-          return <ChatCentral key={`thread:${threadSelecionadaId}`} compact threadViewId={threadSelecionadaId} externalRunning={threadStatusPorId[threadSelecionadaId] === "running"} projetoAtual={chatOnly ? null : projetoAtual} chatOnly={chatOnly} messages={mensagensDaThread} setMessages={atualizarThread} />;
+          return <ChatCentral key={`thread:${threadSelecionadaId}`} compact threadViewId={threadSelecionadaId} externalRunning={threadStatusPorId[threadSelecionadaId] === "running"} projetoAtual={chatOnly ? null : projetoAtual} chatOnly={chatOnly} messages={mensagensDaThread} setMessages={atualizarThread} keepToolActivityInChat={preferencias.keepToolActivityInChat !== false} />;
         })()}
       </PainelLateral>
       {!maximizado && (
@@ -1391,6 +1391,7 @@ export default function App() {
                   messages={chatOnly ? mensagensChat : mensagensProjeto}
                   setMessages={chatOnly ? setMensagensChat : atualizarMensagensProjeto}
                   tasks={chatOnly ? undefined : quadroTarefas.tasks}
+                  keepToolActivityInChat={preferencias.keepToolActivityInChat !== false}
                 />
               )}
           </Box>

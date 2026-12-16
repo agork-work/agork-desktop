@@ -697,6 +697,15 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                       onChange={(event) => setPreference("showCompletedThreadsInSidebar", event.currentTarget.checked)}
                     />
                   </SettingRow>
+                  <SettingRow
+                    label="Manter atividade de ferramentas no chat"
+                    hint="Quando desativado, as atividades aparecem durante a execução e são ocultadas ao concluir."
+                  >
+                    <Switch
+                      checked={preferences.keepToolActivityInChat !== false}
+                      onChange={(event) => setPreference("keepToolActivityInChat", event.currentTarget.checked)}
+                    />
+                  </SettingRow>
                 </PreferenceGroup>
                 <PreferenceGroup title={t("Tool panels")} description={t("Choose the opening side for each workspace panel.")}>
                   {([ ["terminal", "Terminal"], ["workflow", "Workflow canvas"], ["git", "Git"] ] as const).map(([key, label]) => (
