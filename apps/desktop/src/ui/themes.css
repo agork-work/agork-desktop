@@ -275,10 +275,10 @@ body {
   width: auto;
   height: auto;
   min-height: 0;
-  margin: 4px var(--agork-frame-inset) var(--agork-frame-inset) var(--agork-frame-inset);
+  margin: 0;
   overflow: hidden;
-  border: 1px solid var(--mantine-color-default-border);
-  border-radius: var(--agork-frame-radius);
+  border: none;
+  border-radius: var(--agork-frame-radius) 0 0 0;
   background: var(--agork-chat-bg);
   box-shadow: none;
 }
