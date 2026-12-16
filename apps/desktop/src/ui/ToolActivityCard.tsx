@@ -1,5 +1,5 @@
 import { ActionIcon, Badge, Box, Stack, Text, Tooltip } from "@mantine/core";
-import { IconCheck, IconChevronDown, IconChevronRight, IconCopy } from "@tabler/icons-react";
+import { IconCheck, IconChevronDown, IconChevronRight, IconCircleCheckFilled, IconCopy } from "@tabler/icons-react";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import type { ToolActivityItem } from "./chat-types";
@@ -114,9 +114,7 @@ export function ToolActivityCard({ tools, projectRoot, t }: Props) {
         </Box>
         <Box style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
           {!activeTool && tools.length > 0 && (
-            <span role="img" aria-label={t("Concluído")} style={{ fontSize: 13, lineHeight: 1 }}>
-              ✅
-            </span>
+            <IconCircleCheckFilled size={16} color="var(--mantine-color-green-5)" aria-label={t("Concluído")} />
           )}
           {cardOpen ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
         </Box>
