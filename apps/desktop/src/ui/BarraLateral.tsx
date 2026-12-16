@@ -8,7 +8,6 @@ import {
   IconBriefcase,
   IconCircleCheck,
   IconCode,
-  IconCornerDownRight,
   IconDatabase,
   IconDeviceDesktop,
   IconFolder,
@@ -519,7 +518,7 @@ export function BarraLateral({
                     }
                   />
                   {temThreads && expandido && (
-                    <Stack gap={2} pl="md">
+                    <Stack gap={1}>
                     {threadsVisiveis.map((thread) => {
                       const runtimeStatus = threadStatusPorId[thread.id];
                       const isRunning = runtimeStatus === "running";
@@ -528,7 +527,7 @@ export function BarraLateral({
                       <NavLink
                         key={thread.id}
                         className="sidebar-list-item"
-                        leftSection={<IconCornerDownRight size={14} stroke={1.6} />}
+                        style={{ paddingLeft: 37 }}
                         label={
                           <Text size="xs" truncate="end" title={thread.title}>
                             {thread.title}
