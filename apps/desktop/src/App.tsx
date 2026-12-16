@@ -1227,7 +1227,7 @@ export default function App() {
         />
       </AppShell.Header>
 
-      <AppShell.Navbar pt="md" pb="md" pl={8} pr={0} bg="var(--agork-sidebar-bg)">
+      <AppShell.Navbar pt="md" pb="md" pl={8} pr={4} bg="var(--agork-sidebar-bg)">
         <BarraLateral
           projetos={projetos}
           chats={chats}
@@ -1285,7 +1285,7 @@ export default function App() {
       </AppShell.Navbar>
 
       {preferencias.sidebarSide === "right" && (
-        <AppShell.Aside pt="md" pb="md" pl={0} pr={8} bg="var(--agork-sidebar-bg)">
+        <AppShell.Aside pt="md" pb="md" pl={4} pr={8} bg="var(--agork-sidebar-bg)">
           <BarraLateral
             projetos={projetos}
             chats={chats}
