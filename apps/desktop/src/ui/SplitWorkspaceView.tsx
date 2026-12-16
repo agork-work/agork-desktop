@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ActionIcon, Box, NavLink, Stack, Text, Tooltip } from "@mantine/core";
 import {
   IconClipboardList,
+  IconCpu,
   IconGitBranch,
   IconHome,
   IconInfoCircle,
@@ -18,6 +19,7 @@ export type SplitComponentId =
   | "changes"
   | "workflow"
   | "tasks"
+  | "agents"
   | "git";
 
 interface SplitTab {
@@ -40,6 +42,7 @@ const ITENS_HOME: {
   { kind: "changes", title: "Mudanças recentes", description: "Arquivos editados e atividades", icon: IconInfoCircle },
   { kind: "workflow", title: "Fluxo de trabalho", description: "Grafo de execução dos agentes", icon: IconRoute },
   { kind: "tasks", title: "Lista de tarefas", description: "Progresso e status das tarefas", icon: IconClipboardList },
+  { kind: "agents", title: "Agentes", description: "Acompanhar agentes e subagentes", icon: IconCpu },
   { kind: "git", title: "Controle de versão", description: "Alterações, branches e commits", icon: IconGitBranch },
 ];
 

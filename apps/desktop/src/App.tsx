@@ -798,6 +798,15 @@ export default function App() {
                   />
                 );
               }
+              if (kind === "agents") {
+                return (
+                  <PainelAgentes
+                    runs={execucoesAgentes}
+                    tasks={quadroTarefas.tasks}
+                    onClearFinished={() => setExecucoesAgentes((atual) => atual.filter((item) => item.status === "running"))}
+                  />
+                );
+              }
               if (kind === "git") {
                 return <PainelGit maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} />;
               }

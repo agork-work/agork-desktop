@@ -15,16 +15,6 @@ import {
   IconLock,
   IconSearch,
   IconServer,
-  IconSettings,
-  IconBriefcase,
-  IconCode,
-  IconCpu,
-  IconDatabase,
-  IconDeviceDesktop,
-  IconFolder,
-  IconPalette,
-  IconRocket,
-  IconWorld,
 } from "@tabler/icons-react";
 import type { ProjectInfo } from "../api/types";
 import {
@@ -43,17 +33,6 @@ import {
 } from "../api/vault";
 import { providerMeta } from "./CloudAccountsEditor";
 import { useT } from "./i18n";
-
-const projectIcon = {
-  folder: IconFolder,
-  code: IconCode,
-  device: IconDeviceDesktop,
-  globe: IconWorld,
-  database: IconDatabase,
-  palette: IconPalette,
-  rocket: IconRocket,
-  briefcase: IconBriefcase,
-} as const;
 
 /** Painéis que abrem pela barra superior. Só um fica aberto por vez. */
 export type PainelId = "terminal" | "workflow" | "tasks" | "git" | "thread" | "split" | "agents";
@@ -95,17 +74,17 @@ export function Cabecalho({
   onAvancar,
   projetoAtual,
   branchAtual = null,
-  projetos,
+  projetos: _projetos,
   modoChatAtivo,
-  onAbrirProjeto,
-  onEditarProjeto,
+  onAbrirProjeto: _onAbrirProjeto,
+  onEditarProjeto: _onEditarProjeto,
   painelAberto,
   onAlternarPainel,
   onAbrirAtividade: _onAbrirAtividade,
   updateVersion,
   updateUrl,
   taskCount: _taskCount,
-  activeAgentCount = 0,
+  activeAgentCount: _activeAgentCount = 0,
 }: Props) {
   const t = useT();
   const [envConfig, setEnvConfig] = useState<ProjectEnvironments>({ activeId: null, environments: [] });
@@ -260,41 +239,6 @@ export function Cabecalho({
         )}
         {!modoChatAtivo && (
           <>
-            <Menu position="bottom-start" withinPortal>
-              <Menu.Target>
-                <Button
-                  className="project-selector"
-                  variant="subtle"
-                  color="gray"
-                  size="compact-sm"
-                  radius="xl"
-                  rightSection={<IconChevronDown size={14} stroke={1.8} />}
-                  aria-label={t("Selecionar projeto")}
-                >
-                  <Group gap={8} wrap="nowrap">
-                    {projetoAtual && (() => {
-                      const ProjectIcon = projectIcon[projetoAtual.appearance?.icon ?? "folder"];
-                      return <ProjectIcon size={16} color={`var(--mantine-color-${projetoAtual.appearance?.color ?? "blue"}-6)`} />;
-                    })()}
-                    <Text size="sm" c="dimmed">{t("Projetos")}</Text>
-                    <Text size="sm" fw={500} truncate>{projetoAtual ? (projetoAtual.appearance?.displayName || projetoAtual.name) : t("Nenhum projeto aberto")}</Text>
-                  </Group>
-                </Button>
-              </Menu.Target>
-              <Menu.Dropdown>
-                {projetos.length === 0 ? (
-                  <Menu.Item disabled>{t("Nenhum projeto ainda")}</Menu.Item>
-                ) : projetos.map((projeto) => (
-                  <Menu.Item key={projeto.root} leftSection={(() => {
-                    const ProjectIcon = projectIcon[projeto.appearance?.icon ?? "folder"];
-                    return <ProjectIcon size={16} color={`var(--mantine-color-${projeto.appearance?.color ?? "blue"}-6)`} />;
-                  })()} onClick={() => onAbrirProjeto(projeto)} data-active={projeto.root === projetoAtual?.root || undefined}>
-                    {projeto.appearance?.displayName || projeto.name}
-                  </Menu.Item>
-                ))}
-                {projetoAtual && projetoAtual.kind !== "google-drive" && <Menu.Item leftSection={<IconSettings size={15} />} onClick={() => onEditarProjeto(projetoAtual)}>{t("Edit project settings")}</Menu.Item>}
-              </Menu.Dropdown>
-            </Menu>
             {projetoAtual && branchAtual && (
               <Tooltip label={painelAberto === "git" ? t("Fechar controle de versão") : t("Abrir controle de versão")} position="bottom">
                 <Button
@@ -435,20 +379,6 @@ export function Cabecalho({
           <Anchor href={updateUrl} target="_blank" rel="noreferrer" size="xs" fw={600} c="blue">
             {t("Update available: {version}", { version: updateVersion })}
           </Anchor>
-        )}
-        {!modoChatAtivo && (
-          <Tooltip label={painelAberto === "agents" ? t("Fechar painel de agentes") : t("Acompanhar agentes e subagentes")}>
-            <Button
-              size="compact-xs"
-              variant={painelAberto === "agents" ? "light" : activeAgentCount > 0 ? "light" : "subtle"}
-              color={painelAberto === "agents" || activeAgentCount > 0 ? "blue" : "gray"}
-              leftSection={<IconCpu size={15} stroke={1.6} />}
-              onClick={() => onAlternarPainel("agents")}
-              aria-pressed={painelAberto === "agents"}
-            >
-              {activeAgentCount > 0 ? `${t("Agentes")} (${activeAgentCount})` : t("Agentes")}
-            </Button>
-          </Tooltip>
         )}
         {!modoChatAtivo && (
           <Tooltip label={painelAberto === "split" ? t("Fechar painel dividido") : t("Abrir painel dividido")}>
