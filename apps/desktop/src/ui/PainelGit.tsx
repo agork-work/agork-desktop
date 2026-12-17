@@ -178,7 +178,7 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
             {tagLabel}
           </Badge>
           <Text size="xs" c="dimmed" style={{ fontVariantNumeric: "tabular-nums" }}>
-            Último push: {formatDateTime(lastPushDate)}
+            {t("Último push")}: {formatDateTime(lastPushDate)}
           </Text>
         </Group>
 
@@ -220,9 +220,9 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
               <Group justify="space-between" wrap="nowrap">
                 <Group gap={6} wrap="nowrap" miw={0}>
                   <IconGitPullRequest size={16} color="var(--mantine-color-green-6)" />
-                  <Text size="sm" fw={600} truncate="end">PR #{currentBranchPr.number} aberto</Text>
+                  <Text size="sm" fw={600} truncate="end">{t("PR #{number} aberto", { number: currentBranchPr.number })}</Text>
                 </Group>
-                <ActionIcon component="a" href={currentBranchPr.url} target="_blank" rel="noreferrer" variant="subtle" size="xs" aria-label="Abrir PR no GitHub">
+                <ActionIcon component="a" href={currentBranchPr.url} target="_blank" rel="noreferrer" variant="subtle" size="xs" aria-label={t("Abrir PR no GitHub")}>
                   <IconExternalLink size={14} />
                 </ActionIcon>
               </Group>
@@ -233,14 +233,14 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
               <Box>
                 <Group gap={6} mb={2}>
                   <IconGitBranch size={15} color="var(--mantine-color-blue-6)" />
-                  <Text size="sm" fw={600}>Pronto para PR</Text>
+                  <Text size="sm" fw={600}>{t("Pronto para PR")}</Text>
                 </Group>
                 <Text size="xs" c="dimmed">
-                  Essa branch ainda não tem PR, crie um PR com IA
+                  {t("Essa branch ainda não tem PR, crie um PR com IA")}
                 </Text>
               </Box>
               <Button size="xs" radius="md" leftSection={<IconGitPullRequest size={14} />} onClick={criarPrComIa}>
-                Criar PR com IA
+                {t("Criar PR com IA")}
               </Button>
             </Stack>
           )}

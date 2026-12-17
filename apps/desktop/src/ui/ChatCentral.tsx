@@ -2534,12 +2534,12 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
                 return (
                   <Menu position="bottom-end" shadow="md" radius="md" width={320} withinPortal>
                     <Menu.Target>
-                      <Tooltip label={pinnedMessages.length > 0 ? `Mensagens fixadas (${pinnedMessages.length})` : "Mensagens fixadas"} withinPortal>
+                      <Tooltip label={pinnedMessages.length > 0 ? t("Mensagens fixadas ({count})", { count: pinnedMessages.length }) : t("Mensagens fixadas")} withinPortal>
                         <ActionIcon
                           variant={pinnedMessages.length > 0 ? "light" : "subtle"}
                           color={pinnedMessages.length > 0 ? "yellow" : "gray"}
                           size="sm"
-                          aria-label="Mensagens fixadas"
+                          aria-label={t("Mensagens fixadas")}
                           style={{ position: "relative" }}
                         >
                           {pinnedMessages.length > 0 ? <IconPinFilled size={14} /> : <IconPin size={14} />}
@@ -2605,7 +2605,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
               })()}
               <Popover position="bottom-end" shadow="md" radius="md" withArrow width={260}>
               <Popover.Target>
-                <Tooltip label={`Contexto: ${pct}% — clique para detalhes`} withinPortal>
+                <Tooltip label={t("Contexto: {pct}% — clique para detalhes", { pct })} withinPortal>
                   <UnstyledButton
                     aria-label={`Contexto: ${pct}%`}
                     style={{ display: "flex", alignItems: "center", padding: "6px 2px", cursor: "pointer", flexShrink: 0 }}

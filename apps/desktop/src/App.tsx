@@ -225,14 +225,19 @@ export default function App() {
       if (releaseNotes?.buildId && lastSeen !== releaseNotes.buildId) {
         localStorage.setItem("agork.lastSeenBuildId", releaseNotes.buildId);
         const now = Date.now();
+        const isEn = preferencias.language === "en-US";
         const noteItem: InboxItem = {
           id: gerarProximoInboxId(),
           kind: "release-notes",
           status: "completed",
           read: false,
-          title: releaseNotes.title,
-          summary: releaseNotes.summary,
-          body: releaseNotes.body,
+          title: isEn ? `Release notes v${releaseNotes.version}` : releaseNotes.title,
+          summary: isEn
+            ? `Build generated on ${new Date(releaseNotes.builtAt).toLocaleString("en-US")}.`
+            : releaseNotes.summary,
+          body: isEn
+            ? releaseNotes.body.replace("## Notas da versão", "## Release notes").replace("### Prévia das mudanças de UI", "### UI changes preview")
+            : releaseNotes.body,
           projectRoot: "",
           projectName: "Agork",
           threadId: "",
@@ -459,9 +464,12 @@ export default function App() {
           detail: { plan: payload.plan, stepApproval: Boolean(payload.stepApproval), approvalId: payload.approvalId },
         }));
         setApprovalIdPendente(payload.approvalId);
+        const isEn = preferencias.language === "en-US";
         invoke("send_os_notification", {
-          title: "Agork · Aprovação necessária",
-          body: ehEntrevista ? "O agente tem perguntas para você." : "Um plano ou etapa aguarda sua aprovação.",
+          title: isEn ? "Agork · Approval required" : "Agork · Aprovação necessária",
+          body: ehEntrevista
+            ? isEn ? "The agent has questions for you." : "O agente tem perguntas para você."
+            : isEn ? "A plan or step is waiting for your approval." : "Um plano ou etapa aguarda sua aprovação.",
         }).catch(() => {});
         if (payload.stepApproval || ehEntrevista) return;
         setPlanoPendente(payload.plan);
@@ -473,9 +481,10 @@ export default function App() {
         setTarefasAguardandoLiberacao(true);
         setApprovalIdPendente(payload.approvalId);
         setPainelAberto("tasks");
+        const isEn = preferencias.language === "en-US";
         invoke("send_os_notification", {
-          title: "Agork · Tarefas aguardando liberação",
-          body: "Revise e libere o quadro de tarefas para continuar.",
+          title: isEn ? "Agork · Tasks awaiting release" : "Agork · Tarefas aguardando liberação",
+          body: isEn ? "Review and release the task board to continue." : "Revise e libere o quadro de tarefas para continuar.",
         }).catch(() => {});
         return;
       }
@@ -1233,7 +1242,7 @@ export default function App() {
     <AppShell
       className="agork-shell-with-rail"
       layout="alt"
-      header={{ height: 52, collapsed: !workflowAtivo && !skillsAtivo && !skillEditor }}
+      header={{ height: 52, collapsed: !skillEditor }}
       navbar={{
         width: preferencias.sidebarWidth,
         breakpoint: 0,

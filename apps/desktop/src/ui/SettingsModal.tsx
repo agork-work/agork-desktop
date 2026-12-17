@@ -671,9 +671,9 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                     </Stack>
                   </Group>
                 </PreferenceGroup>
-                <PreferenceGroup title={t("Language")} description={t("Choose the language used throughout Agork.")}>
+                <PreferenceGroup title={t("Language")}>
                   <Select
-                    label={t("Language")}
+                    aria-label={t("Language")}
                     value={preferences.language}
                     onChange={(value) => value && onPreferencesChange({ ...preferences, language: value as Language })}
                     data={[
@@ -689,8 +689,8 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                     <SegmentedControl value={preferences.sidebarSide} onChange={(value) => setPreference("sidebarSide", value as PanelSide)} data={[{ label: t("Left"), value: "left" }, { label: t("Right"), value: "right" }]} />
                   </SettingRow>
                   <SettingRow
-                    label="Mostrar conversas concluídas no menu lateral"
-                    hint="Por padrão, apenas conversas em progresso aparecem como subitens do projeto."
+                    label={t("Mostrar conversas concluídas no menu lateral")}
+                    hint={t("Por padrão, apenas conversas em progresso aparecem como subitens do projeto.")}
                   >
                     <Switch
                       checked={Boolean(preferences.showCompletedThreadsInSidebar)}
@@ -698,8 +698,8 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                     />
                   </SettingRow>
                   <SettingRow
-                    label="Manter atividade de ferramentas no chat"
-                    hint="Quando desativado, as atividades aparecem durante a execução e são ocultadas ao concluir."
+                    label={t("Manter atividade de ferramentas no chat")}
+                    hint={t("Quando desativado, as atividades aparecem durante a execução e são ocultadas ao concluir.")}
                   >
                     <Switch
                       checked={preferences.keepToolActivityInChat !== false}
@@ -783,7 +783,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
 
             {activeSection === "providers" && (
               <Stack gap="lg" className="settings-section">
-                <PreferenceGroup title="Agentes disponíveis para uso (built-in)" description="Ferramentas instaladas localmente disponíveis para execução no Agork.">
+                <PreferenceGroup title={t("Agentes disponíveis para uso (built-in)")} description={t("Ferramentas instaladas localmente disponíveis para execução no Agork.")}>
                   <Box style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 10 }}>
                     {builtInHarnesses.map(({ tool, label, executable }) => {
                       const status = toolStatuses.find((item) => item.tool === tool);
@@ -804,16 +804,16 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                                 color={!status?.installed ? (checkingTools ? "gray" : "red") : isDisabled ? "gray" : "green"}
                                 flex="0 0 auto"
                               >
-                                {checkingTools ? t("Checking") : !status?.installed ? t("Unavailable") : isDisabled ? "Desativado" : t("Enabled")}
+                                {checkingTools ? t("Checking") : !status?.installed ? t("Unavailable") : isDisabled ? t("Desativado") : t("Enabled")}
                               </Badge>
                             </Group>
                             <Group justify="space-between" align="center" wrap="nowrap" gap={6}>
                               <Text size="xs" c="dimmed" truncate="end">
-                                {checkingTools ? t("Checking for {executable}…", { executable }) : status?.installed ? executable : `${executable} não encontrado`}
+                                {checkingTools ? t("Checking for {executable}…", { executable }) : status?.installed ? executable : t("{executable} não encontrado", { executable })}
                               </Text>
                               {status?.installed && (
                                 <Button size="compact-xs" variant="subtle" color={isDisabled ? "blue" : "gray"} onClick={() => toggleProviderDisabled(tool)}>
-                                  {isDisabled ? "Ativar" : "Desativar"}
+                                  {isDisabled ? t("Ativar") : t("Desativar")}
                                 </Button>
                               )}
                             </Group>
@@ -830,10 +830,10 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
 
                 <Divider />
 
-                <PreferenceGroup title="Adicionar novo baseado em API" description="Conecte serviços compatíveis com OpenAI usando sua própria chave de API.">
+                <PreferenceGroup title={t("Adicionar novo baseado em API")} description={t("Conecte serviços compatíveis com OpenAI usando sua própria chave de API.")}>
                   <Stack gap="sm">
                     <Group justify="space-between" align="center">
-                      <Text size="xs" c="dimmed">Provedores adicionados</Text>
+                      <Text size="xs" c="dimmed">{t("Provedores adicionados")}</Text>
                       <Button
                         size="xs"
                         leftSection={<IconPlus size={14} />}
@@ -843,7 +843,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                           setAddingApiProvider((open) => !open);
                         }}
                       >
-                        {addingApiProvider ? "Cancelar" : "Adicionar"}
+                        {addingApiProvider ? t("Cancelar") : t("Adicionar")}
                       </Button>
                     </Group>
 
@@ -1384,9 +1384,9 @@ function readStorage<T>(key: string, fallback: T): T {
   }
 }
 
-function PreferenceGroup({ title, description, children }: { title: string; description: string; children: ReactNode }) {
+function PreferenceGroup({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
   const t = useT();
-  return <Box className="settings-group"><Box mb="sm"><Text size="sm" fw={600}>{t(title)}</Text><Text size="xs" c="dimmed">{t(description)}</Text></Box>{children}</Box>;
+  return <Box className="settings-group"><Box mb="sm"><Text size="sm" fw={600}>{t(title)}</Text>{description && <Text size="xs" c="dimmed">{t(description)}</Text>}</Box>{children}</Box>;
 }
 
 function SettingRow({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {

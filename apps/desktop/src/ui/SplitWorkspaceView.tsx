@@ -12,6 +12,7 @@ import {
   IconX,
 } from "@tabler/icons-react";
 import type { ReactNode } from "react";
+import { useT } from "./i18n";
 
 export type SplitComponentId =
   | "home"
@@ -47,6 +48,7 @@ const ITENS_HOME: {
 ];
 
 export function SplitWorkspaceView({ renderComponent }: Props) {
+  const t = useT();
   const [tabs, setTabs] = useState<SplitTab[]>([{ id: "home-initial", kind: "home", title: "Início" }]);
   const [activeTabId, setActiveTabId] = useState<string>("home-initial");
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
@@ -101,7 +103,7 @@ export function SplitWorkspaceView({ renderComponent }: Props) {
   return (
     <Stack h="100%" gap={0} className="split-workspace-shell" style={{ minHeight: 0 }}>
       <Box className="split-chrome-tabs-bar">
-        <Box className="split-chrome-tabs-list" role="tablist" aria-label="Abas do painel lateral">
+        <Box className="split-chrome-tabs-list" role="tablist" aria-label={t("Abas do painel lateral")}>
           {tabs.map((tab) => {
             const isActive = tab.id === activeTab?.id;
             const TabIcon = getTabIcon(tab.kind);
@@ -116,7 +118,7 @@ export function SplitWorkspaceView({ renderComponent }: Props) {
                 onClick={() => ativarAba(tab)}
               >
                 <TabIcon size={14} stroke={1.7} className="split-chrome-tab__icon" />
-                <span className="split-chrome-tab__title">{tab.title}</span>
+                <span className="split-chrome-tab__title">{t(tab.title)}</span>
                 <ActionIcon
                   component="span"
                   size="xs"
@@ -135,14 +137,14 @@ export function SplitWorkspaceView({ renderComponent }: Props) {
             );
           })}
         </Box>
-        <Tooltip label="Nova aba">
+        <Tooltip label={t("Nova aba")}>
           <ActionIcon
             variant="subtle"
             color="gray"
             size="sm"
             className="split-chrome-tabs-add"
             onClick={() => abrirComponente("home")}
-            aria-label="Nova aba"
+            aria-label={t("Nova aba")}
           >
             <IconPlus size={15} />
           </ActionIcon>
@@ -169,8 +171,8 @@ export function SplitWorkspaceView({ renderComponent }: Props) {
                   <NavLink
                     key={item.kind}
                     leftSection={<Icone size={17} stroke={1.6} />}
-                    label={<Text size="sm" fw={500}>{item.title}</Text>}
-                    description={<Text size="xs" c="dimmed">{item.description}</Text>}
+                    label={<Text size="sm" fw={500}>{t(item.title)}</Text>}
+                    description={<Text size="xs" c="dimmed">{t(item.description)}</Text>}
                     onClick={() => abrirComponente(item.kind)}
                   />
                 );

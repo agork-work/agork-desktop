@@ -557,11 +557,11 @@ export function BarraLateral({
                           isRunning ? (
                             <Loader size={12} />
                           ) : isDone ? (
-                            <Tooltip label="Concluída" withinPortal>
+                            <Tooltip label={t("Concluída")} withinPortal>
                               <IconCircleCheck size={14} color="var(--mantine-color-green-6)" />
                             </Tooltip>
                           ) : (
-                            <Tooltip label="Em progresso" withinPortal>
+                            <Tooltip label={t("Em progresso")} withinPortal>
                               <span
                                 aria-label="Em progresso"
                                 style={{
