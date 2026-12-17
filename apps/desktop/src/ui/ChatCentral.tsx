@@ -74,6 +74,7 @@ import { useT, useTextoDoAviso, useTextoDoErro } from "./i18n";
 import { CodeDiffViewer, type DiffLineComment } from "./CodeDiffViewer";
 import { DevChecksModal } from "./DevChecksModal";
 import { ImportLocalSessionModal } from "./ImportLocalSessionModal";
+import { detectarDevChecks, executarDevChecks, type TaskWorktreeInfo } from "../api/dev_harness";
 import { getProjectEnvironments, setActiveEnvironment, type ProjectEnvironments } from "../api/vault";
 import type { ReactNode } from "react";
 import type { CSSProperties } from "react";
@@ -692,6 +693,35 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
   const [taskFormOpen, setTaskFormOpen] = useState(false);
   const [importSessionOpen, setImportSessionOpen] = useState(false);
   const [devChecksOpen, setDevChecksOpen] = useState(false);
+  const [activeWorktree, setActiveWorktree] = useState<TaskWorktreeInfo | null>(null);
+  const activeWorktreeRef = useRef<TaskWorktreeInfo | null>(null);
+  activeWorktreeRef.current = activeWorktree;
+  const wasRunningRef = useRef(false);
+
+  useEffect(() => {
+    const acabouDeFinalizar = wasRunningRef.current && !running;
+    wasRunningRef.current = running;
+    if (!acabouDeFinalizar || chatOnly || !projetoAtual?.root) return;
+    let autoGateAtivo = false;
+    try {
+      autoGateAtivo = localStorage.getItem("agork.devHarness.autoGate") === "true";
+    } catch {
+      return;
+    }
+    if (!autoGateAtivo) return;
+    const alvoDir = activeWorktreeRef.current?.path || projetoAtual.root;
+    void detectarDevChecks(alvoDir)
+      .then((det) => (det.checks.length > 0 ? executarDevChecks(alvoDir, det.checks) : []))
+      .then((results) => {
+        const falhas = results.filter((r) => !r.passed);
+        if (falhas.length === 0) return;
+        const blocos = falhas.map((r) => `### Falha em \`${r.label}\` (exit ${r.exitCode})\n\`\`\`\n${r.output || "(sem saída)"}\n\`\`\``);
+        const prompt = `[Auto-gate] Os seguintes checks falharam após a última entrega. Corrija os erros:\n\n${blocos.join("\n\n")}`;
+        atualizarDraft((current) => [current.trim(), prompt].filter(Boolean).join("\n\n"), true);
+        composerRef.current?.focus();
+      })
+      .catch(() => {});
+  }, [running, chatOnly, projetoAtual?.root]);
   const [projectEnvs, setProjectEnvs] = useState<ProjectEnvironments | null>(null);
 
   useEffect(() => {
@@ -1795,7 +1825,10 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
           .map((item) => formatarInboxItemParaAgente(item))
           .join("\n\n---\n\n")
       : "";
-    const contextualPrompt = [extraContextAtual.current, instructions, contextoSubagentes, contextoInbox, prompt].filter(Boolean).join("\n\n");
+    const contextoWorktree = activeWorktreeRef.current
+      ? `[Worktree ativa: trabalhe exclusivamente no diretório "${activeWorktreeRef.current.path}" (branch "${activeWorktreeRef.current.branch}")]`
+      : "";
+    const contextualPrompt = [extraContextAtual.current, contextoWorktree, instructions, contextoSubagentes, contextoInbox, prompt].filter(Boolean).join("\n\n");
     if (threadEmExecucao.current) {
       window.dispatchEvent(new CustomEvent("agork:thread-status", {
         detail: { threadId: threadEmExecucao.current, status: "running" },
@@ -2423,6 +2456,22 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
                         onClick={onAbrirGit}
                       >
                         {branchAtual}
+                      </Badge>
+                    </Tooltip>
+                  )}
+                  {activeWorktree && (
+                    <Tooltip label={`Worktree ativa: ${activeWorktree.path} (clique para sair)`} withinPortal>
+                      <Badge
+                        size="xs"
+                        variant="filled"
+                        color="teal"
+                        radius="xl"
+                        tt="none"
+                        rightSection={<IconX size={10} />}
+                        style={{ cursor: "pointer" }}
+                        onClick={() => setActiveWorktree(null)}
+                      >
+                        WT: {activeWorktree.branch}
                       </Badge>
                     </Tooltip>
                   )}
@@ -3291,6 +3340,8 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
         opened={devChecksOpen}
         projectRoot={projetoAtual?.root ?? null}
         projectName={projetoAtual?.appearance?.displayName || projetoAtual?.name || ""}
+        activeWorktreePath={activeWorktree?.path ?? null}
+        onSelectWorktree={setActiveWorktree}
         onClose={() => setDevChecksOpen(false)}
         onSendFailuresToAgent={(prompt) => {
           atualizarDraft((current) => [current.trim(), prompt].filter(Boolean).join("\n\n"), true);

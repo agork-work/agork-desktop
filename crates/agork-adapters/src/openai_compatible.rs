@@ -1068,6 +1068,22 @@ fn tool_definitions(permission: PermissionMode) -> Value {
         }));
     }
 
+    defs.push(json!({
+        "type": "function",
+        "function": {
+            "name": "search_code",
+            "description": "Busca símbolos, funções, tipos ou trechos de texto nos arquivos do workspace (retorna arquivo:linha:conteúdo).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Termo ou expressão regular a buscar." },
+                    "path": { "type": "string", "description": "Subdiretório opcional relativo ao workspace." }
+                },
+                "required": ["query"]
+            }
+        }
+    }));
+
     Value::Array(defs)
 }
 
@@ -1090,6 +1106,42 @@ fn execute_tool(
     permission: PermissionMode,
 ) -> (String, String) {
     match name {
+        "search_code" => {
+            let query = args.get("query").and_then(Value::as_str).unwrap_or("").trim();
+            let rel = args.get("path").and_then(Value::as_str).unwrap_or(".");
+            let summary = format!("buscar '{query}' em {rel}");
+            if query.is_empty() {
+                return (summary, "erro: informe 'query' para buscar no código".to_string());
+            }
+            let target = match resolve_inside(working_dir, rel) {
+                Ok(p) => p,
+                Err(e) => return (summary, format!("erro: {e}")),
+            };
+            let rg_out = Command::new("rg")
+                .args(["--line-number", "--no-heading", "--max-count", "8", query])
+                .arg(&target)
+                .output();
+            let out = match rg_out {
+                Ok(o) => Ok(o),
+                Err(_) => Command::new("grep")
+                    .args(["-rn", query])
+                    .arg(&target)
+                    .output(),
+            };
+            let output = match out {
+                Ok(o) => {
+                    let stdout = String::from_utf8_lossy(&o.stdout);
+                    let lines: Vec<&str> = stdout.lines().take(60).collect();
+                    if lines.is_empty() {
+                        "(nenhuma ocorrência encontrada)".to_string()
+                    } else {
+                        lines.join("\n")
+                    }
+                }
+                Err(e) => format!("erro ao executar busca: {e}"),
+            };
+            (summary, output)
+        }
         "list_dir" => {
             let rel = args.get("path").and_then(Value::as_str).unwrap_or(".");
             let summary = format!("listar {rel}");
@@ -1618,10 +1670,10 @@ mod tests {
     #[test]
     fn plan_mode_expoe_apenas_tools_de_leitura() {
         let plan_tools = tool_definitions(PermissionMode::Plan);
-        assert_eq!(plan_tools.as_array().unwrap().len(), 2);
+        assert_eq!(plan_tools.as_array().unwrap().len(), 3);
 
         let edit_tools = tool_definitions(PermissionMode::AcceptEdits);
-        assert_eq!(edit_tools.as_array().unwrap().len(), 4);
+        assert_eq!(edit_tools.as_array().unwrap().len(), 5);
     }
 
     #[test]

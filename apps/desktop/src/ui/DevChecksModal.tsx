@@ -12,6 +12,7 @@ import {
   Paper,
   ScrollArea,
   Stack,
+  Switch,
   Tabs,
   Text,
   TextInput,
@@ -51,6 +52,8 @@ interface Props {
   opened: boolean;
   projectRoot: string | null;
   projectName: string;
+  activeWorktreePath?: string | null;
+  onSelectWorktree?: (wt: TaskWorktreeInfo | null) => void;
   onClose: () => void;
   onSendFailuresToAgent: (prompt: string) => void;
 }
@@ -59,6 +62,8 @@ export function DevChecksModal({
   opened,
   projectRoot,
   projectName,
+  activeWorktreePath = null,
+  onSelectWorktree,
   onClose,
   onSendFailuresToAgent,
 }: Props) {
@@ -77,6 +82,13 @@ export function DevChecksModal({
   const [devServer, setDevServer] = useState<DevServerStatus | null>(null);
   const [devServerCmd, setDevServerCmd] = useState("");
   const [devServerBusy, setDevServerBusy] = useState(false);
+  const [autoGate, setAutoGate] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("agork.devHarness.autoGate") === "true";
+    } catch {
+      return false;
+    }
+  });
 
   const DEV_TEMPLATES = [
     {
@@ -331,15 +343,31 @@ export function DevChecksModal({
           <Text size="xs" c="dimmed">
             {t("Checks detectados automaticamente para")} <strong>{projectName}</strong>.
           </Text>
-          <Button
-            size="compact-xs"
-            variant="subtle"
-            leftSection={<IconRefresh size={13} />}
-            loading={loading}
-            onClick={() => void carregar()}
-          >
-            {t("Atualizar")}
-          </Button>
+          <Group gap="xs">
+            <Switch
+              size="xs"
+              label={t("Auto-gate ao concluir")}
+              checked={autoGate}
+              onChange={(e) => {
+                const next = e.currentTarget.checked;
+                setAutoGate(next);
+                try {
+                  localStorage.setItem("agork.devHarness.autoGate", next ? "true" : "false");
+                } catch {
+                  // ignora
+                }
+              }}
+            />
+            <Button
+              size="compact-xs"
+              variant="subtle"
+              leftSection={<IconRefresh size={13} />}
+              loading={loading}
+              onClick={() => void carregar()}
+            >
+              {t("Atualizar")}
+            </Button>
+          </Group>
         </Group>
 
         {error && (
@@ -516,6 +544,19 @@ export function DevChecksModal({
                         </Text>
                       </Stack>
                       <Group gap={6} wrap="nowrap">
+                        {onSelectWorktree && !wt.isMain && (
+                          <Button
+                            size="compact-xs"
+                            variant={activeWorktreePath === wt.path ? "filled" : "default"}
+                            color={activeWorktreePath === wt.path ? "teal" : undefined}
+                            onClick={() => {
+                              onSelectWorktree(activeWorktreePath === wt.path ? null : wt);
+                              onClose();
+                            }}
+                          >
+                            {activeWorktreePath === wt.path ? t("Em uso") : t("Usar na thread")}
+                          </Button>
+                        )}
                         <Button
                           size="compact-xs"
                           variant="light"

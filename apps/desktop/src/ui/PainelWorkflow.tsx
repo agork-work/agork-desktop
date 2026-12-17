@@ -760,6 +760,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent }: Props) {
 
       <Group flex={1} align="stretch" gap={0} wrap="nowrap" style={{ minHeight: 0 }}>
         {/* Lista de agentes disponíveis para organizar */}
+        {availableAgents.length > 0 && (
         <Box
           w={248}
           p="sm"
@@ -841,6 +842,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent }: Props) {
             </Paper>
           )}
         </Box>
+        )}
 
         {/* Canvas horizontal do fluxo (esquerda -> direita) */}
         <ScrollArea flex={1} type="auto">

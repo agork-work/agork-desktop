@@ -1,8 +1,8 @@
 {
   "version": "0.3.0",
-  "buildId": "0.3.0+508cbbc.1797549289669",
-  "builtAt": "2026-12-17T23:14:49.669Z",
+  "buildId": "0.3.0+b275dae.1797549964689",
+  "builtAt": "2026-12-17T23:26:04.689Z",
   "title": "Notas da versão v0.3.0",
-  "summary": "Build 508cbbc gerado em 17/12/2026, 20:14:49.",
-  "body": "## Notas da versão `v0.3.0`\n\n- feat(v0.3.0): happier-inspired enhancements, i18n en-US, MCP caching, UI polish, and auto release notes (`508cbbc`)"
+  "summary": "Build b275dae gerado em 17/12/2026, 20:26:04.",
+  "body": "## Notas da versão `v0.3.0`\n\n- feat(dev-harness): add Quality Gate, Worktrees & PR, Dev Server logs, Dev Templates (Beta) and Inbox polish (`b275dae`)"
 }
