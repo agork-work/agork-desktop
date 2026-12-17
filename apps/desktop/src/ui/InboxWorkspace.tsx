@@ -132,6 +132,25 @@ function FormattedInboxBody({ body }: { body: string }) {
             </Text>
           );
         }
+        if (line.startsWith("![")) {
+          const imgMatch = line.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
+          if (imgMatch) {
+            return (
+              <Box key={idx} my={6}>
+                <img
+                  src={imgMatch[2]}
+                  alt={imgMatch[1]}
+                  style={{
+                    maxWidth: "100%",
+                    borderRadius: 8,
+                    border: "1px solid var(--mantine-color-default-border)",
+                    display: "block",
+                  }}
+                />
+              </Box>
+            );
+          }
+        }
         if (line.startsWith("- ") || line.startsWith("* ")) {
           return (
             <Group key={idx} align="flex-start" gap={8} wrap="nowrap" pl={4}>

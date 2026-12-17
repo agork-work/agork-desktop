@@ -8,6 +8,7 @@ const desktopDir = path.resolve(__dirname, "..");
 const repoDir = path.resolve(desktopDir, "../..");
 const outDir = path.join(desktopDir, "src", "generated");
 const outFile = path.join(outDir, "release-notes.json");
+const mediaDir = path.join(repoDir, "docs", "media", "releases");
 
 function runGit(cmd) {
   try {
@@ -17,6 +18,14 @@ function runGit(cmd) {
   }
 }
 
+function resolveGithubRawBase() {
+  const remote = runGit("git remote get-url origin");
+  const branch = runGit("git rev-parse --abbrev-ref HEAD") || "main";
+  const match = remote.match(/[:/]([^/:]+)\/([^/.]+)(?:\.git)?$/);
+  if (!match) return null;
+  return `https://raw.githubusercontent.com/${match[1]}/${match[2]}/${branch}`;
+}
+
 const pkg = JSON.parse(fs.readFileSync(path.join(desktopDir, "package.json"), "utf8"));
 const version = pkg.version || "0.0.0";
 const shortSha = runGit("git rev-parse --short HEAD") || "local";
@@ -24,47 +33,52 @@ const isDirty = Boolean(runGit("git status --porcelain"));
 const builtAt = new Date().toISOString();
 const buildId = isDirty ? `${version}+${shortSha}.${Date.now()}` : `${version}+${shortSha}`;
 
-// Coleta commits recentes (desde a última tag ou últimos 15 commits)
-const lastTag = runGit("git describe --tags --abbrev=0");
-const gitRange = lastTag ? `${lastTag}..HEAD` : "-n 15";
-const gitLogRaw = runGit(`git log ${gitRange} --pretty=format:"- %s (%h)"`);
-const commitLines = gitLogRaw
-  ? gitLogRaw.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 25)
-  : [];
+// Somente as mudanças do commit atual
+const commitSubject = runGit("git log -1 --pretty=format:%s");
+const commitBody = runGit("git log -1 --pretty=format:%b");
 
-// Também inclui entradas recentes do changelog do projeto (quando disponível)
-const changelogPath = path.resolve(repoDir, "../../changelog/agork.md");
-const changelogLines = [];
-if (fs.existsSync(changelogPath)) {
-  const raw = fs.readFileSync(changelogPath, "utf8");
-  const blocks = raw.split(/\n(?=## \d{4}-\d{2}-\d{2})/).slice(0, 8);
-  for (const block of blocks) {
-    const header = block.match(/^## ([^\n]+)/)?.[1]?.trim();
-    const rawChange = block.match(/- Alteração:\s*([\s\S]+?)(?:\n\n|$)/)?.[1]?.replace(/\s+/g, " ").trim();
-    if (rawChange) {
-      const cleanChange = rawChange.replace(/\[([^\]]+)\]\(file:\/\/[^)]+\)/g, "`$1`");
-      changelogLines.push(`- ${header ? `**${header.slice(0, 16)}** — ` : ""}${cleanChange}`);
-    }
+// Referencia screenshots de UI da versão atual em docs/media/releases/ via URL remota (sem embutir no bundle)
+const rawBase = resolveGithubRawBase();
+const mediaLines = [];
+if (rawBase && fs.existsSync(mediaDir)) {
+  const prefix = `v${version}-`;
+  const files = fs
+    .readdirSync(mediaDir)
+    .filter((f) => f.startsWith(prefix) && /\.(png|jpe?g|webp|gif)$/i.test(f))
+    .sort();
+  for (const file of files) {
+    const label = file.slice(prefix.length).replace(/\.[^.]+$/, "").replace(/[-_]+/g, " ");
+    mediaLines.push(`![${label || file}](${rawBase}/docs/media/releases/${encodeURIComponent(file)})`);
   }
 }
 
-const sections = [];
-if (changelogLines.length > 0) {
-  sections.push("### Últimas alterações registradas", ...changelogLines);
+const sections = [
+  `## Notas da versão \`v${version}\``,
+  "",
+];
+
+if (commitSubject) {
+  sections.push(`- ${commitSubject} (\`${shortSha}\`)`);
 }
-if (commitLines.length > 0) {
-  sections.push("", lastTag ? `### Commits desde ${lastTag}` : "### Commits recentes", ...commitLines);
+if (commitBody) {
+  for (const line of commitBody.split("\n").map((l) => l.trim()).filter(Boolean)) {
+    sections.push(line.startsWith("-") ? line : `- ${line}`);
+  }
 }
-if (sections.length === 0) {
-  sections.push("Build gerado sem novas alterações registradas.");
+if (!commitSubject && !commitBody) {
+  sections.push("- Build local gerado.");
+}
+
+if (mediaLines.length > 0) {
+  sections.push("", "### Prévia das mudanças de UI", ...mediaLines);
 }
 
 const payload = {
   version,
   buildId,
   builtAt,
-  title: `Notas da versão ${version} (${shortSha})`,
-  summary: `Novo build gerado em ${new Date().toLocaleString("pt-BR")}. Veja todas as mudanças incluídas.`,
+  title: `Notas da versão v${version}`,
+  summary: `Build ${shortSha} gerado em ${new Date().toLocaleString("pt-BR")}.`,
   body: sections.join("\n"),
 };
 

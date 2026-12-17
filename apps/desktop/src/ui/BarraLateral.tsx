@@ -253,16 +253,28 @@ export function BarraLateral({
                 active={inboxSelecionadoId === item.id}
                 onClick={() => onSelecionarInboxItem?.(item)}
                 leftSection={
-                  <span
-                    style={{
-                      display: "inline-block",
-                      width: 8,
-                      height: 8,
-                      borderRadius: "50%",
-                      background: item.read ? "transparent" : "var(--mantine-color-blue-5)",
-                      flexShrink: 0,
-                    }}
-                  />
+                  <Box style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
+                    {item.kind === "release-notes" ? (
+                      <IconRocket size={15} stroke={1.6} color="var(--mantine-color-blue-5)" />
+                    ) : item.kind === "delivery" ? (
+                      <IconCircleCheck size={15} stroke={1.6} color="var(--mantine-color-teal-5)" />
+                    ) : (
+                      <IconAlertCircle size={15} stroke={1.6} color="var(--mantine-color-orange-5)" />
+                    )}
+                    {!item.read && (
+                      <span
+                        style={{
+                          position: "absolute",
+                          top: -2,
+                          right: -3,
+                          width: 7,
+                          height: 7,
+                          borderRadius: "50%",
+                          background: "var(--mantine-color-blue-5)",
+                        }}
+                      />
+                    )}
+                  </Box>
                 }
                 label={
                   <Group justify="space-between" gap={4} wrap="nowrap">

@@ -1233,7 +1233,7 @@ export default function App() {
     <AppShell
       className="agork-shell-with-rail"
       layout="alt"
-      header={{ height: 52, collapsed: !inboxAtivo && !workflowAtivo && !skillsAtivo && !skillEditor }}
+      header={{ height: 52, collapsed: !workflowAtivo && !skillsAtivo && !skillEditor }}
       navbar={{
         width: preferencias.sidebarWidth,
         breakpoint: 0,

@@ -1,0 +1,653 @@
+import { useEffect, useState } from "react";
+import {
+  ActionIcon,
+  Badge,
+  Box,
+  Button,
+  Checkbox,
+  Code,
+  Group,
+  Loader,
+  Modal,
+  Paper,
+  ScrollArea,
+  Stack,
+  Tabs,
+  Text,
+  TextInput,
+} from "@mantine/core";
+import {
+  IconCheck,
+  IconGitBranch,
+  IconPlayerPlay,
+  IconPlayerStop,
+  IconPlus,
+  IconRefresh,
+  IconSend2,
+  IconShieldCheck,
+  IconSparkles,
+  IconTerminal2,
+  IconTrash,
+  IconX,
+} from "@tabler/icons-react";
+import {
+  criarWorktreeTarefa,
+  detectarDevChecks,
+  executarDevChecks,
+  iniciarDevServer,
+  listarWorktreesTarefa,
+  pararDevServer,
+  removerWorktreeTarefa,
+  resumoDiffWorktree,
+  statusDevServer,
+  type DevCheckCommand,
+  type DevCheckResult,
+  type DevServerStatus,
+  type TaskWorktreeInfo,
+} from "../api/dev_harness";
+import { useT } from "./i18n";
+
+interface Props {
+  opened: boolean;
+  projectRoot: string | null;
+  projectName: string;
+  onClose: () => void;
+  onSendFailuresToAgent: (prompt: string) => void;
+}
+
+export function DevChecksModal({
+  opened,
+  projectRoot,
+  projectName,
+  onClose,
+  onSendFailuresToAgent,
+}: Props) {
+  const t = useT();
+  const [stacks, setStacks] = useState<string[]>([]);
+  const [checks, setChecks] = useState<DevCheckCommand[]>([]);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [results, setResults] = useState<Record<string, DevCheckResult>>({});
+  const [loading, setLoading] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<string | null>("quality");
+  const [worktrees, setWorktrees] = useState<TaskWorktreeInfo[]>([]);
+  const [newBranch, setNewBranch] = useState("");
+  const [wtBusy, setWtBusy] = useState(false);
+  const [devServer, setDevServer] = useState<DevServerStatus | null>(null);
+  const [devServerCmd, setDevServerCmd] = useState("");
+  const [devServerBusy, setDevServerBusy] = useState(false);
+
+  const DEV_TEMPLATES = [
+    {
+      id: "feature-full",
+      title: "Feature Completa (Planejador → Dev → Revisor → QA)",
+      description: "Planeja a arquitetura, implementa em etapas pequenas, revisa o diff e valida com testes.",
+      prompt:
+        "Vamos implementar uma nova funcionalidade seguindo o fluxo completo de engenharia:\n1. **Planejamento:** proponha a arquitetura, arquivos afetados e critérios de aceite.\n2. **Implementação:** aplique as mudanças de forma incremental e limpa.\n3. **Revisão:** audite o diff buscando edge cases, segurança e clareza.\n4. **Quality Gate:** rode build, lint e testes até ficar tudo verde.\n\n**Objetivo da feature:** ",
+    },
+    {
+      id: "bug-hunt",
+      title: "Bug Hunt & Correção com Teste de Regressão",
+      description: "Investiga causa raiz, corrige o bug e adiciona teste automatizado para evitar regressão.",
+      prompt:
+        "Investigue o bug abaixo seguindo depuração sistemática:\n1. Reproduza ou localize a causa raiz exata no código.\n2. Implemente a correção mínima e segura.\n3. Adicione um teste de regressão que falharia sem a correção.\n4. Rode os testes e o build para confirmar.\n\n**Sintoma / Bug:** ",
+    },
+    {
+      id: "code-review",
+      title: "Code Review Rigoroso (Segurança + Performance + Qualidade)",
+      description: "Audita as alterações atuais da branch priorizando severidade e correções objetivas.",
+      prompt:
+        "Faça um code review rigoroso das alterações atuais da branch (`git diff`), reportando achados por severidade (Crítico, Alto, Médio, Baixo) cobrindo:\n- Corretude e edge cases\n- Segurança e validação de entradas\n- Performance e vazamentos de estado/memória\n- Cobertura de testes e clareza do código",
+    },
+    {
+      id: "safe-refactor",
+      title: "Refatoração Segura com Quality Gate",
+      description: "Simplifica e modulariza código preservando comportamento, validado por testes.",
+      prompt:
+        "Vamos refatorar o trecho/módulo abaixo preservando 100% do comportamento atual:\n1. Mapeie dependências e testes existentes antes de alterar.\n2. Aplique simplificações focadas e coesas.\n3. Rode lint, typecheck e testes ao final.\n\n**Alvo da refatoração:** ",
+    },
+  ];
+
+  async function carregarDevServer() {
+    if (!projectRoot) return;
+    try {
+      const st = await statusDevServer(projectRoot);
+      setDevServer(st);
+      if (!devServerCmd && (st.commandLine || st.suggestedCommand)) {
+        setDevServerCmd(st.commandLine || st.suggestedCommand || "");
+      }
+    } catch {
+      // ignora
+    }
+  }
+
+  async function carregarWorktrees() {
+    if (!projectRoot) return;
+    try {
+      setWorktrees(await listarWorktreesTarefa(projectRoot));
+    } catch {
+      setWorktrees([]);
+    }
+  }
+
+  async function carregar() {
+    if (!projectRoot) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const detected = await detectarDevChecks(projectRoot);
+      setStacks(detected.stacks);
+      setChecks(detected.checks);
+      setSelectedIds(detected.checks.map((c) => c.id));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (opened && projectRoot) {
+      void carregar();
+      void carregarWorktrees();
+      void carregarDevServer();
+    }
+  }, [opened, projectRoot]);
+
+  useEffect(() => {
+    if (!opened || !projectRoot || activeTab !== "devserver") return;
+    const timer = window.setInterval(() => {
+      void carregarDevServer();
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [opened, projectRoot, activeTab]);
+
+  async function handleStartDevServer() {
+    if (!projectRoot || !devServerCmd.trim()) return;
+    setDevServerBusy(true);
+    setError(null);
+    try {
+      const st = await iniciarDevServer(projectRoot, devServerCmd.trim());
+      setDevServer(st);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDevServerBusy(false);
+    }
+  }
+
+  async function handleStopDevServer() {
+    if (!projectRoot) return;
+    setDevServerBusy(true);
+    setError(null);
+    try {
+      await pararDevServer(projectRoot);
+      await carregarDevServer();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDevServerBusy(false);
+    }
+  }
+
+  async function handleCreateWorktree() {
+    if (!projectRoot || !newBranch.trim()) return;
+    setWtBusy(true);
+    setError(null);
+    try {
+      await criarWorktreeTarefa(projectRoot, newBranch.trim());
+      setNewBranch("");
+      await carregarWorktrees();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setWtBusy(false);
+    }
+  }
+
+  async function handleRemoveWorktree(wtPath: string) {
+    if (!projectRoot) return;
+    setWtBusy(true);
+    setError(null);
+    try {
+      await removerWorktreeTarefa(projectRoot, wtPath);
+      await carregarWorktrees();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setWtBusy(false);
+    }
+  }
+
+  async function handlePrAssist(wt: TaskWorktreeInfo) {
+    setWtBusy(true);
+    setError(null);
+    try {
+      const summary = await resumoDiffWorktree(wt.path);
+      const prompt = [
+        `Revise as alterações da branch \`${summary.branch || wt.branch}\` em \`${wt.path}\` e prepare um commit limpo + abertura de Pull Request:`,
+        "",
+        summary.statusLines.length > 0
+          ? `### Arquivos alterados\n\`\`\`\n${summary.statusLines.join("\n")}\n\`\`\``
+          : "_Sem alterações não commitadas no working tree._",
+        summary.diffStat ? `\n### Diff stat\n\`\`\`\n${summary.diffStat}\n\`\`\`` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      onSendFailuresToAgent(prompt);
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setWtBusy(false);
+    }
+  }
+
+  async function rodarSelecionados(lista?: DevCheckCommand[]) {
+    if (!projectRoot) return;
+    const alvo = lista ?? checks.filter((c) => selectedIds.includes(c.id));
+    if (alvo.length === 0) return;
+    setRunning(true);
+    setError(null);
+    try {
+      const res = await executarDevChecks(projectRoot, alvo);
+      setResults((prev) => {
+        const next = { ...prev };
+        for (const r of res) next[r.id] = r;
+        return next;
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  const failedResults = Object.values(results).filter((r) => !r.passed);
+
+  function enviarFalhas() {
+    if (failedResults.length === 0) return;
+    const blocos = failedResults.map((r) =>
+      [
+        `### Falha em \`${r.label}\` (exit ${r.exitCode})`,
+        "```",
+        r.output || "(sem saída)",
+        "```",
+      ].join("\n"),
+    );
+    const prompt = [
+      `Os seguintes checks do Quality Gate falharam no projeto **${projectName}**. Analise os erros e corrija o código:`,
+      "",
+      ...blocos,
+    ].join("\n");
+    onSendFailuresToAgent(prompt);
+    onClose();
+  }
+
+  return (
+    <Modal
+      opened={opened}
+      onClose={onClose}
+      title={
+        <Group gap="xs">
+          <IconShieldCheck size={16} />
+          <Text fw={600} size="sm">
+            {t("Quality Gate · Desenvolvimento")}
+          </Text>
+          <Badge size="xs" variant="light" color="grape">
+            Beta
+          </Badge>
+          {stacks.map((s) => (
+            <Badge key={s} size="xs" variant="light" color="blue">
+              {s}
+            </Badge>
+          ))}
+        </Group>
+      }
+      size="lg"
+      centered
+      withinPortal
+    >
+      <Tabs value={activeTab} onChange={setActiveTab}>
+        <Tabs.List mb="sm">
+          <Tabs.Tab value="quality" leftSection={<IconShieldCheck size={14} />}>
+            {t("Quality Gate")}
+          </Tabs.Tab>
+          <Tabs.Tab value="worktrees" leftSection={<IconGitBranch size={14} />}>
+            {t("Worktrees & PR")} ({worktrees.length})
+          </Tabs.Tab>
+          <Tabs.Tab value="devserver" leftSection={<IconTerminal2 size={14} />}>
+            {t("Dev Server")} {devServer?.running ? "●" : ""}
+          </Tabs.Tab>
+          <Tabs.Tab value="templates" leftSection={<IconSparkles size={14} />}>
+            {t("Templates Dev")}
+          </Tabs.Tab>
+        </Tabs.List>
+
+        <Tabs.Panel value="quality">
+      <Stack gap="sm">
+        <Group justify="space-between">
+          <Text size="xs" c="dimmed">
+            {t("Checks detectados automaticamente para")} <strong>{projectName}</strong>.
+          </Text>
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            leftSection={<IconRefresh size={13} />}
+            loading={loading}
+            onClick={() => void carregar()}
+          >
+            {t("Atualizar")}
+          </Button>
+        </Group>
+
+        {error && (
+          <Text size="xs" c="red">
+            {error}
+          </Text>
+        )}
+
+        {loading && checks.length === 0 ? (
+          <Group justify="center" py="lg">
+            <Loader size="sm" />
+          </Group>
+        ) : checks.length === 0 ? (
+          <Text size="sm" c="dimmed" ta="center" py="lg">
+            {t("Nenhum check automático detectado (Cargo.toml, package.json, pyproject.toml ou go.mod).")}
+          </Text>
+        ) : (
+          <ScrollArea.Autosize mah={400}>
+            <Stack gap="xs">
+              {checks.map((check) => {
+                const res = results[check.id];
+                const checked = selectedIds.includes(check.id);
+                return (
+                  <Paper key={check.id} withBorder p="xs" radius="md">
+                    <Stack gap={6}>
+                      <Group justify="space-between" wrap="nowrap">
+                        <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
+                          <Checkbox
+                            size="xs"
+                            checked={checked}
+                            onChange={(e) => {
+                              const isChecked = e.currentTarget.checked;
+                              setSelectedIds((prev) =>
+                                isChecked
+                                  ? [...prev, check.id]
+                                  : prev.filter((id) => id !== check.id),
+                              );
+                            }}
+                          />
+                          <Badge size="xs" variant="outline" color="gray">
+                            {check.kind}
+                          </Badge>
+                          <Text size="xs" fw={600} truncate="end">
+                            {check.label}
+                          </Text>
+                        </Group>
+                        <Group gap={6} wrap="nowrap">
+                          {res && (
+                            <Badge
+                              size="xs"
+                              variant="light"
+                              color={res.passed ? "green" : "red"}
+                              leftSection={res.passed ? <IconCheck size={11} /> : <IconX size={11} />}
+                            >
+                              {res.passed ? "OK" : `Falhou (${res.exitCode})`} · {(res.durationMs / 1000).toFixed(1)}s
+                            </Badge>
+                          )}
+                          <Button
+                            size="compact-xs"
+                            variant="subtle"
+                            loading={running}
+                            onClick={() => void rodarSelecionados([check])}
+                          >
+                            {t("Rodar")}
+                          </Button>
+                        </Group>
+                      </Group>
+                      {res && !res.passed && res.output && (
+                        <Box>
+                          <Code block mah={160} style={{ overflow: "auto", fontSize: 11 }}>
+                            {res.output}
+                          </Code>
+                        </Box>
+                      )}
+                    </Stack>
+                  </Paper>
+                );
+              })}
+            </Stack>
+          </ScrollArea.Autosize>
+        )}
+
+        <Group justify="space-between" mt="xs">
+          {failedResults.length > 0 ? (
+            <Button
+              size="xs"
+              color="orange"
+              variant="light"
+              leftSection={<IconSend2 size={14} />}
+              onClick={enviarFalhas}
+            >
+              {t("Enviar falhas para o agente corrigir")} ({failedResults.length})
+            </Button>
+          ) : (
+            <Box />
+          )}
+          <Group gap="xs">
+            <Button size="xs" variant="subtle" onClick={onClose}>
+              {t("Fechar")}
+            </Button>
+            <Button
+              size="xs"
+              leftSection={<IconPlayerPlay size={14} />}
+              loading={running}
+              disabled={selectedIds.length === 0}
+              onClick={() => void rodarSelecionados()}
+            >
+              {t("Executar checks")} ({selectedIds.length})
+            </Button>
+          </Group>
+        </Group>
+      </Stack>
+        </Tabs.Panel>
+
+        <Tabs.Panel value="worktrees">
+          <Stack gap="sm">
+            <Text size="xs" c="dimmed">
+              {t("Crie worktrees Git isoladas por tarefa para desenvolver em paralelo sem conflitar com sua branch principal.")}
+            </Text>
+            <Group gap="xs" wrap="nowrap">
+              <TextInput
+                size="xs"
+                style={{ flex: 1 }}
+                placeholder="ex.: feat/nova-funcionalidade"
+                value={newBranch}
+                onChange={(e) => setNewBranch(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleCreateWorktree();
+                  }
+                }}
+              />
+              <Button
+                size="xs"
+                leftSection={<IconPlus size={14} />}
+                loading={wtBusy}
+                disabled={!newBranch.trim()}
+                onClick={() => void handleCreateWorktree()}
+              >
+                {t("Criar worktree")}
+              </Button>
+            </Group>
+
+            {error && (
+              <Text size="xs" c="red">
+                {error}
+              </Text>
+            )}
+
+            <ScrollArea.Autosize mah={340}>
+              <Stack gap="xs">
+                {worktrees.map((wt) => (
+                  <Paper key={wt.path} withBorder p="xs" radius="md">
+                    <Group justify="space-between" wrap="nowrap">
+                      <Stack gap={2} style={{ minWidth: 0, flex: 1 }}>
+                        <Group gap={6} wrap="nowrap">
+                          <Badge size="xs" variant="light" color={wt.isMain ? "blue" : "teal"} leftSection={<IconGitBranch size={11} />}>
+                            {wt.branch || "(detached)"}
+                          </Badge>
+                          {wt.isMain && (
+                            <Badge size="xs" variant="outline" color="gray">
+                              {t("Principal")}
+                            </Badge>
+                          )}
+                          {wt.head && (
+                            <Text size="xs" c="dimmed" ff="monospace">
+                              {wt.head}
+                            </Text>
+                          )}
+                        </Group>
+                        <Text size="xs" c="dimmed" truncate="end" title={wt.path}>
+                          {wt.path}
+                        </Text>
+                      </Stack>
+                      <Group gap={6} wrap="nowrap">
+                        <Button
+                          size="compact-xs"
+                          variant="light"
+                          leftSection={<IconSend2 size={12} />}
+                          loading={wtBusy}
+                          onClick={() => void handlePrAssist(wt)}
+                        >
+                          {t("Revisar / PR")}
+                        </Button>
+                        {!wt.isMain && (
+                          <ActionIcon
+                            size="sm"
+                            variant="subtle"
+                            color="red"
+                            aria-label={t("Remover worktree")}
+                            disabled={wtBusy}
+                            onClick={() => void handleRemoveWorktree(wt.path)}
+                          >
+                            <IconTrash size={14} />
+                          </ActionIcon>
+                        )}
+                      </Group>
+                    </Group>
+                  </Paper>
+                ))}
+              </Stack>
+            </ScrollArea.Autosize>
+          </Stack>
+        </Tabs.Panel>
+
+        <Tabs.Panel value="devserver">
+          <Stack gap="sm">
+            <Group justify="space-between">
+              <Group gap="xs">
+                <Text size="xs" c="dimmed">
+                  {t("Servidor local de desenvolvimento com captura de logs para o agente.")}
+                </Text>
+                <Badge size="xs" variant="light" color={devServer?.running ? "green" : "gray"}>
+                  {devServer?.running ? t("Rodando") : t("Parado")}
+                </Badge>
+              </Group>
+            </Group>
+            <Group gap="xs" wrap="nowrap">
+              <TextInput
+                size="xs"
+                style={{ flex: 1 }}
+                placeholder="ex.: npm run dev"
+                value={devServerCmd}
+                onChange={(e) => setDevServerCmd(e.currentTarget.value)}
+              />
+              {devServer?.running ? (
+                <Button
+                  size="xs"
+                  color="red"
+                  variant="light"
+                  leftSection={<IconPlayerStop size={14} />}
+                  loading={devServerBusy}
+                  onClick={() => void handleStopDevServer()}
+                >
+                  {t("Parar")}
+                </Button>
+              ) : (
+                <Button
+                  size="xs"
+                  leftSection={<IconPlayerPlay size={14} />}
+                  loading={devServerBusy}
+                  disabled={!devServerCmd.trim()}
+                  onClick={() => void handleStartDevServer()}
+                >
+                  {t("Iniciar")}
+                </Button>
+              )}
+            </Group>
+            <Code block mah={260} style={{ overflow: "auto", fontSize: 11 }}>
+              {devServer?.logs && devServer.logs.length > 0
+                ? devServer.logs.join("\n")
+                : t("Nenhum log capturado ainda. Clique em Iniciar para rodar o servidor local.")}
+            </Code>
+            <Group justify="flex-end">
+              <Button
+                size="xs"
+                variant="light"
+                color="orange"
+                leftSection={<IconSend2 size={14} />}
+                disabled={!devServer?.logs || devServer.logs.length === 0}
+                onClick={() => {
+                  const tail = (devServer?.logs ?? []).slice(-60).join("\n");
+                  onSendFailuresToAgent(
+                    `Analise os logs recentes do Dev Server do projeto **${projectName}** e ajude a depurar eventuais erros:\n\n\`\`\`\n${tail}\n\`\`\``,
+                  );
+                  onClose();
+                }}
+              >
+                {t("Enviar logs para o agente depurar")}
+              </Button>
+            </Group>
+          </Stack>
+        </Tabs.Panel>
+
+        <Tabs.Panel value="templates">
+          <Stack gap="xs">
+            <Text size="xs" c="dimmed">
+              {t("Fluxos prontos de engenharia de software para iniciar uma tarefa estruturada no chat.")}
+            </Text>
+            {DEV_TEMPLATES.map((tpl) => (
+              <Paper key={tpl.id} withBorder p="xs" radius="md">
+                <Group justify="space-between" wrap="nowrap" align="center">
+                  <Stack gap={2} style={{ minWidth: 0, flex: 1 }}>
+                    <Text size="sm" fw={600}>
+                      {tpl.title}
+                    </Text>
+                    <Text size="xs" c="dimmed">
+                      {tpl.description}
+                    </Text>
+                  </Stack>
+                  <Button
+                    size="xs"
+                    variant="light"
+                    leftSection={<IconSend2 size={13} />}
+                    onClick={() => {
+                      onSendFailuresToAgent(tpl.prompt);
+                      onClose();
+                    }}
+                  >
+                    {t("Usar")}
+                  </Button>
+                </Group>
+              </Paper>
+            ))}
+          </Stack>
+        </Tabs.Panel>
+      </Tabs>
+    </Modal>
+  );
+}

@@ -43,6 +43,7 @@ import {
   IconPlus,
   IconSend2,
   IconServer,
+  IconShieldCheck,
   IconSlash,
   IconCpu,
   IconUser,
@@ -71,6 +72,7 @@ import { lerPadroesAgente } from "../api/settings";
 import { AgentAvatarGlyph } from "./agentAvatars";
 import { useT, useTextoDoAviso, useTextoDoErro } from "./i18n";
 import { CodeDiffViewer, type DiffLineComment } from "./CodeDiffViewer";
+import { DevChecksModal } from "./DevChecksModal";
 import { ImportLocalSessionModal } from "./ImportLocalSessionModal";
 import { getProjectEnvironments, setActiveEnvironment, type ProjectEnvironments } from "../api/vault";
 import type { ReactNode } from "react";
@@ -689,6 +691,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
   const executarProximoPassoRef = useRef<(plan: StepPlanExecution, stepIndex: number) => void>(() => {});
   const [taskFormOpen, setTaskFormOpen] = useState(false);
   const [importSessionOpen, setImportSessionOpen] = useState(false);
+  const [devChecksOpen, setDevChecksOpen] = useState(false);
   const [projectEnvs, setProjectEnvs] = useState<ProjectEnvironments | null>(null);
 
   useEffect(() => {
@@ -2462,6 +2465,19 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
               )}
             </Group>
             <Group gap={8} wrap="nowrap">
+              {!chatOnly && projetoAtual && !threadViewId && (
+                <Tooltip label={t("Quality Gate · Modo Desenvolvedor (Beta)")} withinPortal>
+                  <ActionIcon
+                    variant="subtle"
+                    color="gray"
+                    size="sm"
+                    aria-label={t("Quality Gate · Modo Desenvolvedor (Beta)")}
+                    onClick={() => setDevChecksOpen(true)}
+                  >
+                    <IconShieldCheck size={15} />
+                  </ActionIcon>
+                </Tooltip>
+              )}
               {!threadViewId && (() => {
                 const pinnedMessages = messages
                   .map((item, idx) => ({ item, idx }))
@@ -3271,6 +3287,16 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
           </Group>
         </Paper>
       </Box>
+      <DevChecksModal
+        opened={devChecksOpen}
+        projectRoot={projetoAtual?.root ?? null}
+        projectName={projetoAtual?.appearance?.displayName || projetoAtual?.name || ""}
+        onClose={() => setDevChecksOpen(false)}
+        onSendFailuresToAgent={(prompt) => {
+          atualizarDraft((current) => [current.trim(), prompt].filter(Boolean).join("\n\n"), true);
+          composerRef.current?.focus();
+        }}
+      />
       <ImportLocalSessionModal
         opened={importSessionOpen}
         onClose={() => setImportSessionOpen(false)}
