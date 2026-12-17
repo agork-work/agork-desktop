@@ -6,8 +6,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 
 use agork_core::McpServerConfig;
 use serde_json::{json, Value};
@@ -217,15 +218,40 @@ impl Drop for StdioMcpConnection {
     }
 }
 
+static MCP_TOOLS_CACHE: OnceLock<Mutex<HashMap<String, Vec<Value>>>> = OnceLock::new();
+
+fn tools_cache() -> &'static Mutex<HashMap<String, Vec<Value>>> {
+    MCP_TOOLS_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn server_cache_key(server: &McpServerConfig, working_dir: &Path) -> String {
+    format!(
+        "{}|{}|{:?}|{:?}|{:?}",
+        server.name,
+        server.transport,
+        server.command,
+        server.args,
+        working_dir.to_string_lossy()
+    )
+}
+
+struct LazyMcpServer {
+    config: McpServerConfig,
+    cache_key: String,
+    connection: Option<StdioMcpConnection>,
+}
+
 struct RegisteredMcpTool {
-    conn_idx: usize,
+    server_idx: usize,
     server_name: String,
     tool_name: String,
     openai_def: Value,
 }
 
 pub struct McpSessionPool {
-    connections: Vec<StdioMcpConnection>,
+    servers: Vec<LazyMcpServer>,
+    working_dir: PathBuf,
+    extra_env: BTreeMap<String, String>,
     tools: HashMap<String, RegisteredMcpTool>,
     tool_order: Vec<String>,
 }
@@ -238,7 +264,9 @@ impl McpSessionPool {
         on_status: &mut dyn FnMut(String),
     ) -> Self {
         let mut pool = Self {
-            connections: Vec::new(),
+            servers: Vec::new(),
+            working_dir: working_dir.to_path_buf(),
+            extra_env: extra_env.clone(),
             tools: HashMap::new(),
             tool_order: Vec::new(),
         };
@@ -247,28 +275,47 @@ impl McpSessionPool {
             if server.transport != "stdio" {
                 continue;
             }
-            let mut conn = match StdioMcpConnection::spawn(server, working_dir, extra_env) {
-                Ok(c) => c,
-                Err(err) => {
-                    on_status(format!("MCP '{}' falhou ao iniciar: {err}", server.name));
-                    continue;
+            let cache_key = server_cache_key(server, working_dir);
+            let cached = tools_cache()
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&cache_key).cloned());
+
+            let (listed, active_conn) = if let Some(cached_tools) = cached {
+                (cached_tools, None)
+            } else {
+                let mut conn = match StdioMcpConnection::spawn(server, working_dir, extra_env) {
+                    Ok(c) => c,
+                    Err(err) => {
+                        on_status(format!("MCP '{}' falhou ao iniciar: {err}", server.name));
+                        continue;
+                    }
+                };
+                let listed = match conn.list_tools() {
+                    Ok(l) => l,
+                    Err(err) => {
+                        on_status(format!("MCP '{}' falhou em tools/list: {err}", server.name));
+                        continue;
+                    }
+                };
+                let count = listed.len();
+                on_status(format!(
+                    "MCP '{}' catalogado ({count} ferramentas em cache)",
+                    server.name
+                ));
+                if let Ok(mut map) = tools_cache().lock() {
+                    map.insert(cache_key.clone(), listed.clone());
                 }
+                (listed, Some(conn))
             };
-            let listed = match conn.list_tools() {
-                Ok(l) => l,
-                Err(err) => {
-                    on_status(format!("MCP '{}' falhou em tools/list: {err}", server.name));
-                    continue;
-                }
-            };
-            let count = listed.len();
-            on_status(format!(
-                "MCP '{}' conectado ({count} ferramentas)",
-                server.name
-            ));
-            let conn_idx = pool.connections.len();
-            let server_name = conn.server_name.clone();
-            pool.connections.push(conn);
+
+            let server_idx = pool.servers.len();
+            let server_name = server.name.clone();
+            pool.servers.push(LazyMcpServer {
+                config: server.clone(),
+                cache_key,
+                connection: active_conn,
+            });
 
             for tool in listed {
                 let Some(tool_name) = tool.get("name").and_then(Value::as_str) else {
@@ -304,7 +351,7 @@ impl McpSessionPool {
                 pool.tools.insert(
                     exposed,
                     RegisteredMcpTool {
-                        conn_idx,
+                        server_idx,
                         server_name: server_name.clone(),
                         tool_name: tool_name.to_string(),
                         openai_def,
@@ -334,13 +381,42 @@ impl McpSessionPool {
                 format!("erro: ferramenta MCP '{exposed_name}' não encontrada"),
             );
         };
-        let conn_idx = entry.conn_idx;
+        let server_idx = entry.server_idx;
         let server_name = entry.server_name.clone();
         let tool_name = entry.tool_name.clone();
         let summary = format!("MCP {server_name}: {tool_name}");
-        match self.connections[conn_idx].call_tool(&tool_name, arguments) {
+
+        let entry_server = &mut self.servers[server_idx];
+        if entry_server.connection.is_none() {
+            match StdioMcpConnection::spawn(
+                &entry_server.config,
+                &self.working_dir,
+                &self.extra_env,
+            ) {
+                Ok(conn) => entry_server.connection = Some(conn),
+                Err(err) => {
+                    if let Ok(mut map) = tools_cache().lock() {
+                        map.remove(&entry_server.cache_key);
+                    }
+                    return (summary, format!("erro ao conectar MCP sob demanda: {err}"));
+                }
+            }
+        }
+
+        match entry_server
+            .connection
+            .as_mut()
+            .expect("conexão inicializada")
+            .call_tool(&tool_name, arguments)
+        {
             Ok(output) => (summary, output),
-            Err(err) => (summary, format!("erro ao executar MCP: {err}")),
+            Err(err) => {
+                entry_server.connection = None;
+                if let Ok(mut map) = tools_cache().lock() {
+                    map.remove(&entry_server.cache_key);
+                }
+                (summary, format!("erro ao executar MCP: {err}"))
+            }
         }
     }
 }

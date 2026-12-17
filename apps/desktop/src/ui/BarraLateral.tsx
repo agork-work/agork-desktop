@@ -2,9 +2,9 @@ import { useState } from "react";
 import { ActionIcon, Badge, Box, Divider, Group, Loader, Menu, NavLink, ScrollArea, SegmentedControl, Stack, Text, Tooltip } from "@mantine/core";
 import { spotlight } from "@mantine/spotlight";
 import {
+  IconAlertCircle,
   IconArrowLeft,
   IconArrowRight,
-  IconBox,
   IconBriefcase,
   IconCircleCheck,
   IconCode,
@@ -13,26 +13,19 @@ import {
   IconDots,
   IconFolder,
   IconLayoutSidebarLeftCollapse,
-  IconNetwork,
   IconPalette,
-  IconPhoto,
   IconPin,
   IconPinnedFilled,
-  IconPlayerPlay,
-  IconPlayerStop,
   IconPlus,
   IconRocket,
   IconSearch,
   IconSettings,
   IconPuzzle,
-  IconStack2,
   IconTrash,
   IconWorld,
 } from "@tabler/icons-react";
 import type { ProjectInfo } from "../api/types";
 import type { SkillInfo } from "../api/skills";
-import type { DockerStack } from "../api/docker";
-import type { DockerSelection } from "./DockerWorkspace";
 import { useT } from "./i18n";
 import type { ChatSession } from "./chat-types";
 import type { InboxItem } from "./inbox-types";
@@ -72,18 +65,12 @@ interface Props {
   skillSelecionadaPath?: string | null;
   onAbrirSkills?: () => void;
   onAbrirSkill?: (skill: SkillInfo) => void;
-  containersAtivo?: boolean;
-  onAbrirContainers?: () => void;
   inboxAtivo?: boolean;
   inboxItems?: InboxItem[];
   inboxSelecionadoId?: string | null;
   onSelecionarInboxItem?: (item: InboxItem) => void;
   webAtivo?: boolean;
   onAbrirWeb?: () => void;
-  dockerStacks?: DockerStack[];
-  dockerSelection?: DockerSelection | null;
-  onSelectDocker?: (selection: DockerSelection) => void;
-  onDockerContainerAction?: (action: "start" | "stop" | "remove", id: string) => void;
   onAbrirProjeto: (projeto: ProjectInfo) => void;
   onAbrirThread: (projeto: ProjectInfo, threadId: string) => void;
   onAbrirChat: (chat: ChatSession) => void;
@@ -118,18 +105,12 @@ export function BarraLateral({
   skillSelecionadaPath = null,
   onAbrirSkills: _onAbrirSkills,
   onAbrirSkill,
-  containersAtivo = false,
-  onAbrirContainers: _onAbrirContainers,
   inboxAtivo = false,
   inboxItems = [],
   inboxSelecionadoId = null,
   onSelecionarInboxItem,
   webAtivo: _webAtivo = false,
   onAbrirWeb: _onAbrirWeb,
-  dockerStacks = [],
-  dockerSelection = null,
-  onSelectDocker,
-  onDockerContainerAction,
   onAbrirProjeto,
   onAbrirThread,
   onAbrirChat,
@@ -145,8 +126,6 @@ export function BarraLateral({
 }: Props) {
   const t = useT();
   const [abertos, setAbertos] = useState<Record<string, boolean>>({});
-  const [stacksAbertas, setStacksAbertas] = useState<Record<string, boolean>>({});
-  const [containersAbertos, setContainersAbertos] = useState<Record<string, boolean>>({});
   const [projetoHover, setProjetoHover] = useState<string | null>(null);
   const [menuProjetoAberto, setMenuProjetoAberto] = useState<string | null>(null);
   const [inboxFiltro, setInboxFiltro] = useState<"unread" | "all">("all");
@@ -247,7 +226,7 @@ export function BarraLateral({
               />
             </Box>
           )}
-          {!inboxAtivo && !containersAtivo && (
+          {!inboxAtivo && (
             <Tooltip label={t(skillsAtivo ? "Nova skill" : modoChatAtivo ? "Novo chat" : "Novo projeto")} position="right">
               <NavLink
                 className="sidebar-list-item"
@@ -320,151 +299,22 @@ export function BarraLateral({
               />
             ));
           })()}
-          {!inboxAtivo && containersAtivo && dockerStacks.length === 0 && (
-            <Text size="sm" c="dimmed">
-              {t("Nenhum container ou stack Docker encontrado.")}
-            </Text>
-          )}
-          {!inboxAtivo && !containersAtivo && skillsAtivo && skillsFiltradas.length === 0 && (
+          {!inboxAtivo && skillsAtivo && skillsFiltradas.length === 0 && (
             <Text size="sm" c="dimmed">
               {skills.length === 0 ? t("Nenhuma skill ainda") : t("Nenhum resultado")}
             </Text>
           )}
-          {!inboxAtivo && !containersAtivo && !skillsAtivo && modoChatAtivo && chatsFiltrados.length === 0 && (
+          {!inboxAtivo && !skillsAtivo && modoChatAtivo && chatsFiltrados.length === 0 && (
             <Text size="sm" c="dimmed">
               {chats.length === 0 ? t("Nenhum chat ainda") : t("Nenhum resultado")}
             </Text>
           )}
-          {!inboxAtivo && !containersAtivo && !skillsAtivo && !modoChatAtivo && projetosFiltrados.length === 0 && (
+          {!inboxAtivo && !skillsAtivo && !modoChatAtivo && projetosFiltrados.length === 0 && (
             <Text size="sm" c="dimmed">
               {projetos.length === 0 ? t("Nenhum projeto ainda") : t("Nenhum resultado")}
             </Text>
           )}
-          {inboxAtivo ? null : containersAtivo
-            ? dockerStacks.map((stack, stackIndex) => {
-                const aberta = Boolean(stacksAbertas[stack.name]);
-                const stackSelecionada =
-                  dockerSelection?.stackName === stack.name;
-                return (
-                  <Box key={stack.name}>
-                    {stackIndex > 0 && <Divider my="xs" />}
-                    <NavLink
-                      className="sidebar-list-item"
-                      leftSection={<IconStack2 size={16} />}
-                      label={
-                        <Group justify="space-between" wrap="nowrap" gap={4}>
-                          <Text size="sm" fw={600} truncate="end">
-                            {stack.name}
-                          </Text>
-                          <Badge size="xs" variant="light">
-                            {stack.containers.length}
-                          </Badge>
-                        </Group>
-                      }
-                      active={stackSelecionada}
-                      onClick={() => {
-                        setStacksAbertas((prev) => ({ ...prev, [stack.name]: !aberta }));
-                        onSelectDocker?.({ kind: "stack", stackName: stack.name, section: "containers" });
-                      }}
-                    />
-                    {aberta && (
-                      <Stack gap={2} pl="sm">
-                        <NavLink
-                          className="sidebar-list-item"
-                          leftSection={<IconBox size={14} />}
-                          label={<Text size="xs" fw={600}>{t("Containers")}</Text>}
-                          active={dockerSelection?.kind === "stack" && dockerSelection.stackName === stack.name && dockerSelection.section === "containers"}
-                          onClick={() => {
-                            setContainersAbertos((prev) => ({ ...prev, [stack.name]: !(prev[stack.name] ?? true) }));
-                            onSelectDocker?.({ kind: "stack", stackName: stack.name, section: "containers" });
-                          }}
-                        />
-                        {(containersAbertos[stack.name] ?? true) && (
-                          <Stack gap={2} pl="sm">
-                            {stack.containers.map((c) => {
-                              const running = c.state === "running";
-                              return (
-                                <NavLink
-                                  key={c.id}
-                                  className="sidebar-list-item"
-                                  active={dockerSelection?.kind === "container" && dockerSelection.containerId === c.id}
-                                  label={
-                                    <Text size="xs" truncate="end" title={c.name}>
-                                      {c.name}
-                                    </Text>
-                                  }
-                                  description={
-                                    <Text size="10px" c={running ? "green" : "dimmed"} truncate="end">
-                                      {c.status || c.state}
-                                    </Text>
-                                  }
-                                  onClick={() => onSelectDocker?.({ kind: "container", stackName: stack.name, containerId: c.id })}
-                                  rightSection={
-                                    <Group gap={2} wrap="nowrap" onClick={(e) => e.stopPropagation()}>
-                                      {running ? (
-                                        <ActionIcon
-                                          variant="subtle"
-                                          color="orange"
-                                          size="xs"
-                                          aria-label={t("Parar")}
-                                          onClick={() => onDockerContainerAction?.("stop", c.id)}
-                                        >
-                                          <IconPlayerStop size={12} />
-                                        </ActionIcon>
-                                      ) : (
-                                        <ActionIcon
-                                          variant="subtle"
-                                          color="green"
-                                          size="xs"
-                                          aria-label={t("Iniciar")}
-                                          onClick={() => onDockerContainerAction?.("start", c.id)}
-                                        >
-                                          <IconPlayerPlay size={12} />
-                                        </ActionIcon>
-                                      )}
-                                      <ActionIcon
-                                        variant="subtle"
-                                        color="red"
-                                        size="xs"
-                                        aria-label={t("Excluir")}
-                                        onClick={() => onDockerContainerAction?.("remove", c.id)}
-                                      >
-                                        <IconTrash size={12} />
-                                      </ActionIcon>
-                                    </Group>
-                                  }
-                                />
-                              );
-                            })}
-                          </Stack>
-                        )}
-                        <NavLink
-                          className="sidebar-list-item"
-                          leftSection={<IconNetwork size={14} />}
-                          label={<Text size="xs">{t("Networking")}</Text>}
-                          active={dockerSelection?.kind === "stack" && dockerSelection.stackName === stack.name && dockerSelection.section === "networking"}
-                          onClick={() => onSelectDocker?.({ kind: "stack", stackName: stack.name, section: "networking" })}
-                        />
-                        <NavLink
-                          className="sidebar-list-item"
-                          leftSection={<IconFolder size={14} />}
-                          label={<Text size="xs">{t("Bind mounts")}</Text>}
-                          active={dockerSelection?.kind === "stack" && dockerSelection.stackName === stack.name && dockerSelection.section === "mounts"}
-                          onClick={() => onSelectDocker?.({ kind: "stack", stackName: stack.name, section: "mounts" })}
-                        />
-                        <NavLink
-                          className="sidebar-list-item"
-                          leftSection={<IconPhoto size={14} />}
-                          label={<Text size="xs">{t("Imagens utilizadas")}</Text>}
-                          active={dockerSelection?.kind === "stack" && dockerSelection.stackName === stack.name && dockerSelection.section === "images"}
-                          onClick={() => onSelectDocker?.({ kind: "stack", stackName: stack.name, section: "images" })}
-                        />
-                      </Stack>
-                    )}
-                  </Box>
-                );
-              })
-            : skillsAtivo
+          {inboxAtivo ? null : skillsAtivo
             ? skillsFiltradas.map((skill) => (
                 <NavLink
                   key={`${skill.source}:${skill.path ?? skill.name}`}
@@ -535,7 +385,56 @@ export function BarraLateral({
                 />
                 );
               })
-            : projetosFiltrados.map((projeto) => {
+            : (
+              <>
+                {(() => {
+                  const pendentes = inboxItems.filter((item) => item.status === "pending");
+                  if (pendentes.length === 0) return null;
+                  return (
+                    <Stack gap={2} mb={6}>
+                      <Group justify="space-between" px={8} py={2}>
+                        <Group gap={6}>
+                          <IconAlertCircle size={13} color="var(--mantine-color-orange-6)" />
+                          <Text size="xs" fw={600} c="orange">
+                            {t("Precisa de atenção")}
+                          </Text>
+                        </Group>
+                        <Badge size="xs" color="orange" variant="light" circle>
+                          {pendentes.length}
+                        </Badge>
+                      </Group>
+                      {pendentes.map((item) => {
+                        const projetoAlvo = projetos.find((p) => p.root === item.projectRoot);
+                        return (
+                          <NavLink
+                            key={`attention-${item.id}`}
+                            className="sidebar-list-item"
+                            leftSection={<IconAlertCircle size={14} color="var(--mantine-color-orange-6)" />}
+                            label={
+                              <Text size="xs" fw={600} truncate="end" title={item.title}>
+                                {item.title}
+                              </Text>
+                            }
+                            description={
+                              <Text size="xs" c="dimmed" truncate="end">
+                                {item.projectName} · {item.kind === "workflow-approval" ? t("Aprovação") : t("Plano")}
+                              </Text>
+                            }
+                            onClick={() => {
+                              if (projetoAlvo && item.threadId) {
+                                onAbrirThread(projetoAlvo, item.threadId);
+                              } else {
+                                onSelecionarInboxItem?.(item);
+                              }
+                            }}
+                          />
+                        );
+                      })}
+                      <Divider my={4} opacity={0.4} />
+                    </Stack>
+                  );
+                })()}
+                {projetosFiltrados.map((projeto) => {
                 const todasThreads = (threadsPorProjeto[projeto.root] ?? []).filter(
                   (thread) => showCompletedThreads || thread.status !== "done",
                 );
@@ -673,6 +572,8 @@ export function BarraLateral({
                   </Stack>
                 );
               })}
+              </>
+            )}
         </Stack>
       </ScrollArea>
     </Stack>

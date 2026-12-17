@@ -4,11 +4,12 @@
 
 pub mod aws_sso;
 pub mod commands;
-pub mod docker;
 pub mod dto;
 pub mod erro;
 pub mod files;
 pub mod github;
+pub mod local_sessions;
+pub mod os_notify;
 pub mod run;
 pub mod skills_marketplace;
 pub mod skills_security;

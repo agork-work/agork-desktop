@@ -1,6 +1,5 @@
 import { ActionIcon, Box, Indicator, Stack, Tooltip } from "@mantine/core";
 import {
-  IconBox,
   IconCode,
   IconInbox,
   IconMessage,
@@ -18,13 +17,11 @@ interface Props {
   modoChatAtivo: boolean;
   workflowAtivo?: boolean;
   skillsAtivo: boolean;
-  containersAtivo: boolean;
   settingsAtivo?: boolean;
   onAbrirInbox?: () => void;
   onMudarModo: (chat: boolean) => void;
   onAbrirWorkflow?: () => void;
   onAbrirSkills: () => void;
-  onAbrirContainers: () => void;
   onConfiguracoes: () => void;
 }
 
@@ -34,18 +31,16 @@ export function IconRail({
   modoChatAtivo,
   workflowAtivo = false,
   skillsAtivo,
-  containersAtivo,
   settingsAtivo = false,
   onAbrirInbox,
   onMudarModo,
   onAbrirWorkflow,
   onAbrirSkills,
-  onAbrirContainers,
   onConfiguracoes,
 }: Props) {
   const t = useT();
-  const chatAtivo = !settingsAtivo && !inboxAtivo && !workflowAtivo && !skillsAtivo && !containersAtivo && modoChatAtivo;
-  const codigoAtivo = !settingsAtivo && !inboxAtivo && !workflowAtivo && !skillsAtivo && !containersAtivo && !modoChatAtivo;
+  const chatAtivo = !settingsAtivo && !inboxAtivo && !workflowAtivo && !skillsAtivo && modoChatAtivo;
+  const codigoAtivo = !settingsAtivo && !inboxAtivo && !workflowAtivo && !skillsAtivo && !modoChatAtivo;
 
   const items = [
     {
@@ -93,13 +88,6 @@ export function IconRail({
       active: !settingsAtivo && skillsAtivo,
       onClick: onAbrirSkills,
       icon: <IconPuzzle size={26} stroke={1.6} />,
-    },
-    {
-      key: "containers",
-      label: t("Containers"),
-      active: !settingsAtivo && containersAtivo,
-      onClick: onAbrirContainers,
-      icon: <IconBox size={26} stroke={1.6} />,
     },
   ];
 

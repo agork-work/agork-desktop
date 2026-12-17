@@ -8,6 +8,7 @@ import {
   Button,
   Divider,
   Group,
+  Modal,
   MultiSelect,
   Paper,
   PasswordInput,
@@ -120,6 +121,12 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
   });
   const [envError, setEnvError] = useState<string | null>(null);
   const [editing, setEditing] = useState<EnvironmentProfile | null>(null);
+  const [cloudModalOpen, setCloudModalOpen] = useState(false);
+  const [varsModalOpen, setVarsModalOpen] = useState(false);
+  const [newEnvVarKey, setNewEnvVarKey] = useState("");
+  const [newEnvVarVal, setNewEnvVarVal] = useState("");
+  const [newSecretEnvKey, setNewSecretEnvKey] = useState("");
+  const [newSecretVaultKey, setNewSecretVaultKey] = useState("");
   const [envVarsText, setEnvVarsText] = useState("");
   const [secretBindingsText, setSecretBindingsText] = useState("");
   const [verifyCommandsText, setVerifyCommandsText] = useState("");
@@ -682,10 +689,29 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
             );
           })}
 
-          {editing && (
-            <>
-              <Divider my="xs" />
-              <Stack gap="xs">
+          <Modal
+            opened={editing !== null}
+            onClose={() => {
+              setCloudModalOpen(false);
+              setVarsModalOpen(false);
+              setEditing(null);
+            }}
+            title={
+              <Group gap="xs">
+                <IconServer size={16} />
+                <Text fw={600} size="sm">
+                  {editing && envConfig.environments.some((e) => e.id === editing.id)
+                    ? `Editar ambiente · ${editing.name || "Sem nome"}`
+                    : "Novo ambiente"}
+                </Text>
+              </Group>
+            }
+            size="lg"
+            centered
+            withinPortal
+          >
+            {editing && (
+              <Stack gap="sm">
                 <Group grow>
                   <TextInput
                     label="Nome do ambiente"
@@ -721,15 +747,63 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                     data={SAFETY_POLICIES}
                   />
                 </Group>
-                <CloudAccountsEditor
-                  accounts={editing.cloudAccounts ?? []}
-                  onChange={(cloudAccounts) => setEditing({ ...editing, cloudAccounts })}
-                  awsProfiles={awsProfiles}
-                  doContexts={doContexts}
-                  kubeContexts={kubeContexts}
-                  vaultKeys={keys}
-                  onKubeContextsRefresh={() => void kubeListContexts().then(setKubeContexts).catch(() => {})}
-                />
+
+                <Paper withBorder p="xs" radius="sm">
+                  <Group justify="space-between" wrap="nowrap">
+                    <Stack gap={2} style={{ minWidth: 0 }}>
+                      <Text size="xs" fw={600}>
+                        Contas de Cloud ({(editing.cloudAccounts ?? []).length})
+                      </Text>
+                      <Group gap={4}>
+                        {(editing.cloudAccounts ?? []).length === 0 ? (
+                          <Text size="xs" c="dimmed">
+                            Nenhuma conta de cloud vinculada.
+                          </Text>
+                        ) : (
+                          (editing.cloudAccounts ?? []).map((acc) => {
+                            const meta = providerMeta(acc.provider);
+                            return (
+                              <Badge key={acc.id} size="xs" variant="light" color={meta.color}>
+                                {meta.label}: {acc.label}
+                              </Badge>
+                            );
+                          })
+                        )}
+                      </Group>
+                    </Stack>
+                    <Button
+                      size="xs"
+                      variant="light"
+                      leftSection={<IconPlus size={13} />}
+                      onClick={() => setCloudModalOpen(true)}
+                    >
+                      Contas de cloud
+                    </Button>
+                  </Group>
+                </Paper>
+
+                <Paper withBorder p="xs" radius="sm">
+                  <Group justify="space-between" wrap="nowrap">
+                    <Stack gap={2} style={{ minWidth: 0 }}>
+                      <Text size="xs" fw={600}>
+                        Variáveis e Segredos do Vault
+                      </Text>
+                      <Text size="xs" c="dimmed">
+                        {Object.keys(parseKeyValueLines(envVarsText)).length} variável(is) ·{" "}
+                        {Object.keys(parseKeyValueLines(secretBindingsText)).length} segredo(s) do Vault
+                      </Text>
+                    </Stack>
+                    <Button
+                      size="xs"
+                      variant="light"
+                      leftSection={<IconKey size={13} />}
+                      onClick={() => setVarsModalOpen(true)}
+                    >
+                      Gerenciar variáveis
+                    </Button>
+                  </Group>
+                </Paper>
+
                 <Autocomplete
                   label="Contexto Kubernetes padrão (~/.kube/config — opcional)"
                   description="Ativado automaticamente com `kubectl config use-context` ao trocar de ambiente ou rodar agentes."
@@ -737,22 +811,6 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                   value={editing.kubeContext ?? ""}
                   onChange={(v) => setEditing({ ...editing, kubeContext: v || null })}
                   data={kubeContexts}
-                />
-                <Textarea
-                  label="Variáveis de contexto (uma por linha: CHAVE=VALOR)"
-                  placeholder={"AWS_PROFILE=empresa-homolog\nKUBE_CONTEXT=eks-homolog"}
-                  minRows={2}
-                  autosize
-                  value={envVarsText}
-                  onChange={(e) => setEnvVarsText(e.currentTarget.value)}
-                />
-                <Textarea
-                  label="Segredos do Vault (uma por linha: ENV_VAR=chave_no_vault)"
-                  placeholder={"CLOUDFLARE_API_TOKEN=CLOUDFLARE_PROD_TOKEN\nPGPASSWORD=DB_PROD_PASS"}
-                  minRows={2}
-                  autosize
-                  value={secretBindingsText}
-                  onChange={(e) => setSecretBindingsText(e.currentTarget.value)}
                 />
                 <MultiSelect
                   label="Servidores MCP ativos neste ambiente (opcional)"
@@ -772,8 +830,15 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                   value={verifyCommandsText}
                   onChange={(e) => setVerifyCommandsText(e.currentTarget.value)}
                 />
-                <Group justify="flex-end">
-                  <Button variant="subtle" onClick={() => setEditing(null)}>
+                <Group justify="flex-end" mt="xs">
+                  <Button
+                    variant="subtle"
+                    onClick={() => {
+                      setCloudModalOpen(false);
+                      setVarsModalOpen(false);
+                      setEditing(null);
+                    }}
+                  >
                     Cancelar
                   </Button>
                   <Button disabled={!editing.name.trim()} onClick={() => void saveEditingEnvironment()}>
@@ -781,8 +846,140 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                   </Button>
                 </Group>
               </Stack>
-            </>
-          )}
+            )}
+          </Modal>
+
+          <Modal
+            opened={editing !== null && cloudModalOpen}
+            onClose={() => setCloudModalOpen(false)}
+            title={<Text fw={600} size="sm">Contas de Cloud · {editing?.name || "Novo ambiente"}</Text>}
+            size="lg"
+            centered
+            withinPortal
+          >
+            {editing && (
+              <Stack gap="sm">
+                <CloudAccountsEditor
+                  accounts={editing.cloudAccounts ?? []}
+                  onChange={(cloudAccounts) => setEditing({ ...editing, cloudAccounts })}
+                  awsProfiles={awsProfiles}
+                  doContexts={doContexts}
+                  kubeContexts={kubeContexts}
+                  vaultKeys={keys}
+                  onKubeContextsRefresh={() => void kubeListContexts().then(setKubeContexts).catch(() => {})}
+                />
+                <Group justify="flex-end">
+                  <Button size="xs" onClick={() => setCloudModalOpen(false)}>
+                    Concluir
+                  </Button>
+                </Group>
+              </Stack>
+            )}
+          </Modal>
+
+          <Modal
+            opened={editing !== null && varsModalOpen}
+            onClose={() => setVarsModalOpen(false)}
+            title={<Text fw={600} size="sm">Variáveis e Segredos · {editing?.name || "Novo ambiente"}</Text>}
+            size="lg"
+            centered
+            withinPortal
+          >
+            <Stack gap="sm">
+              <Text size="xs" fw={600}>
+                Adicionar variável de contexto
+              </Text>
+              <Group align="flex-end" grow>
+                <TextInput
+                  size="xs"
+                  label="Chave"
+                  placeholder="ex.: AWS_PROFILE"
+                  value={newEnvVarKey}
+                  onChange={(e) => setNewEnvVarKey(e.currentTarget.value)}
+                />
+                <TextInput
+                  size="xs"
+                  label="Valor"
+                  placeholder="ex.: empresa-homolog"
+                  value={newEnvVarVal}
+                  onChange={(e) => setNewEnvVarVal(e.currentTarget.value)}
+                />
+                <Button
+                  size="xs"
+                  leftSection={<IconPlus size={13} />}
+                  disabled={!newEnvVarKey.trim()}
+                  onClick={() => {
+                    const map = parseKeyValueLines(envVarsText);
+                    map[newEnvVarKey.trim()] = newEnvVarVal.trim();
+                    setEnvVarsText(formatKeyValueLines(map));
+                    setNewEnvVarKey("");
+                    setNewEnvVarVal("");
+                  }}
+                >
+                  Adicionar
+                </Button>
+              </Group>
+              <Textarea
+                label="Variáveis de contexto (CHAVE=VALOR)"
+                placeholder={"AWS_PROFILE=empresa-homolog\nKUBE_CONTEXT=eks-homolog"}
+                minRows={3}
+                autosize
+                value={envVarsText}
+                onChange={(e) => setEnvVarsText(e.currentTarget.value)}
+              />
+
+              <Divider my={2} />
+
+              <Text size="xs" fw={600}>
+                Vincular segredo do Vault
+              </Text>
+              <Group align="flex-end" grow>
+                <TextInput
+                  size="xs"
+                  label="Variável de ambiente"
+                  placeholder="ex.: CLOUDFLARE_API_TOKEN"
+                  value={newSecretEnvKey}
+                  onChange={(e) => setNewSecretEnvKey(e.currentTarget.value)}
+                />
+                <Autocomplete
+                  size="xs"
+                  label="Chave no Vault"
+                  placeholder="ex.: CLOUDFLARE_PROD_TOKEN"
+                  value={newSecretVaultKey}
+                  onChange={setNewSecretVaultKey}
+                  data={keys}
+                />
+                <Button
+                  size="xs"
+                  leftSection={<IconPlus size={13} />}
+                  disabled={!newSecretEnvKey.trim() || !newSecretVaultKey.trim()}
+                  onClick={() => {
+                    const map = parseKeyValueLines(secretBindingsText);
+                    map[newSecretEnvKey.trim()] = newSecretVaultKey.trim();
+                    setSecretBindingsText(formatKeyValueLines(map));
+                    setNewSecretEnvKey("");
+                    setNewSecretVaultKey("");
+                  }}
+                >
+                  Vincular
+                </Button>
+              </Group>
+              <Textarea
+                label="Segredos do Vault (ENV_VAR=chave_no_vault)"
+                placeholder={"CLOUDFLARE_API_TOKEN=CLOUDFLARE_PROD_TOKEN\nPGPASSWORD=DB_PROD_PASS"}
+                minRows={3}
+                autosize
+                value={secretBindingsText}
+                onChange={(e) => setSecretBindingsText(e.currentTarget.value)}
+              />
+
+              <Group justify="flex-end" mt="xs">
+                <Button size="xs" onClick={() => setVarsModalOpen(false)}>
+                  Concluir
+                </Button>
+              </Group>
+            </Stack>
+          </Modal>
         </Stack>
       </Paper>
     </Stack>

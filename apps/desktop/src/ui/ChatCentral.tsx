@@ -30,7 +30,10 @@ import {
   IconCode,
   IconFile,
   IconFolder,
+  IconGitBranch,
   IconListCheck,
+  IconLayoutSidebarRightCollapse,
+  IconLayoutSidebarRightExpand,
   IconPaperclip,
   IconPin,
   IconPinFilled,
@@ -39,6 +42,7 @@ import {
   IconPlayerStop,
   IconPlus,
   IconSend2,
+  IconServer,
   IconSlash,
   IconCpu,
   IconUser,
@@ -66,7 +70,9 @@ import { lerPermissoesAntigravityAgente, listarAgentes, salvarPermissoesAntigrav
 import { lerPadroesAgente } from "../api/settings";
 import { AgentAvatarGlyph } from "./agentAvatars";
 import { useT, useTextoDoAviso, useTextoDoErro } from "./i18n";
-import { CodeDiffViewer } from "./CodeDiffViewer";
+import { CodeDiffViewer, type DiffLineComment } from "./CodeDiffViewer";
+import { ImportLocalSessionModal } from "./ImportLocalSessionModal";
+import { getProjectEnvironments, setActiveEnvironment, type ProjectEnvironments } from "../api/vault";
 import type { ReactNode } from "react";
 import type { CSSProperties } from "react";
 import { avatarGuardavel, type ChatMessage } from "./chat-types";
@@ -83,6 +89,10 @@ interface Props {
   setMessages: Dispatch<SetStateAction<ChatMessage[]>>;
   tasks?: WorkflowTask[];
   keepToolActivityInChat?: boolean;
+  splitAberto?: boolean;
+  onAlternarSplit?: () => void;
+  branchAtual?: string | null;
+  onAbrirGit?: () => void;
 }
 
 interface PedidoEnfileirado { request: string; selectedAgentId?: string; chatOnly: boolean; planMode: boolean; attachments: string[]; threadId: string; runId: string }
@@ -419,10 +429,12 @@ function ChangesCard({
   changes,
   onUndo,
   onUndoFile,
+  onCommentLine,
 }: {
   changes: FileChange[];
   onUndo: () => Promise<void>;
   onUndoFile: (change: FileChange) => Promise<void>;
+  onCommentLine?: (payload: DiffLineComment) => void;
 }) {
   const t = useT();
   const [selected, setSelected] = useState<FileChange | null>(null);
@@ -542,7 +554,21 @@ function ChangesCard({
       >
         {selected && (selected.diffAvailable === false
           ? <Text size="sm" c="dimmed">{t("Diff is available until this chat is closed.")}</Text>
-          : <CodeDiffViewer path={selected.path} original={selected.original} updated={selected.updated} />)}
+          : (
+            <CodeDiffViewer
+              path={selected.path}
+              original={selected.original}
+              updated={selected.updated}
+              onCommentLine={
+                onCommentLine
+                  ? (payload) => {
+                      setSelected(null);
+                      onCommentLine(payload);
+                    }
+                  : undefined
+              }
+            />
+          ))}
       </Modal>
     </Paper>
   );
@@ -603,7 +629,7 @@ interface AtividadeThreadSnapshot {
 
 const atividadePorThread = new Map<string, AtividadeThreadSnapshot>();
 
-export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, tasks = [], keepToolActivityInChat = true }: Props) {
+export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, tasks = [], keepToolActivityInChat = true, splitAberto = false, onAlternarSplit, branchAtual = null, onAbrirGit }: Props) {
   const t = useT();
   const textoDoErro = useTextoDoErro();
   // O ouvinte de eventos da execução é registrado uma vez; lê o tradutor atual por aqui.
@@ -662,6 +688,26 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
   const activeStepRunRef = useRef<{ runId: string; stepIndex: number; stepThreadId: string } | null>(null);
   const executarProximoPassoRef = useRef<(plan: StepPlanExecution, stepIndex: number) => void>(() => {});
   const [taskFormOpen, setTaskFormOpen] = useState(false);
+  const [importSessionOpen, setImportSessionOpen] = useState(false);
+  const [projectEnvs, setProjectEnvs] = useState<ProjectEnvironments | null>(null);
+
+  useEffect(() => {
+    if (chatOnly || !projetoAtual?.root) {
+      setProjectEnvs(null);
+      return;
+    }
+    let ativo = true;
+    getProjectEnvironments(projetoAtual.root)
+      .then((envs) => {
+        if (ativo) setProjectEnvs(envs);
+      })
+      .catch(() => {
+        if (ativo) setProjectEnvs(null);
+      });
+    return () => {
+      ativo = false;
+    };
+  }, [chatOnly, projetoAtual?.root]);
   const [taskTitle, setTaskTitle] = useState("");
   const [taskGoal, setTaskGoal] = useState("");
   const [taskDoneWhen, setTaskDoneWhen] = useState("");
@@ -1048,7 +1094,18 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
           ? (threadEmExecucao.current ?? [...current].reverse().find((m) => m.role === "user" && !m.threadId)?.id ?? [...current].reverse().find((m) => m.threadId)?.threadId)
           : threadEmExecucao.current ?? undefined;
         if (!chatOnlyAtual.current && !fallbackThreadId) return current;
-        return [...current, { id: crypto.randomUUID(), threadId: fallbackThreadId, role: "assistant", text: texto, name: "Agork" }];
+        const newId = crypto.randomUUID();
+        mensagemAgenteAtual.current = newId;
+        return [
+          ...current,
+          {
+            id: newId,
+            threadId: fallbackThreadId,
+            role: "assistant",
+            text: texto,
+            name: agenteExecucaoAtual.current ?? "Agork",
+          },
+        ];
       });
     let deltasPendentes = "";
     let textoDeltaDoAgente = "";
@@ -2339,12 +2396,69 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
               flexShrink: 0,
             }}
           >
-            <Group gap="xs" align="center" wrap="nowrap" miw={0}>
-              <Text size="xs" fw={600} lh={1} truncate="end">{agenteAtivo?.name ?? t("Chat")}</Text>
-              {modeloAtivo && (
-                <Badge size="xs" variant="light" color="gray" radius="xl" tt="none" style={{ fontFamily: "var(--mantine-font-family-monospace)" }}>
-                  {modeloAtivo}
-                </Badge>
+            <Group gap="xs" align="center" wrap="nowrap" miw={0} data-tauri-drag-region>
+              {chatOnly || !projetoAtual ? (
+                <Text size="xs" fw={600} lh={1} truncate="end">{t("Chat")}</Text>
+              ) : (
+                <>
+                  <Text size="xs" fw={600} lh={1} truncate="end">
+                    {projetoAtual.appearance?.displayName || projetoAtual.name}
+                  </Text>
+                  {branchAtual && (
+                    <Tooltip label={t("Abrir controle de versão")} withinPortal>
+                      <Badge
+                        size="xs"
+                        variant="light"
+                        color="gray"
+                        radius="xl"
+                        tt="none"
+                        leftSection={<IconGitBranch size={11} />}
+                        style={{
+                          fontFamily: "var(--mantine-font-family-monospace)",
+                          cursor: onAbrirGit ? "pointer" : "default",
+                        }}
+                        onClick={onAbrirGit}
+                      >
+                        {branchAtual}
+                      </Badge>
+                    </Tooltip>
+                  )}
+                  {projectEnvs && projectEnvs.environments.length > 0 && (
+                    <Menu position="bottom-start" shadow="md" radius="md" withinPortal>
+                      <Menu.Target>
+                        <Badge
+                          size="xs"
+                          variant="light"
+                          color="teal"
+                          radius="xl"
+                          tt="none"
+                          leftSection={<IconServer size={11} />}
+                          style={{ cursor: "pointer" }}
+                        >
+                          {projectEnvs.environments.find((e) => e.id === projectEnvs.activeId)?.name ??
+                            projectEnvs.environments[0].name}
+                        </Badge>
+                      </Menu.Target>
+                      <Menu.Dropdown>
+                        <Menu.Label>{t("Environment")}</Menu.Label>
+                        {projectEnvs.environments.map((env) => (
+                          <Menu.Item
+                            key={env.id}
+                            rightSection={env.id === projectEnvs.activeId ? <IconCheck size={13} /> : undefined}
+                            onClick={() => {
+                              if (!projetoAtual?.root) return;
+                              void setActiveEnvironment(projetoAtual.root, env.id)
+                                .then(() => setProjectEnvs((cur) => (cur ? { ...cur, activeId: env.id } : cur)))
+                                .catch(() => {});
+                            }}
+                          >
+                            {env.name}
+                          </Menu.Item>
+                        ))}
+                      </Menu.Dropdown>
+                    </Menu>
+                  )}
+                </>
               )}
             </Group>
             <Group gap={8} wrap="nowrap">
@@ -2466,15 +2580,35 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
                     <Text size="xs" c="dimmed">Mensagens</Text>
                     <Text size="xs" ff="monospace">{mensagensContexto.length}</Text>
                   </Group>
+                  {agenteAtivo && (
+                    <Group justify="space-between" gap="xs" wrap="nowrap">
+                      <Text size="xs" c="dimmed">{t("Agente")}</Text>
+                      <Text size="xs" fw={600} truncate="end" maw={165}>{agenteAtivo.name}</Text>
+                    </Group>
+                  )}
                   {modeloAtivo && (
                     <Group justify="space-between" gap="xs" wrap="nowrap">
-                      <Text size="xs" c="dimmed">Modelo</Text>
+                      <Text size="xs" c="dimmed">{t("Modelo")}</Text>
                       <Text size="xs" ff="monospace" truncate="end" maw={165}>{modeloAtivo}</Text>
                     </Group>
                   )}
                 </Stack>
               </Popover.Dropdown>
             </Popover>
+            {onAlternarSplit && (
+              <Tooltip label={splitAberto ? t("Fechar painel dividido") : t("Abrir painel dividido")} withinPortal>
+                <ActionIcon
+                  variant={splitAberto ? "light" : "subtle"}
+                  color={splitAberto ? "blue" : "gray"}
+                  size="sm"
+                  onClick={onAlternarSplit}
+                  aria-label={splitAberto ? t("Fechar painel dividido") : t("Abrir painel dividido")}
+                  aria-pressed={splitAberto}
+                >
+                  {splitAberto ? <IconLayoutSidebarRightCollapse size={16} stroke={1.6} /> : <IconLayoutSidebarRightExpand size={16} stroke={1.6} />}
+                </ActionIcon>
+              </Tooltip>
+            )}
             </Group>
           </Group>
         );
@@ -2657,6 +2791,16 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
                       return { ...item, changes: remaining.length ? remaining : undefined };
                     }));
                     listarDiretorio("").then((entries) => setProjectFiles(entries.filter((entry) => !entry.isDir))).catch(() => {});
+                  }}
+                  onCommentLine={(payload) => {
+                    const snippet = payload.lineText.trim();
+                    const formatted = [
+                      `Revisão inline em \`${payload.path}:${payload.lineNumber}\`:`,
+                      snippet ? `\`\`\`\n${snippet}\n\`\`\`` : "",
+                      payload.comment,
+                    ].filter(Boolean).join("\n");
+                    atualizarDraft((current) => [current.trim(), formatted].filter(Boolean).join("\n\n"), true);
+                    composerRef.current?.focus();
                   }}
                 />}
                 {message.images?.filter((image) => image.root === projetoAtual?.root || image.root === "chat").map((image) => <ImagemDoProjeto key={`${image.root}:${image.path}`} path={image.path} />)}
@@ -3089,6 +3233,11 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
                   <Menu.Item leftSection={<IconAt size={16} />} onClick={() => { restaurarCursorComposer.current = true; atualizarDraft((current) => `${current}${current && !current.endsWith(" ") ? " " : ""}@`, true); composerRef.current?.focus(); }}>{t("Referenciar arquivo")}</Menu.Item>
                   <Menu.Item leftSection={<IconSlash size={16} />} onClick={() => { restaurarCursorComposer.current = true; atualizarDraft((current) => `${current}${current && !current.endsWith(" ") ? " " : ""}/`, true); composerRef.current?.focus(); }}>{t("Usar uma skill")}</Menu.Item>
                   <Menu.Item leftSection={<IconClipboardCheck size={16} />} onClick={() => setTaskFormOpen(true)} disabled={!projetoAtual && !chatOnly}>{t("Estruturar tarefa")}</Menu.Item>
+                  {!chatOnly && (
+                    <Menu.Item leftSection={<IconPlus size={16} />} onClick={() => setImportSessionOpen(true)} disabled={!projetoAtual}>
+                      {t("Importar sessão local")}
+                    </Menu.Item>
+                  )}
                 </Menu.Dropdown>
               </Menu>
               {!chatOnly && !threadViewId && (
@@ -3122,6 +3271,25 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
           </Group>
         </Paper>
       </Box>
+      <ImportLocalSessionModal
+        opened={importSessionOpen}
+        onClose={() => setImportSessionOpen(false)}
+        onImport={(session) => {
+          const newThreadId = `import-${session.source}-${Date.now()}`;
+          const importedMessages: ChatMessage[] = session.messages.map((m, idx) => ({
+            id: `${newThreadId}-${idx}`,
+            threadId: idx === 0 ? undefined : newThreadId,
+            role: m.role === "assistant" ? "assistant" : "user",
+            text: m.text,
+            name: m.role === "assistant" ? (session.source === "claude" ? "Claude Code" : "Codex") : undefined,
+            threadStatus: idx === 0 ? "in_progress" : undefined,
+          }));
+          if (importedMessages.length > 0) {
+            importedMessages[0].id = newThreadId;
+            setMessages((current) => [...current, ...importedMessages]);
+          }
+        }}
+      />
     </Box>
   );
 }

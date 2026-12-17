@@ -14,13 +14,6 @@ import { salvarPerfil, setupInicialPendente } from "./api/settings";
 import { decidirPlano } from "./api/run";
 import { carregarHistoricoChat, salvarHistoricoChat } from "./api/chat";
 import { listarSkills, type SkillInfo } from "./api/skills";
-import {
-  excluirContainerDocker,
-  iniciarContainerDocker,
-  listarStacksDocker,
-  pararContainerDocker,
-  type DockerStack,
-} from "./api/docker";
 import type { Profile, ProjectInfo, RunEvent, WorkflowTask } from "./api/types";
 import { BarraLateral, type ProjectThreadItem } from "./ui/BarraLateral";
 import { Cabecalho, type PainelId } from "./ui/Cabecalho";
@@ -28,9 +21,9 @@ import { ICON_RAIL_WIDTH, IconRail } from "./ui/IconRail";
 import { SplitWorkspaceView } from "./ui/SplitWorkspaceView";
 import { PainelLateral } from "./ui/PainelLateral";
 import type { SkillSelection } from "./ui/SkillEditorWorkspace";
-import type { DockerSelection } from "./ui/DockerWorkspace";
 import { carregarMensagensProjeto, salvarMensagensProjeto, semImagensEmbutidas, type ChatMessage, type ChatSession } from "./ui/chat-types";
 import { carregarInboxItems, gerarProximoInboxId, salvarInboxItems, type InboxItem } from "./ui/inbox-types";
+import releaseNotes from "./generated/release-notes.json";
 import { InboxWorkspace } from "./ui/InboxWorkspace";
 import { DEFAULT_PREFERENCES, type AppPreferences, type AppTheme } from "./ui/app-preferences";
 import { I18nProvider, TextoDoErro, useT, type Language } from "./ui/i18n";
@@ -41,10 +34,9 @@ const PainelWorkflow = lazy(() => import("./ui/PainelWorkflow").then((module) =>
 const PainelTarefas = lazy(() => import("./ui/PainelTarefas").then((module) => ({ default: module.PainelTarefas })));
 const PainelAgentes = lazy(() => import("./ui/PainelAgentes").then((module) => ({ default: module.PainelAgentes })));
 import type { TrackedAgentRun } from "./ui/PainelAgentes";
-const PainelGit = lazy(() => import("./ui/PainelGit").then((module) => ({ default: module.PainelGit })));
+import { PainelGit } from "./ui/PainelGit";
 const SkillEditorWorkspace = lazy(() => import("./ui/SkillEditorWorkspace").then((module) => ({ default: module.SkillEditorWorkspace })));
 const SkillsMarketplaceWorkspace = lazy(() => import("./ui/SkillsMarketplaceWorkspace").then((module) => ({ default: module.SkillsMarketplaceWorkspace })));
-const DockerWorkspace = lazy(() => import("./ui/DockerWorkspace").then((module) => ({ default: module.DockerWorkspace })));
 const NovoProjetoModal = lazy(() => import("./ui/NovoProjetoModal").then((module) => ({ default: module.NovoProjetoModal })));
 const NovaSkillModal = lazy(() => import("./ui/NovaSkillModal").then((module) => ({ default: module.NovaSkillModal })));
 const InitialSetupWizard = lazy(() => import("./ui/InitialSetupWizard").then((module) => ({ default: module.InitialSetupWizard })));
@@ -200,49 +192,9 @@ export default function App() {
     setMaximizado(false);
   };
   const [skillsAtivo, setSkillsAtivo] = useState(false);
-  const [containersAtivo, setContainersAtivo] = useState(false);
   const [workflowAtivo, setWorkflowAtivo] = useState(false);
-  const [dockerStacks, setDockerStacks] = useState<DockerStack[]>([]);
-  const [dockerSelection, setDockerSelection] = useState<DockerSelection | null>(null);
-
-  const carregarDockerStacks = async () => {
-    try {
-      const stacks = await listarStacksDocker();
-      setDockerStacks(stacks);
-      if (stacks.length > 0 && !dockerSelection) {
-        setDockerSelection({ kind: "stack", stackName: stacks[0].name, section: "containers" });
-      }
-    } catch (err) {
-      setErro(err);
-    }
-  };
-
-  const abrirContainers = async () => {
-    if (containersAtivo) {
-      setContainersAtivo(false);
-      return;
-    }
-    setSkillsAtivo(false);
-    setSkillEditor(null);
-    setContainersAtivo(true);
-    setPainelAberto(null);
-    setMaximizado(false);
-    await carregarDockerStacks();
-  };
-
-  const executarAcaoContainer = async (action: "start" | "stop" | "remove", id: string) => {
-    try {
-      if (action === "start") await iniciarContainerDocker(id);
-      else if (action === "stop") await pararContainerDocker(id);
-      else await excluirContainerDocker(id);
-      await carregarDockerStacks();
-    } catch (err) {
-      setErro(err);
-    }
-  };
 
   const abrirSkills = async () => {
-    setContainersAtivo(false);
     setWorkflowAtivo(false);
     if (skillsAtivo) {
       setSkillsAtivo(false);
@@ -265,6 +217,34 @@ export default function App() {
   useEffect(() => {
     salvarInboxItems(inboxItems);
   }, [inboxItems]);
+
+  // Entrega automaticamente as notas da versão na Caixa de Entrada a cada novo build.
+  useEffect(() => {
+    try {
+      const lastSeen = localStorage.getItem("agork.lastSeenBuildId");
+      if (releaseNotes?.buildId && lastSeen !== releaseNotes.buildId) {
+        localStorage.setItem("agork.lastSeenBuildId", releaseNotes.buildId);
+        const now = Date.now();
+        const noteItem: InboxItem = {
+          id: gerarProximoInboxId(),
+          kind: "release-notes",
+          status: "completed",
+          read: false,
+          title: releaseNotes.title,
+          summary: releaseNotes.summary,
+          body: releaseNotes.body,
+          projectRoot: "",
+          projectName: "Agork",
+          threadId: "",
+          createdAt: now,
+          updatedAt: now,
+        };
+        setInboxItems((prev) => [noteItem, ...prev]);
+      }
+    } catch {
+      // ignora erro de localStorage
+    }
+  }, []);
 
   useEffect(() => {
     const onInboxAdd = (event: Event) => {
@@ -290,7 +270,6 @@ export default function App() {
         !settingsAberto &&
         !workflowAtivo &&
         !skillsAtivo &&
-        !containersAtivo &&
         (!detail.projectRoot || projetoAtual?.root === detail.projectRoot),
       );
       const novoItem: InboxItem = {
@@ -319,22 +298,20 @@ export default function App() {
     };
     window.addEventListener("agork:inbox-add", onInboxAdd);
     return () => window.removeEventListener("agork:inbox-add", onInboxAdd);
-  }, [settingsAberto, workflowAtivo, skillsAtivo, containersAtivo, projetoAtual?.root]);
+  }, [settingsAberto, workflowAtivo, skillsAtivo, projetoAtual?.root]);
   const [navHistory, setNavHistory] = useState<
-    { mode: "chat" | "project" | "workflow" | "skills" | "containers"; projectRoot?: string | null }[]
+    { mode: "chat" | "project" | "workflow" | "skills"; projectRoot?: string | null }[]
   >([{ mode: "chat", projectRoot: null }]);
   const [navIndex, setNavIndex] = useState(0);
   const navegandoHistorico = useRef(false);
 
-  const currentNavMode: "chat" | "project" | "workflow" | "skills" | "containers" = workflowAtivo
+  const currentNavMode: "chat" | "project" | "workflow" | "skills" = workflowAtivo
     ? "workflow"
     : skillsAtivo
       ? "skills"
-      : containersAtivo
-        ? "containers"
-        : chatOnly
-          ? "chat"
-          : "project";
+      : chatOnly
+        ? "chat"
+        : "project";
 
   useEffect(() => {
     if (navegandoHistorico.current) {
@@ -353,11 +330,10 @@ export default function App() {
     });
   }, [currentNavMode, projetoAtual?.root]);
 
-  const aplicarNavEntry = (entry: { mode: "chat" | "project" | "workflow" | "skills" | "containers"; projectRoot?: string | null }) => {
+  const aplicarNavEntry = (entry: { mode: "chat" | "project" | "workflow" | "skills"; projectRoot?: string | null }) => {
     navegandoHistorico.current = true;
     setWorkflowAtivo(entry.mode === "workflow");
     setSkillsAtivo(entry.mode === "skills");
-    setContainersAtivo(entry.mode === "containers");
     setChatOnly(entry.mode === "chat");
     if (entry.mode === "project" && entry.projectRoot) {
       const found = projetos.find((p) => p.root === entry.projectRoot);
@@ -483,6 +459,10 @@ export default function App() {
           detail: { plan: payload.plan, stepApproval: Boolean(payload.stepApproval), approvalId: payload.approvalId },
         }));
         setApprovalIdPendente(payload.approvalId);
+        invoke("send_os_notification", {
+          title: "Agork · Aprovação necessária",
+          body: ehEntrevista ? "O agente tem perguntas para você." : "Um plano ou etapa aguarda sua aprovação.",
+        }).catch(() => {});
         if (payload.stepApproval || ehEntrevista) return;
         setPlanoPendente(payload.plan);
         setTarefaSelecionadaId(null);
@@ -493,6 +473,10 @@ export default function App() {
         setTarefasAguardandoLiberacao(true);
         setApprovalIdPendente(payload.approvalId);
         setPainelAberto("tasks");
+        invoke("send_os_notification", {
+          title: "Agork · Tarefas aguardando liberação",
+          body: "Revise e libere o quadro de tarefas para continuar.",
+        }).catch(() => {});
         return;
       }
       if (payload.kind === "agent") {
@@ -1091,7 +1075,6 @@ export default function App() {
 
   const mudarModoChat = (ativo: boolean) => {
     setSkillEditor(null);
-    setContainersAtivo(false);
     setChatOnly(ativo);
     if (!ativo) return;
     if (chatAtualId && chats.some((chat) => chat.id === chatAtualId)) return;
@@ -1213,14 +1196,12 @@ export default function App() {
       modoChatAtivo={chatOnly}
       workflowAtivo={workflowAtivo}
       skillsAtivo={skillsAtivo}
-      containersAtivo={containersAtivo}
       settingsAtivo={settingsAberto}
       onAbrirInbox={() => {
         if (settingsAberto) fecharSettings();
         setInboxAtivo(true);
         setWorkflowAtivo(false);
         setSkillsAtivo(false);
-        setContainersAtivo(false);
         setSkillEditor(null);
       }}
       onMudarModo={(chat) => {
@@ -1236,7 +1217,6 @@ export default function App() {
         setInboxAtivo(false);
         setWorkflowAtivo(true);
         setSkillsAtivo(false);
-        setContainersAtivo(false);
         setSkillEditor(null);
       }}
       onAbrirSkills={() => {
@@ -1244,12 +1224,6 @@ export default function App() {
         setInboxAtivo(false);
         setWorkflowAtivo(false);
         void abrirSkills();
-      }}
-      onAbrirContainers={() => {
-        if (settingsAberto) fecharSettings();
-        setInboxAtivo(false);
-        setWorkflowAtivo(false);
-        void abrirContainers();
       }}
       onConfiguracoes={() => {
         if (settingsAberto) fecharSettings();
@@ -1259,7 +1233,7 @@ export default function App() {
     <AppShell
       className="agork-shell-with-rail"
       layout="alt"
-      header={{ height: 52 }}
+      header={{ height: 52, collapsed: !inboxAtivo && !workflowAtivo && !skillsAtivo && !skillEditor }}
       navbar={{
         width: preferencias.sidebarWidth,
         breakpoint: 0,
@@ -1326,8 +1300,6 @@ export default function App() {
           onAbrirSkill={(skill) => {
             if (skill.path) editarSkill({ path: skill.path, name: skill.name });
           }}
-          containersAtivo={containersAtivo}
-          onAbrirContainers={() => void abrirContainers()}
           inboxAtivo={inboxAtivo}
           inboxItems={inboxItems}
           inboxSelecionadoId={inboxSelecionadoId}
@@ -1337,13 +1309,6 @@ export default function App() {
               setInboxItems((atual) => atual.map((i) => (i.id === item.id ? { ...i, read: true } : i)));
             }
           }}
-          dockerStacks={dockerStacks}
-          dockerSelection={dockerSelection}
-          onSelectDocker={(sel) => {
-            setDockerSelection(sel);
-            setContainersAtivo(true);
-          }}
-          onDockerContainerAction={(action, id) => void executarAcaoContainer(action, id)}
           onAbrirProjeto={(projeto) => {
             if (painelAberto === "thread") {
               setPainelAberto(null);
@@ -1393,8 +1358,6 @@ export default function App() {
           onAbrirSkill={(skill) => {
             if (skill.path) editarSkill({ path: skill.path, name: skill.name });
           }}
-          containersAtivo={containersAtivo}
-          onAbrirContainers={() => void abrirContainers()}
           inboxAtivo={inboxAtivo}
           inboxItems={inboxItems}
           inboxSelecionadoId={inboxSelecionadoId}
@@ -1404,13 +1367,6 @@ export default function App() {
               setInboxItems((atual) => atual.map((i) => (i.id === item.id ? { ...i, read: true } : i)));
             }
           }}
-          dockerStacks={dockerStacks}
-          dockerSelection={dockerSelection}
-          onSelectDocker={(sel) => {
-            setDockerSelection(sel);
-            setContainersAtivo(true);
-          }}
-          onDockerContainerAction={(action, id) => void executarAcaoContainer(action, id)}
             onAbrirProjeto={(projeto) => {
               if (painelAberto === "thread") {
                 setPainelAberto(null);
@@ -1507,7 +1463,7 @@ export default function App() {
                   }}
                 />
               )}
-              <Box style={{ flex: 1, minHeight: 0, display: !inboxAtivo && !workflowAtivo && !containersAtivo && !skillsAtivo && !skillEditor ? "flex" : "none", flexDirection: "column" }}>
+              <Box style={{ flex: 1, minHeight: 0, display: !inboxAtivo && !workflowAtivo && !skillsAtivo && !skillEditor ? "flex" : "none", flexDirection: "column" }}>
                 <ChatCentral
                   key={chatOnly ? chatAtualId ?? "chat" : projetoAtual?.root ?? "project"}
                   projetoAtual={chatOnly ? null : projetoAtual}
@@ -1516,16 +1472,13 @@ export default function App() {
                   setMessages={chatOnly ? setMensagensChat : atualizarMensagensProjeto}
                   tasks={chatOnly ? undefined : quadroTarefas.tasks}
                   keepToolActivityInChat={preferencias.keepToolActivityInChat !== false}
+                  splitAberto={painelAberto === "split"}
+                  onAlternarSplit={() => alternarPainel("split")}
+                  branchAtual={chatOnly ? null : branchAtual}
+                  onAbrirGit={chatOnly ? undefined : () => alternarPainel("git")}
                 />
               </Box>
-              {inboxAtivo || workflowAtivo ? null : containersAtivo ? (
-                <DockerWorkspace
-                  stacks={dockerStacks}
-                  selection={dockerSelection}
-                  onSelect={setDockerSelection}
-                  onRefresh={carregarDockerStacks}
-                />
-              ) : skillsAtivo ? (
+              {inboxAtivo || workflowAtivo ? null : skillsAtivo ? (
                 <SkillsMarketplaceWorkspace
                   installedSkills={skillsLista}
                   editingSkill={skillEditor}

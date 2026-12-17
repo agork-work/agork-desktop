@@ -57,6 +57,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "agork-cli"
+version = "0.2.0"
+dependencies = [
+ "agork-core",
+ "agork-store",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "agork-core"
 version = "0.2.0"
 dependencies = [

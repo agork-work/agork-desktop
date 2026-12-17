@@ -1,6 +1,13 @@
 import { Fragment, useMemo, useState, type ReactNode } from "react";
-import { Box, Group, SegmentedControl, Text } from "@mantine/core";
+import { Box, Button, Group, SegmentedControl, Text, TextInput } from "@mantine/core";
 import { useT } from "./i18n";
+
+export interface DiffLineComment {
+  path: string;
+  lineNumber: number;
+  lineText: string;
+  comment: string;
+}
 
 export interface DiffLine {
   tipo: "igual" | "adicionada" | "removida";
@@ -152,22 +159,43 @@ export function CodeDiffViewer({
   path,
   original,
   updated,
+  onCommentLine,
 }: {
   path: string;
   original?: string | null;
   updated?: string | null;
+  onCommentLine?: (payload: DiffLineComment) => void;
 }) {
   const t = useT();
   const [mode, setMode] = useState<"unified" | "split">("unified");
+  const [commentLineIdx, setCommentLineIdx] = useState<number | null>(null);
+  const [commentText, setCommentText] = useState("");
   const ext = useMemo(() => path.split(".").pop()?.toLowerCase() ?? "", [path]);
   const lines = useMemo(() => computeDiffLines(original, updated), [original, updated]);
   const splitRows = useMemo(() => buildSideBySide(lines), [lines]);
+
+  function submitComment(line: DiffLine) {
+    const trimmed = commentText.trim();
+    if (!trimmed || !onCommentLine) return;
+    onCommentLine({
+      path,
+      lineNumber: line.newNum ?? line.oldNum ?? 1,
+      lineText: line.texto,
+      comment: trimmed,
+    });
+    setCommentText("");
+    setCommentLineIdx(null);
+  }
 
   return (
     <Box>
       <Group justify="space-between" mb="xs" wrap="nowrap">
         <Text size="xs" c="dimmed">
-          {mode === "unified" ? t("Visualização unificada") : t("Visualização lado a lado")}
+          {mode === "unified"
+            ? onCommentLine
+              ? t("Visualização unificada · Clique em uma linha para comentar e enviar ao agente")
+              : t("Visualização unificada")
+            : t("Visualização lado a lado")}
         </Text>
         <SegmentedControl
           size="xs"
@@ -183,14 +211,63 @@ export function CodeDiffViewer({
       {mode === "unified" ? (
         <Box component="pre" className="chat-diff-code">
           {lines.map((line, index) => (
-            <div key={index} className={`chat-diff-line chat-diff-line--${line.tipo}`}>
-              <span className="chat-diff-gutter">{line.oldNum ?? ""}</span>
-              <span className="chat-diff-gutter">{line.newNum ?? ""}</span>
-              <span className="chat-diff-sign">
-                {line.tipo === "adicionada" ? "+" : line.tipo === "removida" ? "−" : " "}
-              </span>
-              <span className="chat-diff-text">{highlightLine(line.texto, ext)}</span>
-            </div>
+            <Fragment key={index}>
+              <div
+                className={`chat-diff-line chat-diff-line--${line.tipo}`}
+                style={onCommentLine ? { cursor: "pointer" } : undefined}
+                title={onCommentLine ? t("Clique para comentar nesta linha") : undefined}
+                onClick={() => {
+                  if (!onCommentLine) return;
+                  setCommentLineIdx((cur) => (cur === index ? null : index));
+                  setCommentText("");
+                }}
+              >
+                <span className="chat-diff-gutter">{line.oldNum ?? ""}</span>
+                <span className="chat-diff-gutter">{line.newNum ?? ""}</span>
+                <span className="chat-diff-sign">
+                  {line.tipo === "adicionada" ? "+" : line.tipo === "removida" ? "−" : " "}
+                </span>
+                <span className="chat-diff-text">{highlightLine(line.texto, ext)}</span>
+              </div>
+              {onCommentLine && commentLineIdx === index && (
+                <Box
+                  p="xs"
+                  my={4}
+                  mx={8}
+                  style={{
+                    background: "var(--mantine-color-body)",
+                    border: "1px solid var(--mantine-color-default-border)",
+                    borderRadius: 6,
+                    fontFamily: "var(--mantine-font-family)",
+                  }}
+                >
+                  <Group gap="xs" wrap="nowrap">
+                    <TextInput
+                      size="xs"
+                      style={{ flex: 1 }}
+                      autoFocus
+                      placeholder={t("Escreva um comentário ou ajuste para o agente nesta linha...")}
+                      value={commentText}
+                      onChange={(e) => setCommentText(e.currentTarget.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          submitComment(line);
+                        } else if (e.key === "Escape") {
+                          setCommentLineIdx(null);
+                        }
+                      }}
+                    />
+                    <Button size="xs" onClick={() => submitComment(line)} disabled={!commentText.trim()}>
+                      {t("Enviar ao agente")}
+                    </Button>
+                    <Button size="xs" variant="subtle" color="gray" onClick={() => setCommentLineIdx(null)}>
+                      {t("Cancelar")}
+                    </Button>
+                  </Group>
+                </Box>
+              )}
+            </Fragment>
           ))}
         </Box>
       ) : (

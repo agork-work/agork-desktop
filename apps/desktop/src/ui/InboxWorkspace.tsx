@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   ActionIcon,
   Badge,
@@ -50,6 +50,106 @@ function statusBadgeMeta(status: InboxItem["status"]): { label: string; color: s
     case "completed":
       return { label: "Entrega concluída", color: "teal" };
   }
+}
+
+function renderInlineMarkdown(text: string): ReactNode[] {
+  const parts: ReactNode[] = [];
+  const regex = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    if (token.startsWith("**") && token.endsWith("**")) {
+      parts.push(<strong key={key++}>{token.slice(2, -2)}</strong>);
+    } else if (token.startsWith("`") && token.endsWith("`")) {
+      parts.push(
+        <code
+          key={key++}
+          style={{
+            padding: "1px 5px",
+            borderRadius: 4,
+            fontSize: "0.88em",
+            fontFamily: "var(--mantine-font-family-monospace)",
+            background: "var(--mantine-color-default-hover)",
+          }}
+        >
+          {token.slice(1, -1)}
+        </code>,
+      );
+    } else {
+      const linkMatch = token.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+      if (linkMatch) {
+        parts.push(
+          <code
+            key={key++}
+            style={{
+              padding: "1px 5px",
+              borderRadius: 4,
+              fontSize: "0.88em",
+              fontFamily: "var(--mantine-font-family-monospace)",
+              background: "var(--mantine-color-default-hover)",
+            }}
+          >
+            {linkMatch[1]}
+          </code>,
+        );
+      } else {
+        parts.push(token);
+      }
+    }
+    lastIndex = regex.lastIndex;
+  }
+
+  if (lastIndex < text.length) {
+    parts.push(text.slice(lastIndex));
+  }
+  return parts;
+}
+
+function FormattedInboxBody({ body }: { body: string }) {
+  const lines = body.split("\n");
+  return (
+    <Stack gap={6}>
+      {lines.map((rawLine, idx) => {
+        const line = rawLine.trim();
+        if (!line) return <Box key={idx} h={4} />;
+        if (line.startsWith("### ")) {
+          return (
+            <Text key={idx} size="sm" fw={700} mt={idx > 0 ? 6 : 0}>
+              {renderInlineMarkdown(line.slice(4))}
+            </Text>
+          );
+        }
+        if (line.startsWith("## ")) {
+          return (
+            <Text key={idx} size="md" fw={700} mt={idx > 0 ? 8 : 0}>
+              {renderInlineMarkdown(line.slice(3))}
+            </Text>
+          );
+        }
+        if (line.startsWith("- ") || line.startsWith("* ")) {
+          return (
+            <Group key={idx} align="flex-start" gap={8} wrap="nowrap" pl={4}>
+              <Text size="sm" c="dimmed" lh={1.6}>•</Text>
+              <Text size="sm" lh={1.6} style={{ flex: 1 }}>
+                {renderInlineMarkdown(line.slice(2))}
+              </Text>
+            </Group>
+          );
+        }
+        return (
+          <Text key={idx} size="sm" lh={1.6}>
+            {renderInlineMarkdown(line)}
+          </Text>
+        );
+      })}
+    </Stack>
+  );
 }
 
 export function InboxWorkspace({
@@ -261,12 +361,14 @@ export function InboxWorkspace({
 
           {item.body && (
             <Paper p="md" radius="md" withBorder bg="var(--mantine-color-body)">
-              <Text size="xs" fw={600} c="dimmed" mb={6}>
-                {item.kind === "delivery" ? t("Detalhes da entrega") : t("Conteúdo completo")}
+              <Text size="xs" fw={600} c="dimmed" mb={8}>
+                {item.kind === "release-notes"
+                  ? t("Notas da versão")
+                  : item.kind === "delivery"
+                    ? t("Detalhes da entrega")
+                    : t("Conteúdo completo")}
               </Text>
-              <Text size="sm" style={{ whiteSpace: "pre-wrap", lineHeight: 1.6 }}>
-                {item.body}
-              </Text>
+              <FormattedInboxBody body={item.body} />
             </Paper>
           )}
 

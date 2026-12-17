@@ -1,6 +1,6 @@
 import type { PlannedStep } from "./step-plan";
 
-export type InboxItemKind = "step-plan" | "workflow-approval" | "delivery";
+export type InboxItemKind = "step-plan" | "workflow-approval" | "delivery" | "release-notes";
 export type InboxItemStatus = "pending" | "approved" | "rejected" | "completed";
 
 export interface InboxItem {
