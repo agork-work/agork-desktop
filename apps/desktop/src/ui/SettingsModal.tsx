@@ -175,6 +175,9 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
     { id: "zai", label: "Z.ai (GLM)" },
     { id: "cloudflare", label: "Cloudflare Workers AI" },
     { id: "openrouter", label: "OpenRouter" },
+    { id: "freeai", label: "FreeAI (Free Open Models)" },
+    { id: "groq", label: "Groq" },
+    { id: "cerebras", label: "Cerebras" },
   ];
   const [providerConfigs, setProviderConfigs] = useState<Record<string, { baseUrl: string; hasApiKey: boolean }>>({});
   const [providerKeys, setProviderKeys] = useState<Record<string, string>>({});
@@ -215,7 +218,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
     if (!opened) return;
     let canceled = false;
     void Promise.all(
-      (["google-ai-studio", "nvidia", "zai", "cloudflare", "openrouter"] as OpenAiCompatibleProvider[]).map(
+      (["google-ai-studio", "nvidia", "zai", "cloudflare", "openrouter", "freeai", "groq", "cerebras"] as OpenAiCompatibleProvider[]).map(
         async (id) => [id, await obterConfigOpenAiCompatible(id)] as const,
       ),
     ).then((entries) => {

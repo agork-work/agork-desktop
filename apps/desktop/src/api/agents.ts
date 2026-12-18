@@ -46,7 +46,10 @@ export type OpenAiCompatibleProvider =
   | "nvidia"
   | "zai"
   | "cloudflare"
-  | "openrouter";
+  | "openrouter"
+  | "freeai"
+  | "groq"
+  | "cerebras";
 
 export interface OpenAiCompatibleConfig {
   provider: OpenAiCompatibleProvider;

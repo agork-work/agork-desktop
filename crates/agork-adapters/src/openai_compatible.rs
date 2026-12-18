@@ -44,6 +44,9 @@ pub const KNOWN_PROVIDERS: &[(&str, &str)] = &[
         "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
     ),
     ("openrouter", "https://openrouter.ai/api/v1"),
+    ("freeai", "https://www.freeai.com/api/v1"),
+    ("groq", "https://api.groq.com/openai/v1"),
+    ("cerebras", "https://api.cerebras.ai/v1"),
 ];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -255,6 +258,22 @@ fn fallback_models_for(provider: &str) -> &'static [&'static str] {
             "openai/gpt-4.1",
             "google/gemini-2.5-flash",
             "deepseek/deepseek-r1:free",
+        ],
+        "freeai" => &[
+            "auto/coding:free",
+            "auto/reasoning:free",
+            "auto/fast:free",
+        ],
+        "groq" => &[
+            "llama-3.3-70b-versatile",
+            "llama-3.1-8b-instant",
+            "qwen/qwen3-32b",
+            "openai/gpt-oss-120b",
+        ],
+        "cerebras" => &[
+            "llama-3.3-70b",
+            "qwen-3-32b",
+            "llama3.1-8b",
         ],
         _ => &[],
     }

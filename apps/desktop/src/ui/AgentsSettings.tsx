@@ -441,6 +441,9 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
                       { value: "zai", label: "Z.ai (GLM)" },
                       { value: "cloudflare", label: "Cloudflare Workers AI" },
                       { value: "openrouter", label: "OpenRouter" },
+                      { value: "freeai", label: "FreeAI (Free Open Models)" },
+                      { value: "groq", label: "Groq" },
+                      { value: "cerebras", label: "Cerebras" },
                     ]}
                   />
                   <Text size="xs" c="dimmed" ff="monospace">
