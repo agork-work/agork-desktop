@@ -89,6 +89,26 @@ export function DevChecksModal({
       return false;
     }
   });
+  const [customCheckCmd, setCustomCheckCmd] = useState("");
+  const [customChecks, setCustomChecks] = useState<DevCheckCommand[]>([]);
+
+  function loadCustomChecks(root: string): DevCheckCommand[] {
+    try {
+      const raw = localStorage.getItem(`agork.devHarness.customChecks:${root}`);
+      return raw ? (JSON.parse(raw) as DevCheckCommand[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveCustomChecks(root: string, list: DevCheckCommand[]) {
+    setCustomChecks(list);
+    try {
+      localStorage.setItem(`agork.devHarness.customChecks:${root}`, JSON.stringify(list));
+    } catch {
+      // ignora
+    }
+  }
 
   const DEV_TEMPLATES = [
     {
@@ -149,9 +169,11 @@ export function DevChecksModal({
     setError(null);
     try {
       const detected = await detectarDevChecks(projectRoot);
+      const savedCustom = loadCustomChecks(projectRoot);
       setStacks(detected.stacks);
+      setCustomChecks(savedCustom);
       setChecks(detected.checks);
-      setSelectedIds(detected.checks.map((c) => c.id));
+      setSelectedIds([...detected.checks, ...savedCustom].map((c) => c.id));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -256,9 +278,11 @@ export function DevChecksModal({
     }
   }
 
+  const allChecks = [...checks, ...customChecks];
+
   async function rodarSelecionados(lista?: DevCheckCommand[]) {
     if (!projectRoot) return;
-    const alvo = lista ?? checks.filter((c) => selectedIds.includes(c.id));
+    const alvo = lista ?? allChecks.filter((c) => selectedIds.includes(c.id));
     if (alvo.length === 0) return;
     setRunning(true);
     setError(null);
@@ -376,20 +400,22 @@ export function DevChecksModal({
           </Text>
         )}
 
-        {loading && checks.length === 0 ? (
+        {loading && allChecks.length === 0 ? (
           <Group justify="center" py="lg">
             <Loader size="sm" />
           </Group>
-        ) : checks.length === 0 ? (
-          <Text size="sm" c="dimmed" ta="center" py="lg">
-            {t("Nenhum check automático detectado (Cargo.toml, package.json, pyproject.toml ou go.mod).")}
-          </Text>
         ) : (
-          <ScrollArea.Autosize mah={400}>
+          <ScrollArea.Autosize mah={340}>
             <Stack gap="xs">
-              {checks.map((check) => {
+              {allChecks.length === 0 && (
+                <Text size="sm" c="dimmed" ta="center" py="sm">
+                  {t("Nenhum check automático detectado. Adicione um check customizado abaixo.")}
+                </Text>
+              )}
+              {allChecks.map((check) => {
                 const res = results[check.id];
                 const checked = selectedIds.includes(check.id);
+                const isCustom = check.stack === "Custom";
                 return (
                   <Paper key={check.id} withBorder p="xs" radius="md">
                     <Stack gap={6}>
@@ -407,7 +433,7 @@ export function DevChecksModal({
                               );
                             }}
                           />
-                          <Badge size="xs" variant="outline" color="gray">
+                          <Badge size="xs" variant="outline" color={isCustom ? "grape" : "gray"}>
                             {check.kind}
                           </Badge>
                           <Text size="xs" fw={600} truncate="end">
@@ -433,6 +459,21 @@ export function DevChecksModal({
                           >
                             {t("Rodar")}
                           </Button>
+                          {isCustom && projectRoot && (
+                            <ActionIcon
+                              size="xs"
+                              variant="subtle"
+                              color="red"
+                              aria-label={t("Excluir")}
+                              onClick={() => {
+                                const next = customChecks.filter((c) => c.id !== check.id);
+                                saveCustomChecks(projectRoot, next);
+                                setSelectedIds((prev) => prev.filter((id) => id !== check.id));
+                              }}
+                            >
+                              <IconTrash size={12} />
+                            </ActionIcon>
+                          )}
                         </Group>
                       </Group>
                       {res && !res.passed && res.output && (
@@ -449,6 +490,56 @@ export function DevChecksModal({
             </Stack>
           </ScrollArea.Autosize>
         )}
+
+        <Group gap="xs" wrap="nowrap">
+          <TextInput
+            size="xs"
+            style={{ flex: 1 }}
+            placeholder={t("Adicionar check customizado (ex.: make test)")}
+            value={customCheckCmd}
+            onChange={(e) => setCustomCheckCmd(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && customCheckCmd.trim() && projectRoot) {
+                e.preventDefault();
+                const cmd = customCheckCmd.trim();
+                const item: DevCheckCommand = {
+                  id: `custom-${Date.now()}`,
+                  label: cmd,
+                  kind: "custom",
+                  stack: "Custom",
+                  command: "sh",
+                  args: ["-lc", cmd],
+                };
+                saveCustomChecks(projectRoot, [...customChecks, item]);
+                setSelectedIds((prev) => [...prev, item.id]);
+                setCustomCheckCmd("");
+              }
+            }}
+          />
+          <Button
+            size="xs"
+            variant="light"
+            leftSection={<IconPlus size={13} />}
+            disabled={!customCheckCmd.trim() || !projectRoot}
+            onClick={() => {
+              if (!customCheckCmd.trim() || !projectRoot) return;
+              const cmd = customCheckCmd.trim();
+              const item: DevCheckCommand = {
+                id: `custom-${Date.now()}`,
+                label: cmd,
+                kind: "custom",
+                stack: "Custom",
+                command: "sh",
+                args: ["-lc", cmd],
+              };
+              saveCustomChecks(projectRoot, [...customChecks, item]);
+              setSelectedIds((prev) => [...prev, item.id]);
+              setCustomCheckCmd("");
+            }}
+          >
+            {t("Adicionar")}
+          </Button>
+        </Group>
 
         <Group justify="space-between" mt="xs">
           {failedResults.length > 0 ? (

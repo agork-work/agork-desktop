@@ -1,8 +1,8 @@
 {
   "version": "0.3.0",
-  "buildId": "0.3.0+5c3c302.1797551493051",
-  "builtAt": "2026-12-17T23:51:33.051Z",
+  "buildId": "0.3.0+0528e29.1797552010160",
+  "builtAt": "2026-12-18T00:00:10.159Z",
   "title": "Notas da versão v0.3.0",
-  "summary": "Build 5c3c302 gerado em 17/12/2026, 20:51:33.",
-  "body": "## Notas da versão `v0.3.0`\n\n- feat(dev-harness): add auto-gate, active thread worktree, search_code tool, and hide empty workflow agents sidebar (`5c3c302`)"
+  "summary": "Build 0528e29 gerado em 17/12/2026, 21:00:10.",
+  "body": "## Notas da versão `v0.3.0`\n\n- style(ui,i18n): hide header in marketplace/workflows, clean Language field, complete en-US translations (`0528e29`)"
 }

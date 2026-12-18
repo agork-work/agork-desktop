@@ -1024,11 +1024,13 @@ fn tool_definitions(permission: PermissionMode) -> Value {
             "type": "function",
             "function": {
                 "name": "read_file",
-                "description": "Lê um arquivo do workspace.",
+                "description": "Lê um arquivo do workspace (opcionalmente filtrado por intervalo de linhas start_line..end_line).",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string" }
+                        "path": { "type": "string" },
+                        "start_line": { "type": "integer", "description": "Linha inicial (1-based, opcional)." },
+                        "end_line": { "type": "integer", "description": "Linha final inclusiva (1-based, opcional)." }
                     },
                     "required": ["path"]
                 }
@@ -1037,6 +1039,22 @@ fn tool_definitions(permission: PermissionMode) -> Value {
     ];
 
     if permission != PermissionMode::Plan {
+        defs.push(json!({
+            "type": "function",
+            "function": {
+                "name": "edit_file",
+                "description": "Edita um arquivo existente substituindo exatamente o trecho 'target' por 'replacement'.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string" },
+                        "target": { "type": "string", "description": "Trecho exato atual a ser substituído." },
+                        "replacement": { "type": "string", "description": "Novo conteúdo para substituir o target." }
+                    },
+                    "required": ["path", "target", "replacement"]
+                }
+            }
+        }));
         defs.push(json!({
             "type": "function",
             "function": {
@@ -1166,9 +1184,69 @@ fn execute_tool(
         }
         "read_file" => {
             let rel = args.get("path").and_then(Value::as_str).unwrap_or("");
-            let summary = format!("ler {rel}");
+            let start_line = args.get("start_line").and_then(Value::as_u64).map(|n| n as usize);
+            let end_line = args.get("end_line").and_then(Value::as_u64).map(|n| n as usize);
+            let summary = match (start_line, end_line) {
+                (Some(s), Some(e)) => format!("ler {rel} (L{s}-L{e})"),
+                (Some(s), None) => format!("ler {rel} (a partir de L{s})"),
+                _ => format!("ler {rel}"),
+            };
             let output = match resolve_inside(working_dir, rel) {
-                Ok(path) => fs::read_to_string(&path).unwrap_or_else(|e| format!("erro: {e}")),
+                Ok(path) => match fs::read_to_string(&path) {
+                    Ok(content) => {
+                        if start_line.is_some() || end_line.is_some() {
+                            let all_lines: Vec<&str> = content.lines().collect();
+                            let total = all_lines.len();
+                            let s = start_line.unwrap_or(1).max(1);
+                            let e = end_line.unwrap_or(total).min(total);
+                            if s > total || s > e {
+                                format!("intervalo inválido (arquivo tem {total} linhas)")
+                            } else {
+                                let body: String = all_lines[s - 1..e]
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, line)| format!("{}: {}", s + i, line))
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                format!("Mostrando linhas {s}-{e} de {total}\n{body}")
+                            }
+                        } else {
+                            content
+                        }
+                    }
+                    Err(e) => format!("erro: {e}"),
+                },
+                Err(e) => e,
+            };
+            (summary, output)
+        }
+        "edit_file" => {
+            let rel = args.get("path").and_then(Value::as_str).unwrap_or("");
+            let target = args.get("target").and_then(Value::as_str).unwrap_or("");
+            let replacement = args.get("replacement").and_then(Value::as_str).unwrap_or("");
+            let summary = format!("editar {rel}");
+            if permission == PermissionMode::Plan {
+                return (summary, "bloqueado no modo Plan".to_string());
+            }
+            if target.is_empty() {
+                return (summary, "erro: 'target' não pode ser vazio".to_string());
+            }
+            let output = match resolve_inside(working_dir, rel) {
+                Ok(path) => match fs::read_to_string(&path) {
+                    Ok(content) => {
+                        let count = content.matches(target).count();
+                        if count == 0 {
+                            format!("erro: trecho 'target' não encontrado em {rel}")
+                        } else {
+                            let updated = content.replace(target, replacement);
+                            match fs::write(&path, &updated) {
+                                Ok(()) => format!("ok: {count} substituição(ões) aplicada(s) em {rel}"),
+                                Err(e) => format!("erro ao gravar {rel}: {e}"),
+                            }
+                        }
+                    }
+                    Err(e) => format!("erro ao ler {rel}: {e}"),
+                },
                 Err(e) => e,
             };
             (summary, output)
@@ -1673,7 +1751,7 @@ mod tests {
         assert_eq!(plan_tools.as_array().unwrap().len(), 3);
 
         let edit_tools = tool_definitions(PermissionMode::AcceptEdits);
-        assert_eq!(edit_tools.as_array().unwrap().len(), 5);
+        assert_eq!(edit_tools.as_array().unwrap().len(), 6);
     }
 
     #[test]
