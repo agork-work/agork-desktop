@@ -218,7 +218,7 @@ export default function App() {
     salvarInboxItems(inboxItems);
   }, [inboxItems]);
 
-  // Entrega automaticamente as notas da versão na Caixa de Entrada a cada novo build.
+  // Entrega automaticamente as notas da versão na Caixa de Entrada (1 linha por versão, atualizando em builds da mesma versão).
   useEffect(() => {
     try {
       const lastSeen = localStorage.getItem("agork.lastSeenBuildId");
@@ -226,25 +226,43 @@ export default function App() {
         localStorage.setItem("agork.lastSeenBuildId", releaseNotes.buildId);
         const now = Date.now();
         const isEn = preferencias.language === "en-US";
-        const noteItem: InboxItem = {
-          id: gerarProximoInboxId(),
-          kind: "release-notes",
-          status: "completed",
-          read: false,
-          title: isEn ? `Release notes v${releaseNotes.version}` : releaseNotes.title,
-          summary: isEn
-            ? `Build generated on ${new Date(releaseNotes.builtAt).toLocaleString("en-US")}.`
-            : releaseNotes.summary,
-          body: isEn
-            ? releaseNotes.body.replace("## Notas da versão", "## Release notes").replace("### Prévia das mudanças de UI", "### UI changes preview")
-            : releaseNotes.body,
-          projectRoot: "",
-          projectName: "Agork",
-          threadId: "",
-          createdAt: now,
-          updatedAt: now,
-        };
-        setInboxItems((prev) => [noteItem, ...prev]);
+        const versionTag = `v${releaseNotes.version}`;
+        const title = isEn ? `Release notes ${versionTag}` : `Notas da versão ${versionTag}`;
+        const summary = isEn
+          ? `Build generated on ${new Date(releaseNotes.builtAt).toLocaleString("en-US")}.`
+          : releaseNotes.summary;
+        const body = isEn
+          ? releaseNotes.body
+              .replace("## Notas da versão", "## Release notes")
+              .replace("### O que mudou", "### What changed")
+              .replace("### Commits incluídos", "### Included commits")
+              .replace("### Prévia das mudanças de UI", "### UI changes preview")
+          : releaseNotes.body;
+
+        setInboxItems((prev) => {
+          // Remove duplicatas antigas da mesma versão e mantém apenas 1 entrada por versão.
+          const existing = prev.find(
+            (item) => item.kind === "release-notes" && item.title.includes(versionTag),
+          );
+          const withoutSameVersion = prev.filter(
+            (item) => !(item.kind === "release-notes" && item.title.includes(versionTag)),
+          );
+          const noteItem: InboxItem = {
+            id: existing?.id ?? gerarProximoInboxId(),
+            kind: "release-notes",
+            status: "completed",
+            read: false,
+            title,
+            summary,
+            body,
+            projectRoot: "",
+            projectName: "Agork",
+            threadId: "",
+            createdAt: existing?.createdAt ?? now,
+            updatedAt: now,
+          };
+          return [noteItem, ...withoutSameVersion];
+        });
       }
     } catch {
       // ignora erro de localStorage
@@ -1206,6 +1224,8 @@ export default function App() {
       workflowAtivo={workflowAtivo}
       skillsAtivo={skillsAtivo}
       settingsAtivo={settingsAberto}
+      sidebarAberta={sidebarAberta}
+      onAlternarSidebar={alternarSidebar}
       onAbrirInbox={() => {
         if (settingsAberto) fecharSettings();
         setInboxAtivo(true);

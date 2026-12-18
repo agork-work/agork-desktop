@@ -2,6 +2,7 @@ import { ActionIcon, Box, Indicator, Stack, Tooltip } from "@mantine/core";
 import {
   IconCode,
   IconInbox,
+  IconLayoutSidebarLeftExpand,
   IconMessage,
   IconPuzzle,
   IconRoute,
@@ -18,6 +19,8 @@ interface Props {
   workflowAtivo?: boolean;
   skillsAtivo: boolean;
   settingsAtivo?: boolean;
+  sidebarAberta?: boolean;
+  onAlternarSidebar?: () => void;
   onAbrirInbox?: () => void;
   onMudarModo: (chat: boolean) => void;
   onAbrirWorkflow?: () => void;
@@ -32,6 +35,8 @@ export function IconRail({
   workflowAtivo = false,
   skillsAtivo,
   settingsAtivo = false,
+  sidebarAberta = true,
+  onAlternarSidebar,
   onAbrirInbox,
   onMudarModo,
   onAbrirWorkflow,
@@ -114,6 +119,21 @@ export function IconRail({
       <Box w="100%" h={52} style={{ flexShrink: 0 }} data-tauri-drag-region />
 
       <Stack gap={10} align="center" pt="sm" style={{ flex: 1 }}>
+        {!sidebarAberta && !workflowAtivo && !skillsAtivo && onAlternarSidebar && (
+          <Tooltip label={t("Expandir sidebar")} position="right" withArrow>
+            <ActionIcon
+              variant="subtle"
+              color="gray"
+              onClick={onAlternarSidebar}
+              aria-label={t("Expandir sidebar")}
+              w={56}
+              h={36}
+              radius="xl"
+            >
+              <IconLayoutSidebarLeftExpand size={22} stroke={1.6} />
+            </ActionIcon>
+          </Tooltip>
+        )}
         {items.map((item) => (
           <Tooltip key={item.key} label={item.label} position="right" withArrow>
             <ActionIcon

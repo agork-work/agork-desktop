@@ -224,6 +224,17 @@ function isDescendant(agents: Agent[], candidateParentId: string, agentId: strin
   return false;
 }
 
+function formatWorkflowError(err: unknown): string {
+  if (typeof err === "string") return err;
+  if (err instanceof Error) return err.message;
+  if (err && typeof err === "object") {
+    const obj = err as { message?: unknown; code?: unknown };
+    if (typeof obj.message === "string" && obj.message.trim()) return obj.message;
+    if (typeof obj.code === "string" && obj.code.trim()) return obj.code;
+  }
+  return String(err);
+}
+
 export function PainelWorkflow({ versao = 0, onEditAgent }: Props) {
   const t = useT();
   const [agents, setAgents] = useState<Agent[]>([]);
@@ -639,7 +650,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent }: Props) {
       }).then((fn) => {
         unlisten = fn;
         void iniciarExecucao(promptText, agent.id, true, false, [], undefined, runId).catch((err) => {
-          finish(false, "", err instanceof Error ? err.message : String(err));
+          finish(false, "", formatWorkflowError(err));
         });
       });
     });
@@ -658,6 +669,9 @@ export function PainelWorkflow({ versao = 0, onEditAgent }: Props) {
   const executarTesteFluxo = async (continuar = false) => {
     const prompt = testPrompt.trim();
     if (!prompt || testing) return;
+    if (!continuar) {
+      await cancelarExecucao().catch(() => {});
+    }
     const targetContinue = continuar && lastAgentId ? agents.find((a) => a.id === lastAgentId) : null;
     const startAgents = targetContinue
       ? [targetContinue]
