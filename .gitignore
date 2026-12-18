@@ -7,6 +7,7 @@
 **/dist/
 **/.vite/
 **/.turbo/
+coverage/
 
 # Generated installers and release artifacts
 /dist/
@@ -16,12 +17,19 @@
 *.rpm
 *.msi
 *.exe
+*.tar.gz
+*.zip
 
-# Local configuration and secrets
+# Local configuration, secrets and agent state
 .env
 .env.*
 !.env.example
+*.local
+.secrets/
 .agork/
+.hallmark/
+.impeccable/
+.code-review-graph/
 
 # Logs and temporary files
 *.log
@@ -33,4 +41,3 @@
 Thumbs.db
 .idea/
 .vscode/
-.code-review-graph/
