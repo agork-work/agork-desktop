@@ -85,6 +85,23 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
   const [openRouterKey, setOpenRouterKey] = useState("");
   const [savingOpenRouterKey, setSavingOpenRouterKey] = useState(false);
   const [openAiProvider, setOpenAiProvider] = useState<OpenAiCompatibleProvider>("google-ai-studio");
+  const detectOpenAiProvider = (model: string): OpenAiCompatibleProvider => {
+    const trimmed = model.trim();
+    const known: OpenAiCompatibleProvider[] = [
+      "google-ai-studio",
+      "nvidia",
+      "zai",
+      "cloudflare",
+      "openrouter",
+      "freeai",
+      "groq",
+      "cerebras",
+    ];
+    for (const id of known) {
+      if (trimmed.startsWith(`${id}/`)) return id;
+    }
+    return "google-ai-studio";
+  };
   const [openAiBaseUrl, setOpenAiBaseUrl] = useState("https://generativelanguage.googleapis.com/v1beta/openai");
   const [openAiHasKey, setOpenAiHasKey] = useState(false);
   const [projectEnvs, setProjectEnvs] = useState<EnvironmentProfile[]>([]);
@@ -160,6 +177,7 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
     handledEditRequest.current = initialEditAgentId;
     setError(null);
     setConnector(agent.tool === "opencode" && agent.model.startsWith("openrouter/") ? "openrouter" : "opencode");
+    if (agent.tool === "openai-compatible") setOpenAiProvider(detectOpenAiProvider(agent.model));
     setDraft({ ...agent });
     onInitialEditHandled?.();
   }, [agents, initialEditAgentId, onInitialEditHandled]);
@@ -212,9 +230,15 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
         setError(t("Choose an OpenRouter model before saving this agent."));
         return;
       }
+      const normalizedModel =
+        draft.tool === "openai-compatible" && model && !model.startsWith(`${openAiProvider}/`)
+          ? `${openAiProvider}/${model}`
+          : connector === "openrouter" && !model.startsWith("openrouter/")
+            ? `openrouter/${model}`
+            : model;
       const saved = await salvarAgente({
         ...draft,
-        model: connector === "openrouter" && !model.startsWith("openrouter/") ? `openrouter/${model}` : model,
+        model: normalizedModel,
       });
       if (saved.tool === "antigravity") {
         await salvarPermissoesAntigravityAgente(saved.id, agyPermissions).catch(() => {});
@@ -283,7 +307,7 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
             <Group gap={4} wrap="nowrap" flex="0 0 auto">
               <Badge variant="light" color={agent.issues.length ? "orange" : "gray"} flex="0 0 auto">{agent.role || t("No role")}</Badge>
               <Tooltip label={t("Edit agent")}>
-                <ActionIcon variant="subtle" color="gray" aria-label={t("Edit {name}", { name: agent.name })} onClick={() => { setError(null); setConnector(agent.tool === "opencode" && agent.model.startsWith("openrouter/") ? "openrouter" : "opencode"); setDraft({ ...agent }); }} disabled={busy}><IconPencil size={16} /></ActionIcon>
+                <ActionIcon variant="subtle" color="gray" aria-label={t("Edit {name}", { name: agent.name })} onClick={() => { setError(null); setConnector(agent.tool === "opencode" && agent.model.startsWith("openrouter/") ? "openrouter" : "opencode"); if (agent.tool === "openai-compatible") setOpenAiProvider(detectOpenAiProvider(agent.model)); setDraft({ ...agent }); }} disabled={busy}><IconPencil size={16} /></ActionIcon>
               </Tooltip>
               {confirmDelete === agent.id ? (
                 <Group gap={4} wrap="nowrap">
@@ -433,7 +457,9 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
                     value={openAiProvider}
                     onChange={(value) => {
                       if (!value) return;
-                      setOpenAiProvider(value as OpenAiCompatibleProvider);
+                      const next = value as OpenAiCompatibleProvider;
+                      setOpenAiProvider(next);
+                      set("model", "");
                     }}
                     data={[
                       { value: "google-ai-studio", label: "Google AI Studio" },
