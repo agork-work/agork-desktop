@@ -942,7 +942,10 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                               size="xs"
                               label="API Key"
                               value={keyValue}
-                              onChange={(event) => setProviderKeys((prev) => ({ ...prev, [id]: event.currentTarget.value }))}
+                              onChange={(event) => {
+                                const value = event.currentTarget.value;
+                                setProviderKeys((prev) => ({ ...prev, [id]: value }));
+                              }}
                               placeholder={cfg?.hasApiKey ? "Digite uma nova API Key para atualizar" : "Cole sua API Key"}
                             />
                             <Group justify="flex-end" gap="xs" mt={4}>
@@ -1360,7 +1363,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                 ))}
               </Stack>
             )}
-            <TextInput label={t("SSH private key path")} placeholder="~/.ssh/id_ed25519" value={gitAuthConfig.sshKeyPath ?? ""} onChange={(event) => setGitAuthConfig((current) => ({ ...current, sshKeyPath: event.currentTarget.value || null }))} />
+            <TextInput label={t("SSH private key path")} placeholder="~/.ssh/id_ed25519" value={gitAuthConfig.sshKeyPath ?? ""} onChange={(event) => { const value = event.currentTarget.value; setGitAuthConfig((current) => ({ ...current, sshKeyPath: value || null })); }} />
             <Button size="xs" variant="default" onClick={() => void selecionarChaveSsh()}>{t("Choose SSH key")}</Button>
             <Text size="xs" c="dimmed">{t("Choose a private key file. Agork stores only the path and configures Git to use it; the key contents are never read or copied.")}</Text>
           </Stack>
