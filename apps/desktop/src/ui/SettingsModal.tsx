@@ -46,7 +46,7 @@ import {
 import type { Agent, AgentDefaults, Permission, Profile, ProjectInfo, Role, RtkToolStatus, Tool, ToolStatus } from "../api/types";
 import { FERRAMENTAS } from "../api/types";
 import { limparDadosAgork, lerLimiteAgentes, lerPadroesAgente, lerPerfil, listarFontesDoSistema, salvarLimiteAgentes, salvarPadroesAgente, salvarPerfil } from "../api/settings";
-import { listarAgentes, obterConfigOpenAiCompatible, salvarConfigOpenAiCompatible, statusFerramentas, verificarBillionContext, verificarIntegracoesRtk, verificarRtk, type BillionContextStatus, type OpenAiCompatibleProvider, type RtkStatus } from "../api/agents";
+import { listarAgentes, listarModelosOpenAiCompatible, obterConfigOpenAiCompatible, salvarConfigOpenAiCompatible, statusFerramentas, verificarBillionContext, verificarIntegracoesRtk, verificarRtk, type BillionContextStatus, type OpenAiCompatibleProvider, type RtkStatus } from "../api/agents";
 import {
   desconectarGitHubApp,
   escolherChaveSsh,
@@ -185,6 +185,39 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
   const [addingApiProvider, setAddingApiProvider] = useState(false);
   const [selectedApiProvider, setSelectedApiProvider] = useState<OpenAiCompatibleProvider>("google-ai-studio");
   const [disabledProviders, setDisabledProviders] = useState<string[]>(() => readStorage<string[]>("agork.disabledProviders", []));
+  const [providerHealth, setProviderHealth] = useState<Record<string, { status: "checking" | "ok" | "error"; detail?: string }>>({});
+  const [verifyingProviders, setVerifyingProviders] = useState(false);
+
+  async function verifyAllProviders() {
+    setVerifyingProviders(true);
+    const configured = apiProviders.filter((p) => providerConfigs[p.id]?.hasApiKey);
+    setProviderHealth((prev) => {
+      const next = { ...prev };
+      for (const p of configured) next[p.id] = { status: "checking" };
+      return next;
+    });
+    try {
+      await Promise.all([
+        refreshToolStatuses(),
+        ...configured.map(async ({ id }) => {
+          try {
+            const models = await listarModelosOpenAiCompatible(id);
+            setProviderHealth((prev) => ({
+              ...prev,
+              [id]: { status: "ok", detail: `${models.length} modelo(s) disponível(is)` },
+            }));
+          } catch (err) {
+            setProviderHealth((prev) => ({
+              ...prev,
+              [id]: { status: "error", detail: textoDoErro(err) },
+            }));
+          }
+        }),
+      ]);
+    } finally {
+      setVerifyingProviders(false);
+    }
+  }
 
   function toggleProviderDisabled(id: string) {
     setDisabledProviders((current) => {
@@ -786,7 +819,24 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
 
             {activeSection === "providers" && (
               <Stack gap="lg" className="settings-section">
-                <PreferenceGroup title={t("Agentes disponíveis para uso (built-in)")} description={t("Ferramentas instaladas localmente disponíveis para execução no Agork.")}>
+                <Group justify="space-between" align="center" wrap="nowrap">
+                  <Text size="xs" c={toolStatusError ? "red" : "dimmed"}>
+                    {toolStatusError
+                      ? t("Could not check installed harnesses. Try again.")
+                      : "Verifica ferramentas instaladas e a conectividade de todos os provedores configurados."}
+                  </Text>
+                  <Button
+                    size="xs"
+                    variant="default"
+                    leftSection={<IconRefresh size={14} />}
+                    loading={checkingTools || verifyingProviders}
+                    onClick={() => void verifyAllProviders()}
+                  >
+                    Verificar
+                  </Button>
+                </Group>
+
+                <PreferenceGroup title="Detectados por instalação" description="Ferramentas instaladas localmente disponíveis para execução no Agork.">
                   <Box style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 10 }}>
                     {builtInHarnesses.map(({ tool, label, executable }) => {
                       const status = toolStatuses.find((item) => item.tool === tool);
@@ -825,33 +875,15 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                       );
                     })}
                   </Box>
-                  <Group justify="space-between" mt="sm">
-                    <Text size="xs" c={toolStatusError ? "red" : "dimmed"}>{toolStatusError ? t("Could not check installed harnesses. Try again.") : t("Detection runs when Settings opens.")}</Text>
-                    <Button size="xs" variant="default" leftSection={<IconRefresh size={14} />} loading={checkingTools} onClick={refreshToolStatuses}>{t("Check again")}</Button>
-                  </Group>
                 </PreferenceGroup>
 
                 <Divider />
 
-                <PreferenceGroup title={t("Adicionar novo baseado em API")} description={t("Conecte serviços compatíveis com OpenAI usando sua própria chave de API.")}>
+                <PreferenceGroup title="Provedores configuráveis (API)" description={t("Conecte serviços compatíveis com OpenAI usando sua própria chave de API.")}>
                   <Stack gap="sm">
-                    <Group justify="space-between" align="center">
-                      <Text size="xs" c="dimmed">{t("Provedores adicionados")}</Text>
-                      <Button
-                        size="xs"
-                        leftSection={<IconPlus size={14} />}
-                        onClick={() => {
-                          const firstUnconfigured = apiProviders.find((p) => !providerConfigs[p.id]?.hasApiKey);
-                          if (firstUnconfigured) setSelectedApiProvider(firstUnconfigured.id);
-                          setAddingApiProvider((open) => !open);
-                        }}
-                      >
-                        {addingApiProvider ? t("Cancelar") : t("Adicionar")}
-                      </Button>
-                    </Group>
-
                     {addingApiProvider && (() => {
                       const id = selectedApiProvider;
+                      const providerMeta = apiProviders.find((p) => p.id === id);
                       const cfg = providerConfigs[id];
                       const keyValue = providerKeys[id] ?? "";
                       const isSaving = savingProviderId === id;
@@ -861,14 +893,9 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                       return (
                         <Paper p="sm" radius="md" withBorder>
                           <Stack gap="xs">
-                            <Select
-                              size="xs"
-                              label="Serviço de API"
-                              value={id}
-                              onChange={(value) => value && setSelectedApiProvider(value as OpenAiCompatibleProvider)}
-                              data={apiProviders.map((p) => ({ value: p.id, label: p.label }))}
-                              allowDeselect={false}
-                            />
+                            <Text size="sm" fw={600}>
+                              Configurar {providerMeta?.label ?? id}
+                            </Text>
                             {id === "cloudflare" && (
                               <TextInput
                                 size="xs"
@@ -892,7 +919,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                               label="API Key"
                               value={keyValue}
                               onChange={(event) => setProviderKeys((prev) => ({ ...prev, [id]: event.currentTarget.value }))}
-                              placeholder="Cole sua API Key"
+                              placeholder={cfg?.hasApiKey ? "Digite uma nova API Key para atualizar" : "Cole sua API Key"}
                             />
                             <Group justify="flex-end" gap="xs" mt={4}>
                               <Button size="xs" variant="default" onClick={() => setAddingApiProvider(false)}>Cancelar</Button>
@@ -913,49 +940,110 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                       );
                     })()}
 
-                    {(() => {
-                      const configuredProviders = apiProviders.filter((p) => providerConfigs[p.id]?.hasApiKey);
-                      if (configuredProviders.length === 0) {
-                        return <EmptyState text="Nenhum provedor de API adicionado ainda. Clique em Adicionar para configurar um serviço." />;
-                      }
-                      return (
-                        <Stack gap="xs">
-                          {configuredProviders.map(({ id, label }) => {
-                            const isDisabled = disabledProviders.includes(id);
-                            const isSaving = savingProviderId === id;
-                            return (
-                              <Paper key={id} p="sm" radius="md" withBorder style={{ opacity: isDisabled ? 0.6 : 1 }}>
-                                <Group justify="space-between" align="center" wrap="nowrap">
-                                  <Group gap="xs" wrap="nowrap" miw={0}>
-                                    <Text size="sm" fw={550} truncate="end">{label}</Text>
-                                    <Badge size="xs" variant="light" color={isDisabled ? "gray" : "green"}>
-                                      {isDisabled ? "Desativado" : "Ativo"}
-                                    </Badge>
-                                  </Group>
-                                  <Group gap={4} wrap="nowrap">
-                                    <Button size="compact-xs" variant="subtle" color={isDisabled ? "blue" : "gray"} onClick={() => toggleProviderDisabled(id)}>
-                                      {isDisabled ? "Ativar" : "Desativar"}
-                                    </Button>
-                                    <Tooltip label="Excluir provedor">
-                                      <ActionIcon
-                                        variant="subtle"
-                                        color="red"
-                                        size="sm"
-                                        loading={isSaving}
-                                        aria-label={`Excluir ${label}`}
-                                        onClick={() => void removeApiProvider(id)}
-                                      >
-                                        <IconTrash size={15} />
-                                      </ActionIcon>
-                                    </Tooltip>
-                                  </Group>
+                    <Box style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 10 }}>
+                      {apiProviders.map(({ id, label }) => {
+                        const configured = Boolean(providerConfigs[id]?.hasApiKey);
+                        const isDisabled = disabledProviders.includes(id);
+                        const isSaving = savingProviderId === id;
+                        const health = providerHealth[id];
+                        const badgeColor = !configured
+                          ? "gray"
+                          : isDisabled
+                            ? "gray"
+                            : health?.status === "checking"
+                              ? "gray"
+                              : health?.status === "error"
+                                ? "red"
+                                : "green";
+                        const badgeLabel = !configured
+                          ? "Não configurado"
+                          : isDisabled
+                            ? "Desativado"
+                            : health?.status === "checking"
+                              ? "Verificando…"
+                              : health?.status === "ok"
+                                ? "Conectado"
+                                : health?.status === "error"
+                                  ? "Falha"
+                                  : "Configurado";
+                        return (
+                          <Paper key={id} p="sm" radius="md" withBorder style={{ opacity: !configured || isDisabled ? 0.72 : 1 }}>
+                            <Stack gap="xs">
+                              <Group justify="space-between" wrap="nowrap" align="center" gap={6}>
+                                <Group gap={8} wrap="nowrap" miw={0}>
+                                  <Avatar size={30} radius="md" variant="light" color={configured && !isDisabled ? "blue" : "gray"}>
+                                    <IconPlug size={16} />
+                                  </Avatar>
+                                  <Text size="sm" fw={600} truncate="end">{label}</Text>
                                 </Group>
-                              </Paper>
-                            );
-                          })}
-                        </Stack>
-                      );
-                    })()}
+                                <Tooltip label={health?.detail ?? badgeLabel} disabled={!health?.detail}>
+                                  <Badge size="xs" variant="light" color={badgeColor} flex="0 0 auto">
+                                    {badgeLabel}
+                                  </Badge>
+                                </Tooltip>
+                              </Group>
+                              <Group justify="space-between" align="center" wrap="nowrap" gap={4}>
+                                <Text size="xs" c={health?.status === "error" ? "red" : "dimmed"} truncate="end">
+                                  {health?.detail ?? (configured ? "API configurada" : "Requer API Key")}
+                                </Text>
+                                <Group gap={2} wrap="nowrap">
+                                  {configured ? (
+                                    <>
+                                      <Button
+                                        size="compact-xs"
+                                        variant="subtle"
+                                        color={isDisabled ? "blue" : "gray"}
+                                        onClick={() => toggleProviderDisabled(id)}
+                                      >
+                                        {isDisabled ? "Ativar" : "Desativar"}
+                                      </Button>
+                                      <Tooltip label="Alterar chave">
+                                        <ActionIcon
+                                          variant="subtle"
+                                          color="gray"
+                                          size="xs"
+                                          aria-label={`Configurar ${label}`}
+                                          onClick={() => {
+                                            setSelectedApiProvider(id);
+                                            setAddingApiProvider(true);
+                                          }}
+                                        >
+                                          <IconKey size={13} />
+                                        </ActionIcon>
+                                      </Tooltip>
+                                      <Tooltip label="Excluir provedor">
+                                        <ActionIcon
+                                          variant="subtle"
+                                          color="red"
+                                          size="xs"
+                                          loading={isSaving}
+                                          aria-label={`Excluir ${label}`}
+                                          onClick={() => void removeApiProvider(id)}
+                                        >
+                                          <IconTrash size={13} />
+                                        </ActionIcon>
+                                      </Tooltip>
+                                    </>
+                                  ) : (
+                                    <Button
+                                      size="compact-xs"
+                                      variant="subtle"
+                                      color="blue"
+                                      onClick={() => {
+                                        setSelectedApiProvider(id);
+                                        setAddingApiProvider(true);
+                                      }}
+                                    >
+                                      Configurar
+                                    </Button>
+                                  )}
+                                </Group>
+                              </Group>
+                            </Stack>
+                          </Paper>
+                        );
+                      })}
+                    </Box>
                   </Stack>
                 </PreferenceGroup>
                 {backendError && <Alert color="red" variant="light" withCloseButton onClose={() => setBackendError(null)}>{backendError}</Alert>}
