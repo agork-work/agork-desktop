@@ -32,6 +32,7 @@ import {
   IconFolder,
   IconGitBranch,
   IconListCheck,
+  IconLayoutSidebarLeftExpand,
   IconLayoutSidebarRightCollapse,
   IconLayoutSidebarRightExpand,
   IconPaperclip,
@@ -96,6 +97,8 @@ interface Props {
   onAlternarSplit?: () => void;
   branchAtual?: string | null;
   onAbrirGit?: () => void;
+  sidebarAberta?: boolean;
+  onExpandirSidebar?: () => void;
 }
 
 interface PedidoEnfileirado { request: string; selectedAgentId?: string; chatOnly: boolean; planMode: boolean; attachments: string[]; threadId: string; runId: string }
@@ -632,7 +635,7 @@ interface AtividadeThreadSnapshot {
 
 const atividadePorThread = new Map<string, AtividadeThreadSnapshot>();
 
-export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, tasks = [], keepToolActivityInChat = true, splitAberto = false, onAlternarSplit, branchAtual = null, onAbrirGit }: Props) {
+export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, tasks = [], keepToolActivityInChat = true, splitAberto = false, onAlternarSplit, branchAtual = null, onAbrirGit, sidebarAberta = true, onExpandirSidebar }: Props) {
   const t = useT();
   const textoDoErro = useTextoDoErro();
   // O ouvinte de eventos da execução é registrado uma vez; lê o tradutor atual por aqui.
@@ -2433,6 +2436,19 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
             }}
           >
             <Group gap="xs" align="center" wrap="nowrap" miw={0} data-tauri-drag-region>
+              {!sidebarAberta && onExpandirSidebar && (
+                <Tooltip label={t("Expandir sidebar")} position="bottom" withArrow>
+                  <ActionIcon
+                    variant="subtle"
+                    color="gray"
+                    size="sm"
+                    onClick={onExpandirSidebar}
+                    aria-label={t("Expandir sidebar")}
+                  >
+                    <IconLayoutSidebarLeftExpand size={16} stroke={1.7} />
+                  </ActionIcon>
+                </Tooltip>
+              )}
               {chatOnly || !projetoAtual ? (
                 <Text size="xs" fw={600} lh={1} truncate="end">{t("Chat")}</Text>
               ) : (

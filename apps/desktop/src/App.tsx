@@ -1267,6 +1267,8 @@ export default function App() {
     <AppShell
       className="agork-shell-with-rail"
       layout="alt"
+      transitionDuration={240}
+      transitionTimingFunction="cubic-bezier(0.22, 1, 0.36, 1)"
       header={{ height: 52, collapsed: !skillEditor }}
       navbar={{
         width: preferencias.sidebarWidth,
@@ -1512,6 +1514,8 @@ export default function App() {
                   onAlternarSplit={() => alternarPainel("split")}
                   branchAtual={chatOnly ? null : branchAtual}
                   onAbrirGit={chatOnly ? undefined : () => alternarPainel("git")}
+                  sidebarAberta={sidebarAberta}
+                  onExpandirSidebar={alternarSidebar}
                 />
               </Box>
               {inboxAtivo || workflowAtivo ? null : skillsAtivo ? (
