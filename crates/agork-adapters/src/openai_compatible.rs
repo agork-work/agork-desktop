@@ -1,8 +1,8 @@
 //! Adaptador nativo para endpoints OpenAI-compatible (`/v1`).
 //!
 //! Suporta múltiplos provedores independentes (cada um com sua própria Base URL
-//! e API key no cofre do sistema): FreeLLMAPI/Custom, Google AI Studio, NVIDIA NIM,
-//! Z.ai, Cloudflare Workers AI e OpenRouter.
+//! e API key no cofre do sistema): Google AI Studio, NVIDIA NIM, Z.ai,
+//! Cloudflare Workers AI, OpenRouter, Groq e Cerebras.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -110,28 +110,15 @@ fn read_stored_config() -> StoredConfig {
     StoredConfig::default()
 }
 
-/// Lê a configuração de um provedor específico (ou `freellmapi` por padrão).
+/// Lê a configuração de um provedor específico (cada provedor usa apenas sua própria URL direta).
 pub fn load_config(provider: Option<&str>) -> OpenAiCompatibleConfig {
     let provider = normalize_provider(provider);
-    if provider == DEFAULT_PROVIDER {
-        if let Ok(env_url) = std::env::var("AGORK_OPENAI_BASE_URL") {
-            let trimmed = env_url.trim();
-            if !trimmed.is_empty() {
-                return OpenAiCompatibleConfig {
-                    provider: provider.clone(),
-                    base_url: normalize_base_url(trimmed, &provider),
-                };
-            }
-        }
-    }
     let stored = read_stored_config();
-    let saved = stored.providers.get(&provider).cloned().or_else(|| {
-        if provider == DEFAULT_PROVIDER {
-            stored.base_url.clone()
-        } else {
-            None
-        }
-    });
+    let saved = stored
+        .providers
+        .get(&provider)
+        .filter(|u| !u.to_lowercase().contains("freellm"))
+        .cloned();
     let base_url = saved
         .as_deref()
         .map(|u| normalize_base_url(u, &provider))
@@ -166,11 +153,7 @@ pub fn save_config(
 }
 
 fn secret_account_for(provider: &str) -> String {
-    if provider == DEFAULT_PROVIDER {
-        SECRET_ACCOUNT_BASE.to_string()
-    } else {
-        format!("{SECRET_ACCOUNT_BASE}:{provider}")
-    }
+    format!("{SECRET_ACCOUNT_BASE}:{provider}")
 }
 
 /// Lê a API key de um provedor no cofre do sistema (com fallback para env / chave openrouter).
