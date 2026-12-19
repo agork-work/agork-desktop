@@ -117,7 +117,12 @@ pub fn load_config(provider: Option<&str>) -> OpenAiCompatibleConfig {
     let saved = stored
         .providers
         .get(&provider)
-        .filter(|u| !u.to_lowercase().contains("freellm"))
+        .filter(|u| {
+            let lower = u.to_lowercase();
+            !lower.contains("freellm")
+                && !lower.contains("127.0.0.1:31415")
+                && !lower.contains("localhost:31415")
+        })
         .cloned();
     let base_url = saved
         .as_deref()
