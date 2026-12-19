@@ -169,15 +169,15 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
   const [toolStatusesLoaded, setToolStatusesLoaded] = useState(false);
   const [checkingTools, setCheckingTools] = useState(false);
   const [toolStatusError, setToolStatusError] = useState(false);
-  const apiProviders: { id: OpenAiCompatibleProvider; label: string }[] = [
-    { id: "google-ai-studio", label: "Google AI Studio" },
-    { id: "nvidia", label: "NVIDIA NIM" },
-    { id: "zai", label: "Z.ai (GLM)" },
-    { id: "cloudflare", label: "Cloudflare Workers AI" },
-    { id: "openrouter", label: "OpenRouter" },
-    { id: "freeai", label: "FreeAI (Free Open Models)" },
-    { id: "groq", label: "Groq" },
-    { id: "cerebras", label: "Cerebras" },
+  const apiProviders: { id: OpenAiCompatibleProvider; label: string; short: string; color: string; host: string }[] = [
+    { id: "google-ai-studio", label: "Google AI Studio", short: "G", color: "blue", host: "generativelanguage.googleapis.com" },
+    { id: "nvidia", label: "NVIDIA NIM", short: "NV", color: "green", host: "integrate.api.nvidia.com" },
+    { id: "zai", label: "Z.ai (GLM)", short: "Z", color: "violet", host: "api.z.ai" },
+    { id: "cloudflare", label: "Cloudflare Workers AI", short: "CF", color: "orange", host: "api.cloudflare.com" },
+    { id: "openrouter", label: "OpenRouter", short: "OR", color: "grape", host: "openrouter.ai" },
+    { id: "freeai", label: "FreeAI (Free Open Models)", short: "FA", color: "teal", host: "www.freeai.com" },
+    { id: "groq", label: "Groq", short: "GQ", color: "red", host: "api.groq.com" },
+    { id: "cerebras", label: "Cerebras", short: "CB", color: "cyan", host: "api.cerebras.ai" },
   ];
   const [providerConfigs, setProviderConfigs] = useState<Record<string, { baseUrl: string; hasApiKey: boolean }>>({});
   const [providerKeys, setProviderKeys] = useState<Record<string, string>>({});
@@ -837,7 +837,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                 </Group>
 
                 <PreferenceGroup title="Detectados por instalação" description="Ferramentas instaladas localmente disponíveis para execução no Agork.">
-                  <Box style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 10 }}>
+                  <Box style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: 10 }}>
                     {builtInHarnesses.map(({ tool, label, executable }) => {
                       const status = toolStatuses.find((item) => item.tool === tool);
                       const isDisabled = disabledProviders.includes(tool);
@@ -879,11 +879,27 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
 
                 <Divider />
 
-                <PreferenceGroup title="Provedores configuráveis (API)" description={t("Conecte serviços compatíveis com OpenAI usando sua própria chave de API.")}>
+                <PreferenceGroup title="Provedores configurados (API)" description={t("Conecte serviços compatíveis com OpenAI usando sua própria chave de API.")}>
                   <Stack gap="sm">
+                    <Group justify="space-between" align="center">
+                      <Text size="xs" c="dimmed">
+                        {apiProviders.filter((p) => providerConfigs[p.id]?.hasApiKey).length} provedor(es) adicionado(s)
+                      </Text>
+                      <Button
+                        size="xs"
+                        leftSection={<IconPlus size={14} />}
+                        onClick={() => {
+                          const firstUnconfigured = apiProviders.find((p) => !providerConfigs[p.id]?.hasApiKey);
+                          if (firstUnconfigured) setSelectedApiProvider(firstUnconfigured.id);
+                          setAddingApiProvider((open) => !open);
+                        }}
+                      >
+                        {addingApiProvider ? t("Cancelar") : t("Adicionar")}
+                      </Button>
+                    </Group>
+
                     {addingApiProvider && (() => {
                       const id = selectedApiProvider;
-                      const providerMeta = apiProviders.find((p) => p.id === id);
                       const cfg = providerConfigs[id];
                       const keyValue = providerKeys[id] ?? "";
                       const isSaving = savingProviderId === id;
@@ -893,9 +909,17 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                       return (
                         <Paper p="sm" radius="md" withBorder>
                           <Stack gap="xs">
-                            <Text size="sm" fw={600}>
-                              Configurar {providerMeta?.label ?? id}
-                            </Text>
+                            <Select
+                              size="xs"
+                              label="Provedor disponível"
+                              value={id}
+                              onChange={(value) => value && setSelectedApiProvider(value as OpenAiCompatibleProvider)}
+                              data={apiProviders.map((p) => ({
+                                value: p.id,
+                                label: providerConfigs[p.id]?.hasApiKey ? `${p.label} (já adicionado)` : p.label,
+                              }))}
+                              allowDeselect={false}
+                            />
                             {id === "cloudflare" && (
                               <TextInput
                                 size="xs"
@@ -940,55 +964,54 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                       );
                     })()}
 
-                    <Box style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 10 }}>
-                      {apiProviders.map(({ id, label }) => {
-                        const configured = Boolean(providerConfigs[id]?.hasApiKey);
-                        const isDisabled = disabledProviders.includes(id);
-                        const isSaving = savingProviderId === id;
-                        const health = providerHealth[id];
-                        const badgeColor = !configured
-                          ? "gray"
-                          : isDisabled
-                            ? "gray"
-                            : health?.status === "checking"
+                    {(() => {
+                      const configuredProviders = apiProviders.filter((p) => providerConfigs[p.id]?.hasApiKey);
+                      if (configuredProviders.length === 0) {
+                        return <EmptyState text="Nenhum provedor de API adicionado ainda. Clique em Adicionar para escolher um serviço disponível." />;
+                      }
+                      return (
+                        <Box style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: 10 }}>
+                          {configuredProviders.map(({ id, label, short, color, host }) => {
+                            const isDisabled = disabledProviders.includes(id);
+                            const isSaving = savingProviderId === id;
+                            const health = providerHealth[id];
+                            const badgeColor = isDisabled
                               ? "gray"
-                              : health?.status === "error"
-                                ? "red"
-                                : "green";
-                        const badgeLabel = !configured
-                          ? "Não configurado"
-                          : isDisabled
-                            ? "Desativado"
-                            : health?.status === "checking"
-                              ? "Verificando…"
-                              : health?.status === "ok"
-                                ? "Conectado"
+                              : health?.status === "checking"
+                                ? "gray"
                                 : health?.status === "error"
-                                  ? "Falha"
-                                  : "Configurado";
-                        return (
-                          <Paper key={id} p="sm" radius="md" withBorder style={{ opacity: !configured || isDisabled ? 0.72 : 1 }}>
-                            <Stack gap="xs">
-                              <Group justify="space-between" wrap="nowrap" align="center" gap={6}>
-                                <Group gap={8} wrap="nowrap" miw={0}>
-                                  <Avatar size={30} radius="md" variant="light" color={configured && !isDisabled ? "blue" : "gray"}>
-                                    <IconPlug size={16} />
-                                  </Avatar>
-                                  <Text size="sm" fw={600} truncate="end">{label}</Text>
-                                </Group>
-                                <Tooltip label={health?.detail ?? badgeLabel} disabled={!health?.detail}>
-                                  <Badge size="xs" variant="light" color={badgeColor} flex="0 0 auto">
-                                    {badgeLabel}
-                                  </Badge>
-                                </Tooltip>
-                              </Group>
-                              <Group justify="space-between" align="center" wrap="nowrap" gap={4}>
-                                <Text size="xs" c={health?.status === "error" ? "red" : "dimmed"} truncate="end">
-                                  {health?.detail ?? (configured ? "API configurada" : "Requer API Key")}
-                                </Text>
-                                <Group gap={2} wrap="nowrap">
-                                  {configured ? (
-                                    <>
+                                  ? "red"
+                                  : "green";
+                            const badgeLabel = isDisabled
+                              ? "Desativado"
+                              : health?.status === "checking"
+                                ? "Verificando…"
+                                : health?.status === "ok"
+                                  ? "Conectado"
+                                  : health?.status === "error"
+                                    ? "Falha"
+                                    : "Ativo";
+                            return (
+                              <Paper key={id} p="sm" radius="md" withBorder style={{ opacity: isDisabled ? 0.6 : 1 }}>
+                                <Stack gap="xs">
+                                  <Group justify="space-between" wrap="nowrap" align="center" gap={6}>
+                                    <Group gap={8} wrap="nowrap" miw={0}>
+                                      <Avatar size={30} radius="md" variant="light" color={isDisabled ? "gray" : color}>
+                                        <Text size="xs" fw={700}>{short}</Text>
+                                      </Avatar>
+                                      <Text size="sm" fw={600} truncate="end">{label}</Text>
+                                    </Group>
+                                    <Tooltip label={health?.detail ?? badgeLabel} disabled={!health?.detail}>
+                                      <Badge size="xs" variant="light" color={badgeColor} flex="0 0 auto">
+                                        {badgeLabel}
+                                      </Badge>
+                                    </Tooltip>
+                                  </Group>
+                                  <Group justify="space-between" align="center" wrap="nowrap" gap={4}>
+                                    <Text size="xs" c={health?.status === "error" ? "red" : "dimmed"} truncate="end">
+                                      {health?.detail ?? host}
+                                    </Text>
+                                    <Group gap={2} wrap="nowrap">
                                       <Button
                                         size="compact-xs"
                                         variant="subtle"
@@ -1002,7 +1025,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                                           variant="subtle"
                                           color="gray"
                                           size="xs"
-                                          aria-label={`Configurar ${label}`}
+                                          aria-label={`Alterar chave de ${label}`}
                                           onClick={() => {
                                             setSelectedApiProvider(id);
                                             setAddingApiProvider(true);
@@ -1023,27 +1046,15 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                                           <IconTrash size={13} />
                                         </ActionIcon>
                                       </Tooltip>
-                                    </>
-                                  ) : (
-                                    <Button
-                                      size="compact-xs"
-                                      variant="subtle"
-                                      color="blue"
-                                      onClick={() => {
-                                        setSelectedApiProvider(id);
-                                        setAddingApiProvider(true);
-                                      }}
-                                    >
-                                      Configurar
-                                    </Button>
-                                  )}
-                                </Group>
-                              </Group>
-                            </Stack>
-                          </Paper>
-                        );
-                      })}
-                    </Box>
+                                    </Group>
+                                  </Group>
+                                </Stack>
+                              </Paper>
+                            );
+                          })}
+                        </Box>
+                      );
+                    })()}
                   </Stack>
                 </PreferenceGroup>
                 {backendError && <Alert color="red" variant="light" withCloseButton onClose={() => setBackendError(null)}>{backendError}</Alert>}
