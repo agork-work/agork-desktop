@@ -2,7 +2,6 @@ import { ActionIcon, Box, Indicator, Stack, Tooltip } from "@mantine/core";
 import {
   IconCode,
   IconInbox,
-  IconLayoutSidebarLeftExpand,
   IconMessage,
   IconPuzzle,
   IconRoute,
@@ -36,7 +35,6 @@ export function IconRail({
   skillsAtivo,
   settingsAtivo = false,
   sidebarAberta = true,
-  onAlternarSidebar,
   onAbrirInbox,
   onMudarModo,
   onAbrirWorkflow,
@@ -112,28 +110,13 @@ export function IconRail({
         flexDirection: "column",
         alignItems: "center",
         background: "var(--agork-sidebar-bg)",
-        borderRight: "1px solid var(--mantine-color-default-border)",
+        borderRight: sidebarAberta ? "1px solid var(--mantine-color-default-border)" : "none",
       }}
     >
       {/* Área superior reservada aos controles de janela nativos */}
       <Box w="100%" h={52} style={{ flexShrink: 0 }} data-tauri-drag-region />
 
       <Stack gap={10} align="center" pt="sm" style={{ flex: 1 }}>
-        {!sidebarAberta && !workflowAtivo && !skillsAtivo && onAlternarSidebar && (
-          <Tooltip label={t("Expandir sidebar")} position="right" withArrow>
-            <ActionIcon
-              variant="subtle"
-              color="gray"
-              onClick={onAlternarSidebar}
-              aria-label={t("Expandir sidebar")}
-              w={56}
-              h={36}
-              radius="xl"
-            >
-              <IconLayoutSidebarLeftExpand size={22} stroke={1.6} />
-            </ActionIcon>
-          </Tooltip>
-        )}
         {items.map((item) => (
           <Tooltip key={item.key} label={item.label} position="right" withArrow>
             <ActionIcon

@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import type { FileChange, Tool } from "../api/types";
 
 export interface ToolActivityItem {
@@ -65,28 +66,53 @@ function bancoDeConversas(): Promise<IDBDatabase> {
   });
 }
 
-/** Histórico do chat de projeto, incluindo snapshots usados para reabrir diffs depois do restart. */
+/** Histórico do chat de projeto: autoritativo em `~/.agork/project-chats/`, com migração automática do IndexedDB. */
 export async function carregarMensagensProjeto(root: string): Promise<ChatMessage[]> {
-  const db = await bancoDeConversas();
-  return new Promise((resolve, reject) => {
-    const request = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME).get(root);
-    request.onsuccess = () => resolve(Array.isArray(request.result) ? request.result as ChatMessage[] : []);
-    request.onerror = () => reject(request.error);
-  });
+  let doDisco: ChatMessage[] = [];
+  try {
+    const res = await invoke<ChatMessage[]>("load_project_messages", { root });
+    if (Array.isArray(res)) doDisco = res;
+  } catch {
+    // fallback para IndexedDB
+  }
+  if (doDisco.length > 0) return doDisco;
+
+  let doIndexedDb: ChatMessage[] = [];
+  try {
+    const db = await bancoDeConversas();
+    doIndexedDb = await new Promise<ChatMessage[]>((resolve, reject) => {
+      const request = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME).get(root);
+      request.onsuccess = () => resolve(Array.isArray(request.result) ? (request.result as ChatMessage[]) : []);
+      request.onerror = () => reject(request.error);
+    });
+  } catch {
+    doIndexedDb = [];
+  }
+  if (doIndexedDb.length > 0) {
+    // Migra silenciosamente para o disco para compartilhar entre dev e produção.
+    void invoke("save_project_messages", { root, messages: doIndexedDb }).catch(() => {});
+  }
+  return doIndexedDb;
 }
 
 export async function salvarMensagensProjeto(root: string, messages: ChatMessage[]): Promise<void> {
-  const db = await bancoDeConversas();
-  await new Promise<void>((resolve, reject) => {
-    const transaction = db.transaction(STORE_NAME, "readwrite");
-    transaction.objectStore(STORE_NAME).put(messages.map((message) => ({
-      ...message,
-      avatar: message.avatar?.startsWith("data:") ? undefined : message.avatar,
-    })), root);
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = () => reject(transaction.error);
-    transaction.onabort = () => reject(transaction.error);
-  });
+  const sanitized = messages.map((message) => ({
+    ...message,
+    avatar: message.avatar?.startsWith("data:") ? undefined : message.avatar,
+  }));
+  await invoke("save_project_messages", { root, messages: sanitized });
+  try {
+    const db = await bancoDeConversas();
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction(STORE_NAME, "readwrite");
+      transaction.objectStore(STORE_NAME).put(sanitized, root);
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
+    });
+  } catch {
+    // O histórico autoritativo já foi salvo no disco.
+  }
 }
 
 export interface ChatSession {

@@ -947,7 +947,12 @@ export default function App() {
     setColorScheme(colorScheme);
     document.documentElement.dataset.agorkTheme = theme;
     document.documentElement.style.setProperty("--agork-font-family", `\"${preferencias.appFont}\", sans-serif`);
-    document.documentElement.style.setProperty("--agork-font-size", `${preferencias.appFontSize}px`);
+    const baseSize = preferencias.appFontSize;
+    document.documentElement.style.setProperty("--agork-font-size", `${baseSize}px`);
+    document.documentElement.style.setProperty("--mantine-font-size-xs", `${Math.max(10, Math.round(baseSize * 0.86))}px`);
+    document.documentElement.style.setProperty("--mantine-font-size-sm", `${baseSize}px`);
+    document.documentElement.style.setProperty("--mantine-font-size-md", `${baseSize}px`);
+    document.documentElement.style.setProperty("--mantine-font-size-lg", `${Math.round(baseSize * 1.15)}px`);
     document.documentElement.style.setProperty("--agork-terminal-font", `\"${preferencias.terminalFont}\", monospace`);
     document.documentElement.style.setProperty("--agork-terminal-font-size", `${preferencias.terminalFontSize}px`);
     window.dispatchEvent(new Event("agork:preferences-updated"));
@@ -1262,6 +1267,8 @@ export default function App() {
     <AppShell
       className="agork-shell-with-rail"
       layout="alt"
+      transitionDuration={240}
+      transitionTimingFunction="cubic-bezier(0.22, 1, 0.36, 1)"
       header={{ height: 52, collapsed: !skillEditor }}
       navbar={{
         width: preferencias.sidebarWidth,
@@ -1358,11 +1365,13 @@ export default function App() {
           onVoltar={voltarNavegacao}
           onAvancar={avancarNavegacao}
         />
-        <SidebarResizeHandle
-          side="left"
-          width={preferencias.sidebarWidth}
-          onResize={(width) => setPreferencias((atual) => ({ ...atual, sidebarWidth: Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, width)) }))}
-        />
+        {sidebarAberta && (
+          <SidebarResizeHandle
+            side="left"
+            width={preferencias.sidebarWidth}
+            onResize={(width) => setPreferencias((atual) => ({ ...atual, sidebarWidth: Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, width)) }))}
+          />
+        )}
       </AppShell.Navbar>
 
       {preferencias.sidebarSide === "right" && (
@@ -1505,6 +1514,8 @@ export default function App() {
                   onAlternarSplit={() => alternarPainel("split")}
                   branchAtual={chatOnly ? null : branchAtual}
                   onAbrirGit={chatOnly ? undefined : () => alternarPainel("git")}
+                  sidebarAberta={sidebarAberta}
+                  onExpandirSidebar={alternarSidebar}
                 />
               </Box>
               {inboxAtivo || workflowAtivo ? null : skillsAtivo ? (

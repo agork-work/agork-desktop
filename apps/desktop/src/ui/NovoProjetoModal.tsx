@@ -153,8 +153,7 @@ export function NovoProjetoModal({
       if (paths?.length) {
         setGitConfigAlterada(true);
         setChavesDisponiveis((current) => [...new Set([...current, ...paths])]);
-        setNome(projetoParaEditar?.appearance?.displayName || projetoParaEditar?.name || "");
-    setGitConfig((current) => ({
+        setGitConfig((current) => ({
           ...current,
           sshKeyPaths: [...new Set([...current.sshKeyPaths, ...paths])],
         }));
@@ -385,8 +384,7 @@ export function NovoProjetoModal({
         value={gitConfig.protocol ?? "inherit"}
         onChange={(value) => {
           setGitConfigAlterada(true);
-          setNome(projetoParaEditar?.appearance?.displayName || projetoParaEditar?.name || "");
-    setGitConfig((current) => {
+          setGitConfig((current) => {
             const protocol = value === "inherit" ? null : (value as "ssh" | "https");
             return {
               ...current,
@@ -418,8 +416,7 @@ export function NovoProjetoModal({
               value={gitConfig.sshHost}
               onChange={(sshHost) => {
                 setGitConfigAlterada(true);
-                setNome(projetoParaEditar?.appearance?.displayName || projetoParaEditar?.name || "");
-    setGitConfig((current) => ({ ...current, sshHost }));
+                setGitConfig((current) => ({ ...current, sshHost }));
               }}
             />
           )}
@@ -431,8 +428,7 @@ export function NovoProjetoModal({
               value={gitConfig.sshKeyPaths}
               onChange={(paths) => {
                 setGitConfigAlterada(true);
-                setNome(projetoParaEditar?.appearance?.displayName || projetoParaEditar?.name || "");
-    setGitConfig((current) => ({ ...current, sshKeyPaths: paths }));
+                setGitConfig((current) => ({ ...current, sshKeyPaths: paths }));
               }}
             >
               <Stack gap="xs">
@@ -459,8 +455,7 @@ export function NovoProjetoModal({
                     aria-label={t("Remove SSH key")}
                     onClick={() => {
                       setGitConfigAlterada(true);
-                      setNome(projetoParaEditar?.appearance?.displayName || projetoParaEditar?.name || "");
-    setGitConfig((current) => ({
+                      setGitConfig((current) => ({
                         ...current,
                         sshKeyPaths: current.sshKeyPaths.filter((item) => item !== path),
                       }));
@@ -487,8 +482,7 @@ export function NovoProjetoModal({
           color="red"
           onClick={() => {
             setGitConfigAlterada(true);
-            setNome(projetoParaEditar?.appearance?.displayName || projetoParaEditar?.name || "");
-    setGitConfig({ protocol: null, sshKeyPaths: [], sshHost: null });
+            setGitConfig({ protocol: null, sshKeyPaths: [], sshHost: null });
           }}
         >
           {t("Remove project Git settings")}
@@ -552,9 +546,12 @@ export function NovoProjetoModal({
                 {t("Back")}
               </Button>
             )}
-            {passo < ultimoPasso ? (
-              <Button onClick={avancar}>{t("Next")}</Button>
-            ) : (
+            {passo < ultimoPasso && (
+              <Button variant={editando ? "default" : "filled"} onClick={avancar} disabled={ocupado}>
+                {t("Next")}
+              </Button>
+            )}
+            {(editando || passo >= ultimoPasso) && (
               <Button onClick={concluir} loading={ocupado}>
                 {t(
                   editando

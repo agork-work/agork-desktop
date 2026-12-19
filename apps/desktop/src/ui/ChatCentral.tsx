@@ -32,6 +32,7 @@ import {
   IconFolder,
   IconGitBranch,
   IconListCheck,
+  IconLayoutSidebarLeftExpand,
   IconLayoutSidebarRightCollapse,
   IconLayoutSidebarRightExpand,
   IconPaperclip,
@@ -96,6 +97,8 @@ interface Props {
   onAlternarSplit?: () => void;
   branchAtual?: string | null;
   onAbrirGit?: () => void;
+  sidebarAberta?: boolean;
+  onExpandirSidebar?: () => void;
 }
 
 interface PedidoEnfileirado { request: string; selectedAgentId?: string; chatOnly: boolean; planMode: boolean; attachments: string[]; threadId: string; runId: string }
@@ -632,7 +635,7 @@ interface AtividadeThreadSnapshot {
 
 const atividadePorThread = new Map<string, AtividadeThreadSnapshot>();
 
-export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, tasks = [], keepToolActivityInChat = true, splitAberto = false, onAlternarSplit, branchAtual = null, onAbrirGit }: Props) {
+export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, tasks = [], keepToolActivityInChat = true, splitAberto = false, onAlternarSplit, branchAtual = null, onAbrirGit, sidebarAberta = true, onExpandirSidebar }: Props) {
   const t = useT();
   const textoDoErro = useTextoDoErro();
   // O ouvinte de eventos da execução é registrado uma vez; lê o tradutor atual por aqui.
@@ -1105,15 +1108,19 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
     let unlisten: (() => void) | undefined;
     let cancelado = false;
     // Texto do modelo e avisos do Agork entram na última mensagem do assistente.
-    const acrescentar = (texto: string, separador = "\n") =>
+    const acrescentar = (texto: string, separador = "\n") => {
+      const capturedActiveId = mensagemAgenteAtual.current;
+      const capturedAgentName = agenteExecucaoAtual.current;
+      const capturedThreadId = threadEmExecucao.current;
       atualizarMensagensAtuais.current((current) => {
-        const activeId = mensagemAgenteAtual.current;
+        const activeId = capturedActiveId ?? mensagemAgenteAtual.current;
+        const activeAgent = capturedAgentName ?? agenteExecucaoAtual.current;
         let activeIndex = activeId ? current.findIndex((message) => message.id === activeId) : -1;
-        if (activeIndex < 0 && agenteExecucaoAtual.current) {
+        if (activeIndex < 0 && activeAgent) {
           for (let i = current.length - 1; i >= 0; i -= 1) {
-            if (current[i].role === "assistant" && current[i].name === agenteExecucaoAtual.current && !current[i].text.trim()) {
+            if (current[i].role === "assistant" && current[i].name === activeAgent && !current[i].text.trim()) {
               activeIndex = i;
-              mensagemAgenteAtual.current = current[i].id ?? null;
+              if (!capturedActiveId) mensagemAgenteAtual.current = current[i].id ?? null;
               break;
             }
           }
@@ -1124,11 +1131,11 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
             : message);
         }
         const fallbackThreadId = !chatOnlyAtual.current
-          ? (threadEmExecucao.current ?? [...current].reverse().find((m) => m.role === "user" && !m.threadId)?.id ?? [...current].reverse().find((m) => m.threadId)?.threadId)
-          : threadEmExecucao.current ?? undefined;
+          ? (capturedThreadId ?? threadEmExecucao.current ?? [...current].reverse().find((m) => m.role === "user" && !m.threadId)?.id ?? [...current].reverse().find((m) => m.threadId)?.threadId)
+          : capturedThreadId ?? threadEmExecucao.current ?? undefined;
         if (!chatOnlyAtual.current && !fallbackThreadId) return current;
         const newId = crypto.randomUUID();
-        mensagemAgenteAtual.current = newId;
+        if (!capturedActiveId) mensagemAgenteAtual.current = newId;
         return [
           ...current,
           {
@@ -1136,10 +1143,11 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
             threadId: fallbackThreadId,
             role: "assistant",
             text: texto,
-            name: agenteExecucaoAtual.current ?? "Agork",
+            name: activeAgent ?? "Agork",
           },
         ];
       });
+    };
     let deltasPendentes = "";
     let textoDeltaDoAgente = "";
     let frameDelta: number | null = null;
@@ -2433,6 +2441,19 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
             }}
           >
             <Group gap="xs" align="center" wrap="nowrap" miw={0} data-tauri-drag-region>
+              {!sidebarAberta && onExpandirSidebar && (
+                <Tooltip label={t("Expandir sidebar")} position="bottom" withArrow>
+                  <ActionIcon
+                    variant="subtle"
+                    color="gray"
+                    size="sm"
+                    onClick={onExpandirSidebar}
+                    aria-label={t("Expandir sidebar")}
+                  >
+                    <IconLayoutSidebarLeftExpand size={16} stroke={1.7} />
+                  </ActionIcon>
+                </Tooltip>
+              )}
               {chatOnly || !projetoAtual ? (
                 <Text size="xs" fw={600} lh={1} truncate="end">{t("Chat")}</Text>
               ) : (

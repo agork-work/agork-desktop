@@ -4,6 +4,7 @@ use std::process::Command;
 
 use crate::erro::ErroApp;
 
+#[cfg(any(target_os = "macos", test))]
 fn escape_applescript(input: &str) -> String {
     input
         .replace('\\', "\\\\")

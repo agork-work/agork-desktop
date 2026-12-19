@@ -287,21 +287,22 @@ fn parse_worktree_porcelain(raw: &str, main_root: &Path) -> Vec<TaskWorktreeInfo
     let mut cur_head = String::new();
     let mut cur_branch = String::new();
 
-    let flush = |out: &mut Vec<TaskWorktreeInfo>, p: &mut String, h: &mut String, b: &mut String| {
-        if !p.is_empty() {
-            let is_main = fs::canonicalize(&*p)
-                .ok()
-                .zip(fs::canonicalize(main_root).ok())
-                .map(|(a, b)| a == b)
-                .unwrap_or(false);
-            out.push(TaskWorktreeInfo {
-                path: std::mem::take(p),
-                head: std::mem::take(h),
-                branch: std::mem::take(b),
-                is_main,
-            });
-        }
-    };
+    let flush =
+        |out: &mut Vec<TaskWorktreeInfo>, p: &mut String, h: &mut String, b: &mut String| {
+            if !p.is_empty() {
+                let is_main = fs::canonicalize(&*p)
+                    .ok()
+                    .zip(fs::canonicalize(main_root).ok())
+                    .map(|(a, b)| a == b)
+                    .unwrap_or(false);
+                out.push(TaskWorktreeInfo {
+                    path: std::mem::take(p),
+                    head: std::mem::take(h),
+                    branch: std::mem::take(b),
+                    is_main,
+                });
+            }
+        };
 
     for line in raw.lines() {
         let trimmed = line.trim();
@@ -340,7 +341,12 @@ pub fn list_task_worktrees(project_root: String) -> Result<Vec<TaskWorktreeInfo>
         .args(["worktree", "list", "--porcelain"])
         .current_dir(&root)
         .output()
-        .map_err(|e| ErroApp::new("dev_harness.git_failed", format!("falha ao listar worktrees: {e}")))?;
+        .map_err(|e| {
+            ErroApp::new(
+                "dev_harness.git_failed",
+                format!("falha ao listar worktrees: {e}"),
+            )
+        })?;
     if !out.status.success() {
         return Err(ErroApp::new(
             "dev_harness.git_failed",
@@ -377,10 +383,7 @@ pub fn create_task_worktree(
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("project");
-    let wt_base = root
-        .parent()
-        .unwrap_or(&root)
-        .join(".agork-worktrees");
+    let wt_base = root.parent().unwrap_or(&root).join(".agork-worktrees");
     fs::create_dir_all(&wt_base).map_err(|e| {
         ErroApp::new(
             "dev_harness.worktree_dir",
@@ -395,7 +398,12 @@ pub fn create_task_worktree(
         .args(["worktree", "add", "-b", clean_branch, &wt_str])
         .current_dir(&root)
         .output()
-        .map_err(|e| ErroApp::new("dev_harness.git_failed", format!("falha ao criar worktree: {e}")))?;
+        .map_err(|e| {
+            ErroApp::new(
+                "dev_harness.git_failed",
+                format!("falha ao criar worktree: {e}"),
+            )
+        })?;
 
     if !out.status.success() {
         let retry = Command::new("git")
@@ -403,7 +411,10 @@ pub fn create_task_worktree(
             .current_dir(&root)
             .output()
             .map_err(|e| {
-                ErroApp::new("dev_harness.git_failed", format!("falha ao anexar worktree: {e}"))
+                ErroApp::new(
+                    "dev_harness.git_failed",
+                    format!("falha ao anexar worktree: {e}"),
+                )
             })?;
         if !retry.status.success() {
             return Err(ErroApp::new(
@@ -422,10 +433,7 @@ pub fn create_task_worktree(
 }
 
 #[tauri::command]
-pub fn remove_task_worktree(
-    project_root: String,
-    worktree_path: String,
-) -> Result<(), ErroApp> {
+pub fn remove_task_worktree(project_root: String, worktree_path: String) -> Result<(), ErroApp> {
     let root = PathBuf::from(project_root.trim());
     let target = PathBuf::from(worktree_path.trim());
     if !root.is_dir() {
@@ -449,7 +457,12 @@ pub fn remove_task_worktree(
         .args(["worktree", "remove", "--force", worktree_path.trim()])
         .current_dir(&root)
         .output()
-        .map_err(|e| ErroApp::new("dev_harness.git_failed", format!("falha ao remover worktree: {e}")))?;
+        .map_err(|e| {
+            ErroApp::new(
+                "dev_harness.git_failed",
+                format!("falha ao remover worktree: {e}"),
+            )
+        })?;
     if !out.status.success() {
         return Err(ErroApp::new(
             "dev_harness.git_failed",

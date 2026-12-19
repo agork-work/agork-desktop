@@ -46,7 +46,7 @@
   padding: 0 0 16px;
 }
 
-.chat-formatted { min-width: 0; font-size: var(--mantine-font-size-sm); line-height: 1.5; overflow-wrap: break-word; word-break: normal; }
+.chat-formatted { min-width: 0; font-size: var(--agork-font-size, 14px); line-height: 1.5; overflow-wrap: break-word; word-break: normal; }
 .chat-formatted > :first-child { margin-top: 0; }
 .chat-formatted > :last-child { margin-bottom: 0; }
 .chat-formatted p { margin: 0 0 0.45em; }
@@ -142,7 +142,7 @@
 }
 
 .chat-message--user .chat-message__bubble {
-  background: light-dark(#2e3035, #343840);
+  background: light-dark(#2e3035, color-mix(in srgb, var(--mantine-color-body) 68%, black));
   color: #f8f9fa;
 }
 

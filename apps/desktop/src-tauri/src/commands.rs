@@ -93,6 +93,59 @@ pub fn save_chat_history(history: serde_json::Value) -> Result<(), ErroApp> {
     fs::rename(&temporary, &path).map_err(erro_interno)
 }
 
+fn arquivo_de_historico_de_projeto(root: &str) -> Option<PathBuf> {
+    let base = arquivo_de_historico_de_chat()?.parent()?.to_path_buf();
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in root.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    Some(base.join("project-chats").join(format!("{hash:016x}.json")))
+}
+
+/// Restaura do disco o histórico de mensagens de um projeto (compartilhado entre dev e produção).
+#[tauri::command]
+pub fn load_project_messages(root: String) -> Result<serde_json::Value, ErroApp> {
+    let Some(path) = arquivo_de_historico_de_projeto(&root) else {
+        return Err(ErroApp::new(
+            "history.load_failed",
+            "HOME não está definido",
+        ));
+    };
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(erro_interno),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(serde_json::Value::Array(Vec::new()))
+        }
+        Err(error) => Err(erro_interno(error)),
+    }
+}
+
+/// Persiste o histórico de mensagens de um projeto por gravação atômica em `~/.agork/project-chats/`.
+#[tauri::command]
+pub fn save_project_messages(root: String, messages: serde_json::Value) -> Result<(), ErroApp> {
+    if !messages.is_array() {
+        return Err(ErroApp::new(
+            "history.save_failed",
+            "formato de histórico inválido",
+        ));
+    }
+    let Some(path) = arquivo_de_historico_de_projeto(&root) else {
+        return Err(ErroApp::new(
+            "history.save_failed",
+            "HOME não está definido",
+        ));
+    };
+    let parent = path
+        .parent()
+        .ok_or_else(|| ErroApp::new("history.save_failed", "caminho inválido"))?;
+    fs::create_dir_all(parent).map_err(erro_interno)?;
+    let temporary = path.with_extension("json.tmp");
+    let bytes = serde_json::to_vec(&messages).map_err(erro_interno)?;
+    fs::write(&temporary, bytes).map_err(erro_interno)?;
+    fs::rename(&temporary, &path).map_err(erro_interno)
+}
+
 /// Abre links web do chat no navegador padrão, limitando a entrada a HTTP/HTTPS.
 #[tauri::command]
 pub fn open_external_url(url: String) -> Result<(), ErroApp> {
@@ -2332,41 +2385,46 @@ pub fn save_project_appearance(
     state: State<'_, AppState>,
     appearance: Option<agork_core::ProjectAppearance>,
 ) -> Result<ProjectInfoDto, ErroApp> {
-    let mut project = bloquear(&state.project)?;
-    let project = project
-        .as_mut()
-        .ok_or_else(|| ErroApp::new("project.none_open", "abra um projeto primeiro"))?;
-    if let Some(appearance) = appearance.as_ref() {
-        if ![
-            "folder",
-            "code",
-            "device",
-            "globe",
-            "database",
-            "palette",
-            "rocket",
-            "briefcase",
-        ]
-        .contains(&appearance.icon.as_str())
-        {
-            return Err(ErroApp::new(
-                "project.appearance_icon_invalid",
-                "ícone de projeto inválido",
-            ));
+    let info = {
+        let mut project = bloquear(&state.project)?;
+        let project = project
+            .as_mut()
+            .ok_or_else(|| ErroApp::new("project.none_open", "abra um projeto primeiro"))?;
+        if let Some(appearance) = appearance.as_ref() {
+            if ![
+                "folder",
+                "code",
+                "device",
+                "globe",
+                "database",
+                "palette",
+                "rocket",
+                "briefcase",
+            ]
+            .contains(&appearance.icon.as_str())
+            {
+                return Err(ErroApp::new(
+                    "project.appearance_icon_invalid",
+                    "ícone de projeto inválido",
+                ));
+            }
+            if ![
+                "blue", "cyan", "grape", "green", "orange", "pink", "red", "teal", "violet",
+                "yellow",
+            ]
+            .contains(&appearance.color.as_str())
+            {
+                return Err(ErroApp::new(
+                    "project.appearance_color_invalid",
+                    "cor de projeto inválida",
+                ));
+            }
         }
-        if ![
-            "blue", "cyan", "grape", "green", "orange", "pink", "red", "teal", "violet", "yellow",
-        ]
-        .contains(&appearance.color.as_str())
-        {
-            return Err(ErroApp::new(
-                "project.appearance_color_invalid",
-                "cor de projeto inválida",
-            ));
-        }
-    }
-    project.save_appearance(appearance).map_err(ErroApp::from)?;
-    Ok(info_do_projeto(project))
+        project.save_appearance(appearance).map_err(ErroApp::from)?;
+        info_do_projeto(project)
+    };
+    registrar_recente(&state, &info)?;
+    Ok(info)
 }
 
 #[tauri::command]
