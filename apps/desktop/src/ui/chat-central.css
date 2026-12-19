@@ -142,7 +142,7 @@
 }
 
 .chat-message--user .chat-message__bubble {
-  background: light-dark(#2e3035, #343840);
+  background: light-dark(#2e3035, color-mix(in srgb, var(--mantine-color-body) 68%, black));
   color: #f8f9fa;
 }
 

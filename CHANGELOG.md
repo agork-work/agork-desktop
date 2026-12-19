@@ -4,6 +4,11 @@ Todas as alterações relevantes do **Agork Desktop** são registradas neste arq
 
 O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill/agork-workflow/SKILL.md`).
 
+## [v0.4.1] - 2026-12-19
+
+### Corrigido
+- Escurecido o background da bolha de mensagem do usuário nos temas escuros para melhorar o contraste e a legibilidade do texto (#2).
+
 ## [v0.4.0] - 2026-12-18
 
 ### Adicionado
