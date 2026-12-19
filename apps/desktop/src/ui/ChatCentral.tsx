@@ -1108,15 +1108,19 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
     let unlisten: (() => void) | undefined;
     let cancelado = false;
     // Texto do modelo e avisos do Agork entram na última mensagem do assistente.
-    const acrescentar = (texto: string, separador = "\n") =>
+    const acrescentar = (texto: string, separador = "\n") => {
+      const capturedActiveId = mensagemAgenteAtual.current;
+      const capturedAgentName = agenteExecucaoAtual.current;
+      const capturedThreadId = threadEmExecucao.current;
       atualizarMensagensAtuais.current((current) => {
-        const activeId = mensagemAgenteAtual.current;
+        const activeId = capturedActiveId ?? mensagemAgenteAtual.current;
+        const activeAgent = capturedAgentName ?? agenteExecucaoAtual.current;
         let activeIndex = activeId ? current.findIndex((message) => message.id === activeId) : -1;
-        if (activeIndex < 0 && agenteExecucaoAtual.current) {
+        if (activeIndex < 0 && activeAgent) {
           for (let i = current.length - 1; i >= 0; i -= 1) {
-            if (current[i].role === "assistant" && current[i].name === agenteExecucaoAtual.current && !current[i].text.trim()) {
+            if (current[i].role === "assistant" && current[i].name === activeAgent && !current[i].text.trim()) {
               activeIndex = i;
-              mensagemAgenteAtual.current = current[i].id ?? null;
+              if (!capturedActiveId) mensagemAgenteAtual.current = current[i].id ?? null;
               break;
             }
           }
@@ -1127,11 +1131,11 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
             : message);
         }
         const fallbackThreadId = !chatOnlyAtual.current
-          ? (threadEmExecucao.current ?? [...current].reverse().find((m) => m.role === "user" && !m.threadId)?.id ?? [...current].reverse().find((m) => m.threadId)?.threadId)
-          : threadEmExecucao.current ?? undefined;
+          ? (capturedThreadId ?? threadEmExecucao.current ?? [...current].reverse().find((m) => m.role === "user" && !m.threadId)?.id ?? [...current].reverse().find((m) => m.threadId)?.threadId)
+          : capturedThreadId ?? threadEmExecucao.current ?? undefined;
         if (!chatOnlyAtual.current && !fallbackThreadId) return current;
         const newId = crypto.randomUUID();
-        mensagemAgenteAtual.current = newId;
+        if (!capturedActiveId) mensagemAgenteAtual.current = newId;
         return [
           ...current,
           {
@@ -1139,10 +1143,11 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
             threadId: fallbackThreadId,
             role: "assistant",
             text: texto,
-            name: agenteExecucaoAtual.current ?? "Agork",
+            name: activeAgent ?? "Agork",
           },
         ];
       });
+    };
     let deltasPendentes = "";
     let textoDeltaDoAgente = "";
     let frameDelta: number | null = null;

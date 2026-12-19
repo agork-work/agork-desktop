@@ -12,6 +12,7 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 - Persistência do histórico de mensagens de projeto em disco (`~/.agork/project-chats/`) com migração automática do IndexedDB, evitando divergência entre dev e produção.
 - Padronização do tamanho de fonte na área de projetos e sidebar seguindo a configuração de Settings (`--agork-font-size`).
 - Remoção do botão duplicado de expandir sidebar do `IconRail` (mantido no topo à esquerda do projeto) e ocultação do separador vertical quando a sidebar está recolhida.
+- Corrigida race condition no final do streaming de respostas que podia quebrar o último trecho da mensagem do agente em uma nova bolha atribuída ao "Agork".
 
 ## [v0.4.0] - 2026-12-18
 
