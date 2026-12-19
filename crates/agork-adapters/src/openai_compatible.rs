@@ -259,22 +259,14 @@ fn fallback_models_for(provider: &str) -> &'static [&'static str] {
             "google/gemini-2.5-flash",
             "deepseek/deepseek-r1:free",
         ],
-        "freeai" => &[
-            "auto/coding:free",
-            "auto/reasoning:free",
-            "auto/fast:free",
-        ],
+        "freeai" => &["auto/coding:free", "auto/reasoning:free", "auto/fast:free"],
         "groq" => &[
             "llama-3.3-70b-versatile",
             "llama-3.1-8b-instant",
             "qwen/qwen3-32b",
             "openai/gpt-oss-120b",
         ],
-        "cerebras" => &[
-            "llama-3.3-70b",
-            "qwen-3-32b",
-            "llama3.1-8b",
-        ],
+        "cerebras" => &["llama-3.3-70b", "qwen-3-32b", "llama3.1-8b"],
         _ => &[],
     }
 }
@@ -1144,11 +1136,18 @@ fn execute_tool(
 ) -> (String, String) {
     match name {
         "search_code" => {
-            let query = args.get("query").and_then(Value::as_str).unwrap_or("").trim();
+            let query = args
+                .get("query")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
             let rel = args.get("path").and_then(Value::as_str).unwrap_or(".");
             let summary = format!("buscar '{query}' em {rel}");
             if query.is_empty() {
-                return (summary, "erro: informe 'query' para buscar no código".to_string());
+                return (
+                    summary,
+                    "erro: informe 'query' para buscar no código".to_string(),
+                );
             }
             let target = match resolve_inside(working_dir, rel) {
                 Ok(p) => p,
@@ -1203,8 +1202,14 @@ fn execute_tool(
         }
         "read_file" => {
             let rel = args.get("path").and_then(Value::as_str).unwrap_or("");
-            let start_line = args.get("start_line").and_then(Value::as_u64).map(|n| n as usize);
-            let end_line = args.get("end_line").and_then(Value::as_u64).map(|n| n as usize);
+            let start_line = args
+                .get("start_line")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize);
+            let end_line = args
+                .get("end_line")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize);
             let summary = match (start_line, end_line) {
                 (Some(s), Some(e)) => format!("ler {rel} (L{s}-L{e})"),
                 (Some(s), None) => format!("ler {rel} (a partir de L{s})"),
@@ -1242,7 +1247,10 @@ fn execute_tool(
         "edit_file" => {
             let rel = args.get("path").and_then(Value::as_str).unwrap_or("");
             let target = args.get("target").and_then(Value::as_str).unwrap_or("");
-            let replacement = args.get("replacement").and_then(Value::as_str).unwrap_or("");
+            let replacement = args
+                .get("replacement")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let summary = format!("editar {rel}");
             if permission == PermissionMode::Plan {
                 return (summary, "bloqueado no modo Plan".to_string());
@@ -1259,7 +1267,9 @@ fn execute_tool(
                         } else {
                             let updated = content.replace(target, replacement);
                             match fs::write(&path, &updated) {
-                                Ok(()) => format!("ok: {count} substituição(ões) aplicada(s) em {rel}"),
+                                Ok(()) => {
+                                    format!("ok: {count} substituição(ões) aplicada(s) em {rel}")
+                                }
                                 Err(e) => format!("erro ao gravar {rel}: {e}"),
                             }
                         }
