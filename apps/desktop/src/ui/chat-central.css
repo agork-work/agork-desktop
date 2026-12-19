@@ -46,7 +46,7 @@
   padding: 0 0 16px;
 }
 
-.chat-formatted { min-width: 0; font-size: var(--mantine-font-size-sm); line-height: 1.5; overflow-wrap: break-word; word-break: normal; }
+.chat-formatted { min-width: 0; font-size: var(--agork-font-size, 14px); line-height: 1.5; overflow-wrap: break-word; word-break: normal; }
 .chat-formatted > :first-child { margin-top: 0; }
 .chat-formatted > :last-child { margin-bottom: 0; }
 .chat-formatted p { margin: 0 0 0.45em; }

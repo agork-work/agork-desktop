@@ -113,6 +113,8 @@ fn main() {
             commands::create_project,
             commands::save_project_git_config,
             commands::save_project_appearance,
+            commands::load_project_messages,
+            commands::save_project_messages,
             commands::list_mcp_servers,
             commands::save_mcp_servers,
             commands::pick_folder,
