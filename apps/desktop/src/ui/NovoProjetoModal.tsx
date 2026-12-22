@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   ActionIcon,
   Alert,
+  Badge,
   Button,
   Checkbox,
   ColorSwatch,
@@ -38,7 +39,15 @@ import {
   salvarAparenciaProjeto,
   salvarConfiguracaoGitProjeto,
 } from "../api/project";
-import { escolherChaveSsh, lerConfiguracaoGit, type SshProfile } from "../api/git";
+import {
+  desconectarGitHubApp,
+  escolherChaveSsh,
+  lerConfiguracaoGit,
+  statusGitHubApp,
+  type GitHubAppStatus,
+  type SshProfile,
+} from "../api/git";
+import { GitHubConnectModal } from "./GitHubConnectModal";
 import type { ProjectAppearance, ProjectGitConfig, ProjectInfo } from "../api/types";
 import { useT, useTextoDoErro } from "./i18n";
 
@@ -88,6 +97,26 @@ export function NovoProjetoModal({
   const [pastaPai, setPastaPai] = useState<string | null>(null);
   const [erro, setErro] = useState<string | null>(null);
   const [ocupado, setOcupado] = useState(false);
+  const [githubStatus, setGithubStatus] = useState<GitHubAppStatus | null>(null);
+  const [githubModalAberto, setGithubModalAberto] = useState(false);
+
+  useEffect(() => {
+    if (!aberto || !projetoParaEditar?.root) {
+      setGithubStatus(null);
+      return;
+    }
+    let ativo = true;
+    void statusGitHubApp(projetoParaEditar.root)
+      .then((status) => {
+        if (ativo) setGithubStatus(status);
+      })
+      .catch(() => {
+        if (ativo) setGithubStatus(null);
+      });
+    return () => {
+      ativo = false;
+    };
+  }, [aberto, projetoParaEditar?.root]);
   const [gitConfig, setGitConfig] = useState<ProjectGitConfig>({
     protocol: null,
     sshKeyPaths: [],
@@ -488,6 +517,43 @@ export function NovoProjetoModal({
           {t("Remove project Git settings")}
         </Button>
       )}
+      {editando && projetoParaEditar && (
+        <Paper p="sm" radius="md" withBorder mt="xs">
+          <Group justify="space-between" align="center" wrap="nowrap" gap="sm">
+            <Stack gap={2} style={{ minWidth: 0 }}>
+              <Group gap="xs">
+                <Text size="sm" fw={550}>GitHub (Conta do projeto)</Text>
+                <Badge size="xs" variant="light" color={githubStatus?.connected ? "green" : "gray"}>
+                  {githubStatus?.connected ? "Conectado" : "Não conectado"}
+                </Badge>
+              </Group>
+              <Text size="xs" c="dimmed" truncate="end">
+                {githubStatus?.connected
+                  ? `@${githubStatus.login}${githubStatus.name ? ` · ${githubStatus.name}` : ""}`
+                  : "Conecte uma conta GitHub específica para este projeto."}
+              </Text>
+            </Stack>
+            <Group gap="xs" wrap="nowrap">
+              {githubStatus?.connected && (
+                <Button
+                  size="xs"
+                  variant="subtle"
+                  color="red"
+                  onClick={async () => {
+                    await desconectarGitHubApp(projetoParaEditar.root);
+                    setGithubStatus(await statusGitHubApp(projetoParaEditar.root).catch(() => null));
+                  }}
+                >
+                  Desconectar
+                </Button>
+              )}
+              <Button size="xs" variant="light" onClick={() => setGithubModalAberto(true)}>
+                {githubStatus?.connected ? "Trocar conta" : "Conectar"}
+              </Button>
+            </Group>
+          </Group>
+        </Paper>
+      )}
     </Stack>
   );
 
@@ -565,6 +631,15 @@ export function NovoProjetoModal({
           </Group>
         </Group>
       </Stack>
+      {projetoParaEditar && (
+        <GitHubConnectModal
+          opened={githubModalAberto}
+          onClose={() => setGithubModalAberto(false)}
+          projectPath={projetoParaEditar.root}
+          projectName={projetoParaEditar.name}
+          onConnected={(status) => setGithubStatus(status)}
+        />
+      )}
     </Modal>
   );
 }

@@ -12,6 +12,41 @@ const SECRET_CLIENT_ID_KEY: &str = "github_agork_client_id";
 const DEFAULT_OAUTH_CLIENT_ID: &str = "Ov23liHC7SVqJe2Yj18r";
 const USER_AGENT: &str = "Agork-Desktop/0.1";
 
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn token_key_for_project(project_path: Option<&str>) -> String {
+    let Some(raw) = project_path else {
+        return SECRET_TOKEN_KEY.to_string();
+    };
+    let normalized = raw.trim().trim_end_matches(['/', '\\']);
+    if normalized.is_empty() {
+        return SECRET_TOKEN_KEY.to_string();
+    }
+    format!(
+        "{SECRET_TOKEN_KEY}:proj:{:016x}",
+        fnv1a_64(normalized.as_bytes())
+    )
+}
+
+fn active_project_path(state: &AppState) -> Option<String> {
+    let guard = bloquear(&state.project).ok()?;
+    guard.as_ref().map(|p| p.root.to_string_lossy().to_string())
+}
+
+fn resolve_project_path(state: &AppState, project_path: Option<String>) -> Option<String> {
+    project_path
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| active_project_path(state))
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubAppStatusDto {
@@ -100,13 +135,47 @@ pub struct GitSubRepoDto {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GitHubWorkflowRunDto {
+    pub id: u64,
+    pub name: String,
+    pub display_title: Option<String>,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub head_branch: Option<String>,
+    pub event: Option<String>,
+    pub url: String,
+    pub updated_at: Option<String>,
+    pub run_number: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GitHubDashboardDto {
     pub repository: GitHubRepositoryDto,
     pub branch: Option<String>,
     pub commits_count: Option<u64>,
     pub issues: Vec<GitHubIssueDto>,
-    pub runs: Vec<serde_json::Value>,
+    pub runs: Vec<GitHubWorkflowRunDto>,
     pub pull_requests: Vec<GitHubPullRequestDto>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GhWorkflowRunsResponse {
+    workflow_runs: Vec<GhWorkflowRunItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GhWorkflowRunItem {
+    id: u64,
+    name: Option<String>,
+    display_title: Option<String>,
+    status: Option<String>,
+    conclusion: Option<String>,
+    head_branch: Option<String>,
+    event: Option<String>,
+    html_url: String,
+    updated_at: Option<String>,
+    run_number: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -409,9 +478,14 @@ pub fn github_list_subrepos(state: State<'_, AppState>) -> Result<Vec<GitSubRepo
 }
 
 #[tauri::command]
-pub async fn github_app_status() -> Result<GitHubAppStatusDto, ErroApp> {
+pub async fn github_app_status(
+    state: State<'_, AppState>,
+    project_path: Option<String>,
+) -> Result<GitHubAppStatusDto, ErroApp> {
     let client_id = saved_client_id();
-    let Ok(token) = get_api_key(SECRET_TOKEN_KEY) else {
+    let effective_path = resolve_project_path(&state, project_path);
+    let token_key = token_key_for_project(effective_path.as_deref());
+    let Ok(token) = get_api_key(&token_key) else {
         return Ok(GitHubAppStatusDto {
             connected: false,
             login: None,
@@ -449,7 +523,11 @@ pub async fn github_app_status() -> Result<GitHubAppStatusDto, ErroApp> {
 }
 
 #[tauri::command]
-pub async fn github_app_save_token(token: String) -> Result<GitHubAppStatusDto, ErroApp> {
+pub async fn github_app_save_token(
+    state: State<'_, AppState>,
+    token: String,
+    project_path: Option<String>,
+) -> Result<GitHubAppStatusDto, ErroApp> {
     let trimmed = token.trim();
     if trimmed.is_empty() {
         return Err(ErroApp::new(
@@ -458,7 +536,9 @@ pub async fn github_app_save_token(token: String) -> Result<GitHubAppStatusDto, 
         ));
     }
     let user = fetch_user(trimmed).await?;
-    set_api_key(SECRET_TOKEN_KEY, trimmed)
+    let effective_path = resolve_project_path(&state, project_path);
+    let token_key = token_key_for_project(effective_path.as_deref());
+    set_api_key(&token_key, trimmed)
         .map_err(|e| ErroApp::interno(format!("falha ao salvar token: {e}")))?;
     Ok(GitHubAppStatusDto {
         connected: true,
@@ -508,8 +588,10 @@ pub async fn github_app_start_device_flow(
 
 #[tauri::command]
 pub async fn github_app_poll_device_flow(
+    state: State<'_, AppState>,
     client_id: String,
     device_code: String,
+    project_path: Option<String>,
 ) -> Result<GitHubDeviceFlowPollDto, ErroApp> {
     let resolved_client_id = if client_id.trim().is_empty() {
         DEFAULT_OAUTH_CLIENT_ID
@@ -535,7 +617,7 @@ pub async fn github_app_poll_device_flow(
         .map_err(|e| ErroApp::interno(format!("resposta inválida do GitHub OAuth: {e}")))?;
 
     if let Some(token) = data.access_token {
-        let account = github_app_save_token(token).await?;
+        let account = github_app_save_token(state, token, project_path).await?;
         return Ok(GitHubDeviceFlowPollDto {
             status: "authorized".to_string(),
             message: None,
@@ -573,8 +655,13 @@ pub async fn github_app_poll_device_flow(
 }
 
 #[tauri::command]
-pub fn github_app_disconnect() -> Result<(), ErroApp> {
-    delete_api_key(SECRET_TOKEN_KEY)
+pub fn github_app_disconnect(
+    state: State<'_, AppState>,
+    project_path: Option<String>,
+) -> Result<(), ErroApp> {
+    let effective_path = resolve_project_path(&state, project_path);
+    let token_key = token_key_for_project(effective_path.as_deref());
+    delete_api_key(&token_key)
         .map_err(|e| ErroApp::interno(format!("falha ao desconectar GitHub: {e}")))?;
     Ok(())
 }
@@ -755,14 +842,16 @@ pub async fn github_app_dashboard(
     state: State<'_, AppState>,
     subrepo_path: Option<String>,
 ) -> Result<GitHubDashboardDto, ErroApp> {
-    let token = get_api_key(SECRET_TOKEN_KEY)
+    let project_root = active_project_path(&state);
+    let token_key = token_key_for_project(project_root.as_deref());
+    let token = get_api_key(&token_key)
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
             ErroApp::new(
                 "github",
-                "GitHub não conectado no Agork. Conecte sua conta em Configurações → Tools.",
+                "GitHub não conectado para este projeto. Conecte uma conta do GitHub para este projeto.",
             )
         })?;
 
@@ -793,6 +882,12 @@ pub async fn github_app_dashboard(
         .await;
     let tags_resp = client
         .get(format!("{base}/tags?per_page=1"))
+        .header("Accept", "application/vnd.github+json")
+        .bearer_auth(&token)
+        .send()
+        .await;
+    let runs_resp = client
+        .get(format!("{base}/actions/runs?per_page=25"))
         .header("Accept", "application/vnd.github+json")
         .bearer_auth(&token)
         .send()
@@ -876,6 +971,31 @@ pub async fn github_app_dashboard(
         _ => Vec::new(),
     };
 
+    let runs = match runs_resp {
+        Ok(r) if r.status().is_success() => r
+            .json::<GhWorkflowRunsResponse>()
+            .await
+            .map(|res| {
+                res.workflow_runs
+                    .into_iter()
+                    .map(|run| GitHubWorkflowRunDto {
+                        id: run.id,
+                        name: run.name.unwrap_or_else(|| "Workflow".to_string()),
+                        display_title: run.display_title,
+                        status: run.status.unwrap_or_else(|| "unknown".to_string()),
+                        conclusion: run.conclusion,
+                        head_branch: run.head_branch,
+                        event: run.event,
+                        url: run.html_url,
+                        updated_at: run.updated_at,
+                        run_number: run.run_number,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+
     Ok(GitHubDashboardDto {
         repository: GitHubRepositoryDto {
             name_with_owner: repo_data.full_name,
@@ -887,7 +1007,7 @@ pub async fn github_app_dashboard(
         branch,
         commits_count,
         issues,
-        runs: Vec::new(),
+        runs,
         pull_requests,
     })
 }

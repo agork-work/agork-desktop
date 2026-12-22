@@ -67,16 +67,19 @@ export interface GitHubIssue {
 }
 
 export interface GitHubRun {
-  databaseId: number;
-  displayTitle: string;
-  event: string;
+  id?: number;
+  databaseId?: number;
+  name?: string;
+  displayTitle?: string | null;
+  event?: string | null;
   status: string;
   conclusion: string | null;
-  createdAt: string | null;
+  createdAt?: string | null;
   updatedAt: string | null;
   url: string;
   headBranch: string | null;
-  workflowName: string | null;
+  workflowName?: string | null;
+  runNumber?: number | null;
 }
 
 export interface GitSubRepo {
@@ -159,12 +162,15 @@ export const escolherChaveSsh = () => invoke<string[] | null>("pick_ssh_private_
 export const carregarPainelGitHub = (subrepoPath?: string) =>
   invoke<GitHubDashboard>("github_app_dashboard", { subrepoPath: subrepoPath && subrepoPath !== "." ? subrepoPath : null });
 export const listarSubRepositoriosGit = () => invoke<GitSubRepo[]>("github_list_subrepos");
-export const statusGitHubApp = () => invoke<GitHubAppStatus>("github_app_status");
-export const salvarTokenGitHubApp = (token: string) => invoke<GitHubAppStatus>("github_app_save_token", { token });
+export const statusGitHubApp = (projectPath?: string | null) =>
+  invoke<GitHubAppStatus>("github_app_status", { projectPath: projectPath?.trim() || null });
+export const salvarTokenGitHubApp = (token: string, projectPath?: string | null) =>
+  invoke<GitHubAppStatus>("github_app_save_token", { token, projectPath: projectPath?.trim() || null });
 export const iniciarDeviceFlowGitHub = (clientId: string) => invoke<GitHubDeviceFlowStart>("github_app_start_device_flow", { clientId });
-export const verificarDeviceFlowGitHub = (clientId: string, deviceCode: string) =>
-  invoke<GitHubDeviceFlowPoll>("github_app_poll_device_flow", { clientId, deviceCode });
-export const desconectarGitHubApp = () => invoke<void>("github_app_disconnect");
+export const verificarDeviceFlowGitHub = (clientId: string, deviceCode: string, projectPath?: string | null) =>
+  invoke<GitHubDeviceFlowPoll>("github_app_poll_device_flow", { clientId, deviceCode, projectPath: projectPath?.trim() || null });
+export const desconectarGitHubApp = (projectPath?: string | null) =>
+  invoke<void>("github_app_disconnect", { projectPath: projectPath?.trim() || null });
 export const criarGitHubAppNoNavegador = () =>
   invoke<{ clientId: string; appUrl: string | null }>("github_app_create_via_manifest");
 export const carregarStatusDoRepositorio = () => invoke<GitRepositoryStatus>("git_repository_status");

@@ -25,4 +25,11 @@ export const listarMcpServers = () => invoke<McpServerConfig[]>("list_mcp_server
 export const salvarMcpServers = (servers: McpServerConfig[]) =>
   invoke<McpServerConfig[]>("save_mcp_servers", { servers });
 
-export const limparDadosAgork = () => invoke<void>("clear_agork_data");
+export type ClearDataModule = "agents" | "projects" | "roles" | "providers" | "vault" | "mcp" | "skills";
+
+export const limparDadosAgork = (vaultPassword?: string | null) =>
+  invoke<void>("clear_agork_data", { vaultPassword: vaultPassword || null });
+export const limparModuloAgork = (module: ClearDataModule, vaultPassword?: string | null) =>
+  invoke<void>("clear_agork_module", { module, vaultPassword: vaultPassword || null });
+export const exportarBackupConfiguracoes = () =>
+  invoke<string | null>("backup_agork_settings");

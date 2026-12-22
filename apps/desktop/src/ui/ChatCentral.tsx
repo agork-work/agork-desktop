@@ -1744,21 +1744,34 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
         (_match, prefix: string) => `${prefix}[[agent:${agent.id}]]`,
       );
     }
-    const regex = /\[\[agent:([^\]]+)\]\]/g;
+    const tokenRegex = /```[\s\S]*?```|`[^`\n]+`|\[\[agent:([^\]]+)\]\]/g;
     let ultimo = 0;
-    for (const match of valorRenderizado.matchAll(regex)) {
+    for (const match of valorRenderizado.matchAll(tokenRegex)) {
       const index = match.index ?? 0;
       if (index > ultimo) fragment.append(document.createTextNode(valorRenderizado.slice(ultimo, index)));
-      const agent = agents.find((candidate) => candidate.id === match[1]);
-      if (agent) {
-        const pill = document.createElement("span");
-        pill.className = "chat-agent-pill";
-        pill.dataset.agentId = agent.id;
-        pill.contentEditable = "false";
-        pill.textContent = `@${agent.name}`;
-        fragment.append(pill);
-      } else fragment.append(document.createTextNode(`@${match[1]}`));
-      ultimo = index + match[0].length;
+      const full = match[0];
+      if (full.startsWith("```") && full.endsWith("```") && full.length >= 6) {
+        const block = document.createElement("span");
+        block.className = "chat-composer-codeblock";
+        block.textContent = full;
+        fragment.append(block);
+      } else if (full.startsWith("`") && full.endsWith("`")) {
+        const code = document.createElement("code");
+        code.className = "chat-composer-inline-code";
+        code.textContent = full;
+        fragment.append(code);
+      } else if (match[1]) {
+        const agent = agents.find((candidate) => candidate.id === match[1]);
+        if (agent) {
+          const pill = document.createElement("span");
+          pill.className = "chat-agent-pill";
+          pill.dataset.agentId = agent.id;
+          pill.contentEditable = "false";
+          pill.textContent = `@${agent.name}`;
+          fragment.append(pill);
+        } else fragment.append(document.createTextNode(`@${match[1]}`));
+      }
+      ultimo = index + full.length;
     }
     if (ultimo < valorRenderizado.length) fragment.append(document.createTextNode(valorRenderizado.slice(ultimo)));
     return fragment;
@@ -3230,7 +3243,9 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
             data-placeholder={threadViewId ? t("Escreva uma mensagem nesta thread…") : chatOnly ? t("Escreva sua mensagem e use @ para escolher um agente…") : projetoAtual ? t("Envie uma mensagem para o Agork…") : t("Abra um projeto para começar")}
             onInput={() => {
               atualizarDraftComposer();
-              if (agents.some((agent) => new RegExp(`(?:^|\\s)@${agent.name.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&")}(?=$|\\s|[,!?;:.])`, "i").test(draftRef.current))) {
+              const hasAgentMention = agents.some((agent) => new RegExp(`(?:^|\\s)@${agent.name.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&")}(?=$|\\s|[,!?;:.])`, "i").test(draftRef.current));
+              const hasCodeSyntax = draftRef.current.includes("`") || Boolean(composerRef.current?.querySelector(".chat-composer-inline-code, .chat-composer-codeblock"));
+              if (hasAgentMention || hasCodeSyntax) {
                 solicitarRenderComposer();
               }
             }}

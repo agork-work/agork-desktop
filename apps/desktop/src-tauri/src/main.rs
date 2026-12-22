@@ -88,6 +88,8 @@ fn main() {
             agork_desktop::github::github_app_create_via_manifest,
             agork_desktop::github::github_list_subrepos,
             agork_desktop::github::github_app_dashboard,
+            agork_desktop::data_management::backup_agork_settings,
+            agork_desktop::data_management::clear_agork_module,
             commands::git_repository_status,
             commands::git_repository_history,
             commands::git_create_branch,

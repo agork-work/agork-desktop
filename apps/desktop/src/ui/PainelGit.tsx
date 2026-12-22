@@ -1,20 +1,43 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ActionIcon, Alert, Badge, Box, Button, Divider, Group, Loader, Paper, ScrollArea, SegmentedControl, Select, Stack, Text, Tooltip } from "@mantine/core";
-import { IconBook, IconCircleDot, IconExternalLink, IconGitBranch, IconGitCommit, IconGitPullRequest, IconRefresh, IconTag, IconX } from "@tabler/icons-react";
+import { IconBook, IconCircleCheck, IconCircleDot, IconExternalLink, IconGitBranch, IconGitCommit, IconGitPullRequest, IconRefresh, IconTag, IconX } from "@tabler/icons-react";
 import {
   carregarHistoricoRepositorio,
   carregarPainelGitHub,
   carregarStatusDoRepositorio,
+  desconectarGitHubApp,
   listarSubRepositoriosGit,
+  statusGitHubApp,
   type GitHistory,
+  type GitHubAppStatus,
   type GitHubDashboard,
   type GitRepositoryStatus,
   type GitSubRepo,
 } from "../api/git";
+import { GitHubConnectModal } from "./GitHubConnectModal";
 import { useT, useTextoDoErro } from "./i18n";
 
 type IssueFilter = "open" | "closed" | "all";
+type GitSectionTab = "pipelines" | "issues";
+
+function pipelineStatusMeta(status: string, conclusion: string | null): { label: string; color: string } {
+  const st = status.toLowerCase();
+  const conc = (conclusion ?? "").toLowerCase();
+  if (st === "in_progress") return { label: "Rodando", color: "blue" };
+  if (st === "queued" || st === "waiting" || st === "pending" || st === "requested") {
+    return { label: "Parado", color: "yellow" };
+  }
+  if (st === "completed") {
+    if (conc === "success") return { label: "Sucesso", color: "green" };
+    if (conc === "failure" || conc === "timed_out" || conc === "startup_failure" || conc === "action_required") {
+      return { label: "Quebrado", color: "red" };
+    }
+    if (conc === "cancelled" || conc === "skipped") return { label: "Cancelado", color: "gray" };
+    return { label: conc || "Concluído", color: "gray" };
+  }
+  return { label: status || "Parado", color: "gray" };
+}
 
 function formatDateTime(raw?: string | null): string {
   if (!raw) return "—";
@@ -41,21 +64,28 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
   const [history, setHistory] = useState<GitHistory | null>(null);
   const [subRepos, setSubRepos] = useState<GitSubRepo[]>([]);
   const [selectedSubRepo, setSelectedSubRepo] = useState<string>(".");
+  const [sectionTab, setSectionTab] = useState<GitSectionTab>("pipelines");
   const [issueFilter, setIssueFilter] = useState<IssueFilter>("open");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [githubStatus, setGithubStatus] = useState<GitHubAppStatus | null>(null);
+  const [githubModalOpened, setGithubModalOpened] = useState(false);
 
   const refreshAll = useCallback(async (repoPath?: string) => {
     const targetPath = repoPath ?? selectedSubRepo;
     setLoading(true);
     setError(null);
     try {
-      const [ghResult, statusResult, historyResult, subReposResult] = await Promise.allSettled([
+      const [ghResult, statusResult, historyResult, subReposResult, ghStatusResult] = await Promise.allSettled([
         carregarPainelGitHub(targetPath),
         carregarStatusDoRepositorio(),
         carregarHistoricoRepositorio(),
         listarSubRepositoriosGit(),
+        statusGitHubApp(),
       ]);
+      if (ghStatusResult.status === "fulfilled") {
+        setGithubStatus(ghStatusResult.value);
+      }
       if (ghResult.status === "fulfilled") {
         setDashboard(ghResult.value);
       } else {
@@ -87,6 +117,11 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
   const openIssuesCount = useMemo(
     () => dashboard?.issues.filter((i) => i.state.toLowerCase() === "open").length ?? 0,
     [dashboard],
+  );
+  const runs = dashboard?.runs ?? [];
+  const successfulPipelinesCount = useMemo(
+    () => runs.filter((run) => run.status.toLowerCase() === "completed" && (run.conclusion ?? "").toLowerCase() === "success").length,
+    [runs],
   );
   const commitsCount = dashboard?.commitsCount ?? history?.commits.length ?? 0;
   const openPrsCount = useMemo(
@@ -182,8 +217,8 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
           </Text>
         </Group>
 
-        {/* Linha 3: 3 cards de métricas */}
-        <Box mt="sm" style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8 }}>
+        {/* Linha 3: 4 cards de métricas */}
+        <Box mt="sm" style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 6 }}>
           <Paper p="xs" radius="md" withBorder>
             <Stack gap={2} align="center">
               <Group gap={4} wrap="nowrap">
@@ -211,6 +246,17 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
               <Text size="md" fw={600} style={{ fontVariantNumeric: "tabular-nums" }}>{openPrsCount}</Text>
             </Stack>
           </Paper>
+          <Tooltip label="Pipelines finalizados com sucesso">
+            <Paper p="xs" radius="md" withBorder style={{ cursor: "pointer" }} onClick={() => setSectionTab("pipelines")}>
+              <Stack gap={2} align="center">
+                <Group gap={4} wrap="nowrap">
+                  <IconCircleCheck size={13} color="var(--mantine-color-teal-6)" />
+                  <Text size="xs" c="dimmed">Pipelines</Text>
+                </Group>
+                <Text size="md" fw={600} style={{ fontVariantNumeric: "tabular-nums" }}>{successfulPipelinesCount}</Text>
+              </Stack>
+            </Paper>
+          </Tooltip>
         </Box>
 
         {/* Card grande de PR */}
@@ -249,21 +295,32 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
 
       <Divider />
 
-      {/* Seção de Issues */}
+      {/* Seção de Pipelines / Issues */}
       <Box px="md" pt="sm" pb="xs">
-        <Group justify="space-between" align="center" mb="xs">
-          <Text size="sm" fw={600}>Issues</Text>
+        <Group justify="space-between" align="center" mb="xs" gap="xs">
           <SegmentedControl
             size="xs"
             radius="xl"
-            value={issueFilter}
-            onChange={(value) => setIssueFilter(value as IssueFilter)}
+            value={sectionTab}
+            onChange={(value) => setSectionTab(value as GitSectionTab)}
             data={[
-              { label: "open", value: "open" },
-              { label: "closed", value: "closed" },
-              { label: "all", value: "all" },
+              { value: "pipelines", label: `Pipelines (${runs.length})` },
+              { value: "issues", label: `Issues (${(dashboard?.issues ?? []).length})` },
             ]}
           />
+          {sectionTab === "issues" && (
+            <SegmentedControl
+              size="xs"
+              radius="xl"
+              value={issueFilter}
+              onChange={(value) => setIssueFilter(value as IssueFilter)}
+              data={[
+                { label: "open", value: "open" },
+                { label: "closed", value: "closed" },
+                { label: "all", value: "all" },
+              ]}
+            />
+          )}
         </Group>
       </Box>
 
@@ -285,7 +342,7 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
                   <Button
                     size="compact-xs"
                     variant="light"
-                    onClick={() => window.dispatchEvent(new CustomEvent("agork:settings-tools"))}
+                    onClick={() => setGithubModalOpened(true)}
                   >
                     Conectar GitHub
                   </Button>
@@ -298,6 +355,64 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
           <Group justify="center" py="xl">
             <Loader size="sm" />
           </Group>
+        ) : sectionTab === "pipelines" ? (
+          runs.length === 0 ? (
+            <Text size="xs" c="dimmed" ta="center" py="lg">
+              Nenhum pipeline encontrado neste repositório.
+            </Text>
+          ) : (
+            <Stack gap="xs">
+              {runs.map((run) => {
+                const meta = pipelineStatusMeta(run.status, run.conclusion);
+                const runKey = run.id ?? run.databaseId ?? run.url;
+                const title = run.displayTitle || run.name || run.workflowName || "Workflow";
+                const workflowLabel = run.name || run.workflowName;
+                return (
+                  <Paper key={runKey} p="xs" radius="md" withBorder>
+                    <Stack gap={4}>
+                      <Group justify="space-between" align="flex-start" wrap="nowrap" gap="xs">
+                        <Text size="xs" fw={600} lineClamp={2} style={{ minWidth: 0 }}>
+                          {title}
+                        </Text>
+                        <Group gap={4} wrap="nowrap">
+                          <Badge size="xs" variant="light" color={meta.color}>
+                            {meta.label}
+                          </Badge>
+                          <ActionIcon
+                            component="a"
+                            href={run.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            variant="subtle"
+                            size="xs"
+                            aria-label="Abrir pipeline no GitHub"
+                          >
+                            <IconExternalLink size={12} />
+                          </ActionIcon>
+                        </Group>
+                      </Group>
+                      <Group gap={6} wrap="wrap">
+                        {workflowLabel && workflowLabel !== title && (
+                          <Text size="xs" c="dimmed">{workflowLabel}</Text>
+                        )}
+                        {run.runNumber && (
+                          <Text size="xs" c="dimmed" ff="monospace">#{run.runNumber}</Text>
+                        )}
+                        {run.headBranch && (
+                          <Badge size="xs" variant="outline" color="gray" leftSection={<IconGitBranch size={10} />}>
+                            {run.headBranch}
+                          </Badge>
+                        )}
+                        {run.updatedAt && (
+                          <Text size="xs" c="dimmed">{formatDateTime(run.updatedAt)}</Text>
+                        )}
+                      </Group>
+                    </Stack>
+                  </Paper>
+                );
+              })}
+            </Stack>
+          )
         ) : filteredIssues.length === 0 ? (
           <Text size="xs" c="dimmed" ta="center" py="lg">
             Nenhuma issue encontrada para o filtro selecionado.
@@ -350,6 +465,38 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
           </Stack>
         )}
       </ScrollArea>
+      {githubStatus?.connected && (
+        <Group justify="space-between" align="center" px="md" py={6} style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}>
+          <Text size="xs" c="dimmed" truncate>
+            GitHub: <strong>@{githubStatus.login}</strong>
+          </Text>
+          <Group gap={6} wrap="nowrap">
+            <Button size="compact-xs" variant="subtle" onClick={() => setGithubModalOpened(true)}>
+              Trocar conta
+            </Button>
+            <Button
+              size="compact-xs"
+              variant="subtle"
+              color="red"
+              onClick={async () => {
+                await desconectarGitHubApp();
+                setGithubStatus(null);
+                void refreshAll();
+              }}
+            >
+              Desconectar
+            </Button>
+          </Group>
+        </Group>
+      )}
+      <GitHubConnectModal
+        opened={githubModalOpened}
+        onClose={() => setGithubModalOpened(false)}
+        onConnected={(status) => {
+          setGithubStatus(status);
+          void refreshAll();
+        }}
+      />
     </Stack>
   );
 }
