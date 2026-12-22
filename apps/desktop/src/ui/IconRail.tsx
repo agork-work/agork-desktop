@@ -4,11 +4,9 @@ import {
   IconCode,
   IconInbox,
   IconMessage,
-  IconMinus,
   IconPuzzle,
   IconRoute,
   IconSettings,
-  IconSquare,
   IconX,
 } from "@tabler/icons-react";
 import { useT } from "./i18n";
@@ -117,54 +115,30 @@ export function IconRail({
         borderRight: sidebarAberta ? "1px solid var(--mantine-color-default-border)" : "none",
       }}
     >
-      {/* Área superior: no Linux exibe controles estilo GNOME (CSD); no macOS reserva espaço para os controles nativos */}
+      {/* Área superior: no Linux exibe apenas o botão fechar estilo GNOME (CSD); no macOS reserva espaço para os controles nativos */}
       {typeof navigator !== "undefined" && /linux/i.test(navigator.userAgent) ? (
-        <>
-          <Box
-            w="100%"
-            h={48}
-            data-tauri-drag-region
-            style={{
-              flexShrink: 0,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            <Tooltip label={t("Fechar")} position="right" withArrow>
-              <button
-                type="button"
-                className="gnome-window-btn gnome-window-btn--close"
-                aria-label={t("Fechar")}
-                onClick={() => void getCurrentWindow().close()}
-              >
-                <IconX size={14} stroke={2} />
-              </button>
-            </Tooltip>
-          </Box>
-          <Box className="gnome-window-controls">
-            <Tooltip label={t("Minimizar")} position="bottom" withArrow>
-              <button
-                type="button"
-                className="gnome-window-btn"
-                aria-label={t("Minimizar")}
-                onClick={() => void getCurrentWindow().minimize()}
-              >
-                <IconMinus size={13} stroke={2} />
-              </button>
-            </Tooltip>
-            <Tooltip label={t("Maximizar")} position="bottom" withArrow>
-              <button
-                type="button"
-                className="gnome-window-btn"
-                aria-label={t("Maximizar")}
-                onClick={() => void getCurrentWindow().toggleMaximize()}
-              >
-                <IconSquare size={11} stroke={2} />
-              </button>
-            </Tooltip>
-          </Box>
-        </>
+        <Box
+          w="100%"
+          h={48}
+          data-tauri-drag-region
+          style={{
+            flexShrink: 0,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <Tooltip label={t("Fechar")} position="right" withArrow>
+            <button
+              type="button"
+              className="gnome-window-btn gnome-window-btn--close"
+              aria-label={t("Fechar")}
+              onClick={() => void getCurrentWindow().close()}
+            >
+              <IconX size={14} stroke={2} />
+            </button>
+          </Tooltip>
+        </Box>
       ) : (
         <Box w="100%" h={52} style={{ flexShrink: 0 }} data-tauri-drag-region />
       )}

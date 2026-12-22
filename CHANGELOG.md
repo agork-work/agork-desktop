@@ -16,6 +16,7 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 - Padronizada a cor das menções `@agente` para usar os tokens `blue-light` do tema (removendo o roxo/rosa ilegível).
 - Garantido tamanho de fonte padrão `14px` na aplicação e no chat.
 - Centralizado horizontalmente o conteúdo e o cabeçalho de todas as abas de Configurações.
+- Adaptada a janela no Linux para estilo GNOME (CSD) com botão de fechar no topo esquerdo e bordas arredondadas com transparência nativa sem impactar macOS/Windows (#6).
 
 ## [v0.4.1] - 2026-12-19
 
