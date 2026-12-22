@@ -434,6 +434,39 @@ body {
 .app-content-frame--maximized .workspace-main { display: none; }
 .app-content-frame--maximized { padding: 0; }
 .app-content-frame--maximized .workspace-side-panel::before { display: none; }
+.gnome-window-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 9%));
+  color: var(--mantine-color-text);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.gnome-window-btn:hover {
+  background: light-dark(rgb(0 0 0 / 12%), rgb(255 255 255 / 16%));
+}
+
+.gnome-window-btn--close:hover {
+  background: light-dark(rgb(0 0 0 / 15%), rgb(255 255 255 / 20%));
+}
+
+.gnome-window-controls {
+  position: fixed;
+  top: 10px;
+  right: 12px;
+  z-index: 260;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 @media (max-width: 760px) {
   .app-content-frame--panel-left, .app-content-frame--panel-right { flex-direction: column; }
   .workspace-main--split { flex: 1 1 0; width: 100% !important; min-height: 0; }

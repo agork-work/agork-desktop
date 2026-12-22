@@ -3,7 +3,7 @@
 
 use agork_desktop::commands;
 use agork_desktop::state::AppState;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use tauri::Manager;
 
 #[cfg(target_os = "macos")]
@@ -32,6 +32,13 @@ fn configurar_barra_titulo_macos(app: &tauri::App) {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn configurar_janela_linux(app: &tauri::App) {
+    if let Some(janela) = app.get_webview_window("main") {
+        let _ = janela.set_decorations(false);
+    }
+}
+
 fn main() {
     let estado = match AppState::new() {
         Ok(estado) => estado,
@@ -46,6 +53,8 @@ fn main() {
         .setup(|app| {
             #[cfg(target_os = "macos")]
             configurar_barra_titulo_macos(app);
+            #[cfg(target_os = "linux")]
+            configurar_janela_linux(app);
             let _ = app;
             Ok(())
         })
