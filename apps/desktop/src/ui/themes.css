@@ -434,6 +434,55 @@ body {
 .app-content-frame--maximized .workspace-main { display: none; }
 .app-content-frame--maximized { padding: 0; }
 .app-content-frame--maximized .workspace-side-panel::before { display: none; }
+.gnome-window-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 9%));
+  color: var(--mantine-color-text);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.gnome-window-btn:hover {
+  background: light-dark(rgb(0 0 0 / 12%), rgb(255 255 255 / 16%));
+}
+
+.gnome-window-btn--close:hover {
+  background: light-dark(rgb(0 0 0 / 15%), rgb(255 255 255 / 20%));
+}
+
+:root[data-agork-platform="linux"],
+:root[data-agork-platform="linux"] body {
+  background: transparent;
+}
+
+:root[data-agork-platform="linux"] #root {
+  height: 100vh;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--agork-sidebar-bg);
+  box-shadow: inset 0 0 0 1px light-dark(rgb(0 0 0 / 12%), rgb(255 255 255 / 12%));
+}
+
+:root[data-agork-platform="linux"] .agork-icon-rail {
+  border-top-left-radius: 12px;
+  border-bottom-left-radius: 12px;
+}
+
+:root[data-agork-platform="linux"] .mantine-AppShell-header {
+  border-top-right-radius: 12px;
+}
+
+:root[data-agork-platform="linux"] .mantine-AppShell-main {
+  border-bottom-right-radius: 12px;
+}
+
 @media (max-width: 760px) {
   .app-content-frame--panel-left, .app-content-frame--panel-right { flex-direction: column; }
   .workspace-main--split { flex: 1 1 0; width: 100% !important; min-height: 0; }

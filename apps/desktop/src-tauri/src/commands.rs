@@ -623,7 +623,11 @@ pub fn delete_agent(state: State<'_, AppState>, id: String) -> Result<(), ErroAp
 
 /// Remove toda a pasta de dados do Agork após a confirmação na interface.
 #[tauri::command]
-pub fn clear_agork_data(state: State<'_, AppState>) -> Result<(), ErroApp> {
+pub fn clear_agork_data(
+    state: State<'_, AppState>,
+    vault_password: Option<String>,
+) -> Result<(), ErroApp> {
+    crate::data_management::verificar_senha_vault_se_inicializado(&state, vault_password)?;
     if let Some(run) = bloquear(&state.run)?.take() {
         run.cancelar();
     }

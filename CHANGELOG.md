@@ -4,6 +4,20 @@ Todas as alterações relevantes do **Agork Desktop** são registradas neste arq
 
 O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill/agork-workflow/SKILL.md`).
 
+## [v0.4.2] - 2026-12-22
+
+### Adicionado
+- Suporte a markdown live (código inline e blocos de código) no composer do chat e contraste corrigido de `code`/`pre` nas bolhas de mensagem do usuário.
+- Conectividade do GitHub (Cliente Agork) configurada **por projeto**, permitindo conectar contas GitHub diferentes em cada projeto (Propriedades do projeto e Painel Git).
+- Nova aba **Limpar dados** em Configurações com limpeza granular por módulo (agentes, projetos, papéis, provedores, Vault, MCP servers e skills), avisos de impacto em cascata, exportação de backup em `.zip` (um `.json` por módulo) e exigência de senha do Vault para limpar o Vault ou todos os dados.
+- Acompanhamento de **Pipelines (GitHub Actions)** no painel Git com card de pipelines finalizados com sucesso no topo (ao lado de Issues, Commits e PRs) e lista de execuções com badges de status (Rodando, Parado, Sucesso, Quebrado, Cancelado).
+
+### Corrigido
+- Padronizada a cor das menções `@agente` para usar os tokens `blue-light` do tema (removendo o roxo/rosa ilegível).
+- Garantido tamanho de fonte padrão `14px` na aplicação e no chat.
+- Centralizado horizontalmente o conteúdo e o cabeçalho de todas as abas de Configurações.
+- Adaptada a janela no Linux para estilo GNOME (CSD) com botão de fechar no topo esquerdo e bordas arredondadas com transparência nativa sem impactar macOS/Windows (#6).
+
 ## [v0.4.1] - 2026-12-19
 
 ### Corrigido

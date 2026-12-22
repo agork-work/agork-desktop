@@ -4,6 +4,7 @@
 
 pub mod aws_sso;
 pub mod commands;
+pub mod data_management;
 pub mod dev_harness;
 pub mod dto;
 pub mod erro;

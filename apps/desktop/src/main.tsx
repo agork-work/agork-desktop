@@ -6,6 +6,10 @@ import "@mantine/spotlight/styles.css";
 import "./ui/themes.css";
 import App from "./App";
 
+if (typeof navigator !== "undefined" && /linux/i.test(navigator.userAgent)) {
+  document.documentElement.dataset.agorkPlatform = "linux";
+}
+
 window.addEventListener("contextmenu", (event) => {
   event.preventDefault();
 });

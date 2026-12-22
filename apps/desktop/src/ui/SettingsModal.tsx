@@ -66,6 +66,7 @@ import {
 import { lerOrdemWorkflow, listarPapeis, salvarOrdemWorkflow, salvarPapeis } from "../api/roles";
 import { listarSkills, type SkillInfo } from "../api/skills";
 import { AgentsSettings } from "./AgentsSettings";
+import { ClearDataSection } from "./ClearDataSection";
 import { McpServersSettings } from "./McpServersSettings";
 import { VaultEnvironmentsSettings } from "./VaultEnvironmentsSettings";
 import { useDebouncedCallback } from "@mantine/hooks";
@@ -1173,8 +1174,8 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                           </Group>
                           <Text size="xs" c="dimmed" truncate="end">
                             {githubAppStatus?.connected
-                              ? `@${githubAppStatus.login}${githubAppStatus.name ? ` · ${githubAppStatus.name}` : ""} · Isolado do gh CLI`
-                              : "Autenticação própria via GitHub App ou PAT, sem usar gh CLI nem chave SSH."}
+                              ? `@${githubAppStatus.login}${githubAppStatus.name ? ` · ${githubAppStatus.name}` : ""} · Conta do projeto atual`
+                              : "Configurado por projeto. Conecte uma conta GitHub para o projeto aberto ou nas propriedades do projeto."}
                           </Text>
                         </Box>
                         <Group gap="xs" wrap="nowrap">
@@ -1308,15 +1309,13 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
             )}
 
             {activeSection === "clearData" && (
-              <Stack gap="lg" className="settings-section">
-                <PreferenceGroup title="Clear all Agork data" description="Permanently remove the Agork data folder from this device.">
-                  <Text size="sm" c="dimmed">{t("This deletes all configuration, agents, roles, workflows, and global skills stored in ~/.agork. The app closes after deletion; reopen it to start again.")}</Text>
-                  {clearDataError && <Alert color="red" variant="light">{clearDataError}</Alert>}
-                  <Button color="red" leftSection={<IconDatabaseX size={16} />} onClick={() => setConfirmClearData(true)}>
-                    {t("Clear all data")}
-                  </Button>
-                </PreferenceGroup>
-              </Stack>
+              <ClearDataSection
+                onAllCleared={() => {
+                  salvarNome.cancel();
+                  salvarLimite.cancel();
+                  void exit(0);
+                }}
+              />
             )}
           </ScrollArea>
 
