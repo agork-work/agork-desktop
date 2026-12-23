@@ -1,8 +1,8 @@
 {
-  "version": "0.4.2",
-  "buildId": "0.4.2+2b24f9e.1797973715189",
-  "builtAt": "2026-12-22T21:08:35.189Z",
-  "title": "Notas da versão v0.4.2",
-  "summary": "Build 2b24f9e gerado em 22/12/2026, 18:08:35.",
-  "body": "## Notas da versão `v0.4.2`\n\n\n### Commits incluídos\n- feat(linux): adaptar barra superior e controles de janela para estilo GNOME (CSD) ()\n- feat(v0.4.2): markdown no chat, GitHub por projeto, limpeza granular/backup ZIP e pipelines no painel Git ()\n- docs: consolidar AGENTS.md e skills oficiais de workflow e release (#5) ()"
+  "version": "0.4.3",
+  "buildId": "0.4.3+3b78033.1798057641435",
+  "builtAt": "2026-12-23T20:27:21.435Z",
+  "title": "Notas da versão v0.4.3",
+  "summary": "Build 3b78033 gerado em 23/12/2026, 17:27:21.",
+  "body": "## Notas da versão `v0.4.3`\n\n- Build local gerado."
 }
