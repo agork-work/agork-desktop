@@ -608,7 +608,8 @@ export default function App() {
         }));
       }
       setQuadroTarefas((atual) => {
-        const base = atual.tasks;
+        // Novo lote (retry) substitui o anterior, evitando barras lado a lado.
+        const base = atual.batchId === payload.batchId ? atual.tasks : [];
         const tarefa: WorkflowTask = {
           batchId: payload.batchId,
           threadId: payload.threadId,
