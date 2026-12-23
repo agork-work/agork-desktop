@@ -4,6 +4,13 @@ Todas as alterações relevantes do **Agork Desktop** são registradas neste arq
 
 O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill/agork-workflow/SKILL.md`).
 
+## [v0.4.3] - 2026-12-22
+
+### Corrigido
+- Detecção do provider Codex/ChatGPT no Linux (#8).
+- Ícone do Agork atualizado com cantos arredondados em todos os formatos de pacote (#9, #10).
+- Barra de progresso do chat exibe apenas o lote mais recente de tarefas, evitando seções duplicadas após retry (#11).
+
 ## [v0.4.2] - 2026-12-22
 
 ### Adicionado
