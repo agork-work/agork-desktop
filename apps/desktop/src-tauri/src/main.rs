@@ -36,6 +36,9 @@ fn configurar_barra_titulo_macos(app: &tauri::App) {
 fn configurar_janela_linux(app: &tauri::App) {
     if let Some(janela) = app.get_webview_window("main") {
         let _ = janela.set_decorations(false);
+        if let Some(icone) = app.default_window_icon().cloned() {
+            let _ = janela.set_icon(icone);
+        }
     }
 }
 
