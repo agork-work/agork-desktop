@@ -1,8 +1,8 @@
 {
-  "version": "0.4.3",
-  "buildId": "0.4.3+86d7d17.1798058887198",
-  "builtAt": "2026-12-23T20:48:07.198Z",
-  "title": "Notas da versão v0.4.3",
-  "summary": "Build 86d7d17 gerado em 23/12/2026, 17:48:07.",
-  "body": "## Notas da versão `v0.4.3`\n\n\n### Commits incluídos\n- chore(release): atualizar ícones do bundle e sincronizar v0.4.3 (#9, #10) ()"
+  "version": "0.4.4",
+  "buildId": "0.4.4+0742d0c.1798067232128",
+  "builtAt": "2026-12-23T23:07:12.128Z",
+  "title": "Notas da versão v0.4.4",
+  "summary": "Build 0742d0c gerado em 23/12/2026, 20:07:12.",
+  "body": "## Notas da versão `v0.4.4`\n\n\n### Commits incluídos\n- Merge pull request #16 from agork-work/release-v0.4.3-9 ()\n- chore(release): sincronizar Cargo.lock com v0.4.3 (#8, #9) ()"
 }

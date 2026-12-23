@@ -18,6 +18,7 @@ path = "src/main.rs"
 tauri-build = { version = "=2.7.1", features = [] }
 
 [dependencies]
+zeroize = "1.9.1"
 agork-core = { workspace = true }
 agork-store = { workspace = true }
 agork-adapters = { workspace = true }

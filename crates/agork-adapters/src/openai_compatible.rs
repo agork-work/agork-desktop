@@ -17,10 +17,11 @@ use agork_core::domain::{PermissionMode, Tool};
 use agork_core::harness::system_instructions;
 use agork_core::runner::{
     AgentEvent, AgentRunner, RunError, RunOutcome, RunRequest, SubagentDelegate, SubagentSpec,
-    SubagentTaskRequest, ToolCallStatus, Usage,
+    SubagentTaskRequest, SudoApprover, ToolCallStatus, Usage,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use zeroize::Zeroizing;
 
 /// URL padrão (Google AI Studio).
 pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta/openai";
@@ -432,13 +433,21 @@ fn send_with_retry(
 #[derive(Debug, Default)]
 pub struct OpenAiCompatibleRunner {
     subagent_delegate: Option<Arc<dyn SubagentDelegate>>,
+    sudo_approver: Option<Arc<dyn SudoApprover>>,
 }
 
 impl OpenAiCompatibleRunner {
     pub fn with_subagent_delegate(delegate: Arc<dyn SubagentDelegate>) -> Self {
         Self {
             subagent_delegate: Some(delegate),
+            sudo_approver: None,
         }
+    }
+
+    /// Habilita `sudo` no `run_command` (apenas chat; o aprovador pede permissão e senha).
+    pub fn with_sudo_approver(mut self, approver: Arc<dyn SudoApprover>) -> Self {
+        self.sudo_approver = Some(approver);
+        self
     }
 }
 
@@ -913,7 +922,13 @@ impl AgentRunner for OpenAiCompatibleRunner {
                 } else if mcp_pool.is_mcp_tool(&name) {
                     mcp_pool.call_tool(&name, &args)
                 } else {
-                    execute_tool(&name, &args, &request.working_dir, request.permission)
+                    execute_tool(
+                        &name,
+                        &args,
+                        &request.working_dir,
+                        request.permission,
+                        self.sudo_approver.as_deref(),
+                    )
                 };
                 let truncated_output = truncate(&output, MAX_TOOL_OUTPUT_CHARS);
                 on_event(AgentEvent::ToolActivity {
@@ -1116,11 +1131,152 @@ fn resolve_inside(root: &Path, relative: &str) -> Result<PathBuf, String> {
     Ok(out)
 }
 
+/// `true` se algum token do comando é o executável `sudo`.
+fn command_uses_sudo(cmd: &str) -> bool {
+    cmd.split(|c: char| c.is_whitespace() || ";&|()`${}<>\"'".contains(c))
+        .any(|t| t == "sudo" || t.ends_with("/sudo"))
+}
+
+fn sudo_password_rejected(stderr: &str) -> bool {
+    stderr.contains("incorrect password") || stderr.contains("Sorry, try again")
+}
+
+/// Canal privado da senha: diretório 0700 com um FIFO e um helper `SUDO_ASKPASS` que apenas lê
+/// o FIFO. A senha não vai para o ambiente nem para o stdin do comando; só é servida enquanto o
+/// comando aprovado roda, e o canal é destruído ao final.
+#[cfg(unix)]
+struct AskpassChannel {
+    dir: PathBuf,
+    fifo: PathBuf,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(unix)]
+impl AskpassChannel {
+    fn create(password: &str) -> std::io::Result<Self> {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let base = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(std::env::temp_dir);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        let dir = base.join(format!(
+            "agork-askpass-{}-{}-{nanos}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        let fifo = dir.join("pw");
+        let helper = dir.join("askpass.sh");
+        let setup = (|| -> std::io::Result<()> {
+            let st = Command::new("mkfifo")
+                .arg("-m")
+                .arg("600")
+                .arg(&fifo)
+                .status()?;
+            if !st.success() {
+                return Err(std::io::Error::other("mkfifo falhou"));
+            }
+            std::fs::write(
+                &helper,
+                format!("#!/bin/sh\nexec cat '{}'\n", fifo.display()),
+            )?;
+            std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700))
+        })();
+        if let Err(e) = setup {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(e);
+        }
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let line = Zeroizing::new(format!("{password}\n"));
+        let (stop_t, fifo_t) = (stop.clone(), fifo.clone());
+        let thread = std::thread::spawn(move || {
+            use std::io::Write;
+            // `open` para escrita bloqueia até o helper abrir o FIFO para leitura.
+            while !stop_t.load(Ordering::SeqCst) {
+                let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&fifo_t) else {
+                    break;
+                };
+                if stop_t.load(Ordering::SeqCst) {
+                    break;
+                }
+                let _ = f.write_all(line.as_bytes());
+            }
+        });
+        Ok(Self {
+            dir,
+            fifo,
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    fn askpass_path(&self) -> PathBuf {
+        self.dir.join("askpass.sh")
+    }
+}
+
+#[cfg(unix)]
+impl Drop for AskpassChannel {
+    fn drop(&mut self) {
+        use std::os::unix::fs::OpenOptionsExt;
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        // Abre o FIFO para leitura (não bloqueante) e libera o escritor parado no `open`.
+        let _ = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(0o4000)
+            .open(&self.fifo);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Executa `sh -lc`. Com senha, `sudo` vira `sudo -A` e a senha é lida via `SUDO_ASKPASS`
+/// (FIFO privado), deixando o stdin do comando livre.
+fn run_shell(
+    cmd: &str,
+    working_dir: &Path,
+    password: Option<&str>,
+) -> std::io::Result<std::process::Output> {
+    let Some(pw) = password else {
+        return Command::new("sh")
+            .arg("-lc")
+            .arg(cmd)
+            .current_dir(working_dir)
+            .output();
+    };
+    #[cfg(unix)]
+    {
+        let channel = AskpassChannel::create(pw)?;
+        let script = format!("sudo() {{ command sudo -A \"$@\"; }}\n{cmd}");
+        Command::new("sh")
+            .arg("-lc")
+            .arg(script)
+            .env("SUDO_ASKPASS", channel.askpass_path())
+            .current_dir(working_dir)
+            .output()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pw;
+        Err(std::io::Error::other("sudo só é suportado no Linux"))
+    }
+}
+
 fn execute_tool(
     name: &str,
     args: &Value,
     working_dir: &Path,
     permission: PermissionMode,
+    sudo: Option<&dyn SudoApprover>,
 ) -> (String, String) {
     match name {
         "search_code" => {
@@ -1295,15 +1451,36 @@ fn execute_tool(
             if permission == PermissionMode::Plan {
                 return (summary, "bloqueado no modo Plan".to_string());
             }
-            let output = match Command::new("sh")
-                .arg("-lc")
-                .arg(cmd)
-                .current_dir(working_dir)
-                .output()
+            let mut password: Option<Zeroizing<String>> = None;
+            if command_uses_sudo(cmd) {
+                if !cfg!(target_os = "linux") {
+                    return (summary, "sudo só é suportado no Linux".to_string());
+                }
+                let Some(approver) = sudo else {
+                    return (
+                        summary,
+                        "sudo só é permitido no modo chat, com aprovação do usuário".to_string(),
+                    );
+                };
+                match approver.request_password(cmd) {
+                    Some(p) => password = Some(Zeroizing::new(p)),
+                    None => return (summary, "sudo negado pelo usuário".to_string()),
+                }
+            }
+            let output = match run_shell(cmd, working_dir, password.as_deref().map(String::as_str))
             {
                 Ok(out) => {
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    let mut stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+                    let mut stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+                    if let Some(pw) = password.as_deref().filter(|p| !p.is_empty()) {
+                        stdout = stdout.replace(pw.as_str(), "***");
+                        stderr = stderr.replace(pw.as_str(), "***");
+                        if let Some(approver) = sudo {
+                            if sudo_password_rejected(&stderr) {
+                                approver.invalidate();
+                            }
+                        }
+                    }
                     format!(
                         "exit={}\n{}{}",
                         out.status.code().unwrap_or(-1),
@@ -1841,5 +2018,77 @@ mod tests {
         });
         assert!(matches!(res, Err(RunError::Cancelled)));
         assert!(events.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn askpass_serve_senha_sem_env_nem_stdin() {
+        let dir = std::env::temp_dir().join(format!("agork-askpass-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Executa o helper duas vezes e verifica que a senha não aparece no ambiente.
+        let cmd = "$SUDO_ASKPASS; $SUDO_ASKPASS; env | grep -c segredo123 || true";
+        let out = run_shell(cmd, &dir, Some("segredo123")).unwrap();
+        let so = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(so.matches("segredo123").count(), 2, "{so}");
+        assert!(so.trim_end().ends_with('0'), "{so}");
+        let _ = std::fs::remove_dir_all(&dir);
+        // Canal destruído ao fim.
+        let restos = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .flatten()
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(&format!("agork-askpass-{}-", std::process::id()))
+            });
+        assert!(!restos);
+    }
+
+    #[test]
+    fn detecta_sudo_no_comando() {
+        assert!(command_uses_sudo("sudo apt update"));
+        assert!(command_uses_sudo("ls && sudo rm x"));
+        assert!(command_uses_sudo("echo a|/usr/bin/sudo -n true"));
+        assert!(!command_uses_sudo("echo pseudo sudoku"));
+        assert!(!command_uses_sudo("ls -la"));
+    }
+
+    #[test]
+    fn sudo_bloqueado_sem_aprovador_e_no_plan() {
+        let dir = std::env::temp_dir();
+        let args = json!({ "command": "sudo true" });
+        let (_, out) = execute_tool("run_command", &args, &dir, PermissionMode::Auto, None);
+        assert!(out.contains("modo chat"));
+        let (_, out) = execute_tool("run_command", &args, &dir, PermissionMode::Plan, None);
+        assert!(out.contains("Plan"));
+    }
+
+    #[derive(Debug)]
+    struct Negador;
+    impl SudoApprover for Negador {
+        fn request_password(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn invalidate(&self) {}
+    }
+
+    #[test]
+    fn sudo_negado_pelo_usuario() {
+        let dir = std::env::temp_dir();
+        let args = json!({ "command": "sudo true" });
+        let (_, out) = execute_tool(
+            "run_command",
+            &args,
+            &dir,
+            PermissionMode::Auto,
+            Some(&Negador),
+        );
+        assert!(out.contains("negado"));
+    }
+
+    #[test]
+    fn detecta_senha_rejeitada() {
+        assert!(sudo_password_rejected("sudo: 1 incorrect password attempt"));
+        assert!(!sudo_password_rejected("ok"));
     }
 }

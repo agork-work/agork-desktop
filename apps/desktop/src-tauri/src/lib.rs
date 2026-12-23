@@ -16,6 +16,7 @@ pub mod run;
 pub mod skills_marketplace;
 pub mod skills_security;
 pub mod state;
+pub mod sudo_prompt;
 pub mod terminal;
 pub mod vault_env;
 pub mod workflow;

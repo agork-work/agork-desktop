@@ -25,6 +25,7 @@ import { carregarMensagensProjeto, salvarMensagensProjeto, semImagensEmbutidas, 
 import { carregarInboxItems, gerarProximoInboxId, salvarInboxItems, type InboxItem } from "./ui/inbox-types";
 import releaseNotes from "./generated/release-notes.json";
 import { InboxWorkspace } from "./ui/InboxWorkspace";
+import { SudoPrompt } from "./ui/SudoPrompt";
 import { DEFAULT_PREFERENCES, type AppPreferences, type AppTheme } from "./ui/app-preferences";
 import { I18nProvider, TextoDoErro, useT, type Language } from "./ui/i18n";
 import "./ui/chat-central.css";
@@ -1223,6 +1224,7 @@ export default function App() {
 
   return (
     <I18nProvider language={preferencias.language}>
+      <SudoPrompt />
     <IconRail
       inboxAtivo={inboxAtivo}
       inboxUnreadCount={inboxItems.filter((item) => !item.read).length}

@@ -674,7 +674,7 @@ impl SubagentDelegate for AgorkSubagentDelegate {
             event_context: self.event_context.clone(),
             depth: self.depth + 1,
         });
-        let runners = adaptadores(&self.resolved_env, Some(next_delegate));
+        let runners = adaptadores(&self.resolved_env, Some(next_delegate), None);
         let Some(runner) = runners.get(&tool) else {
             if let Ok(mut map) = self.subagent_cancels.lock() {
                 map.remove(&subagent_run_id);
@@ -995,6 +995,7 @@ impl SubagentDelegate for AgorkSubagentDelegate {
 fn adaptadores(
     resolved_env: &crate::vault_env::ResolvedRunEnvironment,
     subagent_delegate: Option<Arc<dyn SubagentDelegate>>,
+    sudo_approver: Option<Arc<dyn agork_core::runner::SudoApprover>>,
 ) -> HashMap<Tool, Arc<dyn AgentRunner>> {
     let mut mapa: HashMap<Tool, Arc<dyn AgentRunner>> = HashMap::new();
     mapa.insert(
@@ -1025,10 +1026,13 @@ fn adaptadores(
             resolved_env,
         )),
     );
-    let openai_runner = match subagent_delegate {
+    let mut openai_runner = match subagent_delegate {
         Some(delegate) => OpenAiCompatibleRunner::with_subagent_delegate(delegate),
         None => OpenAiCompatibleRunner::default(),
     };
+    if let Some(approver) = sudo_approver {
+        openai_runner = openai_runner.with_sudo_approver(approver);
+    }
     mapa.insert(
         Tool::OpenAiCompatible,
         Arc::from(crate::vault_env::EnvironmentRunner::wrap(
@@ -1147,7 +1151,14 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
             event_context: event_context.clone(),
             depth: 0,
         });
-        let mapa = adaptadores(&resolved_env, Some(subagent_delegate));
+        // `sudo` só no chat e no Linux; workflows e subagentes seguem bloqueados.
+        let sudo_approver: Option<Arc<dyn agork_core::runner::SudoApprover>> =
+            (cfg!(target_os = "linux") && workflow.nodes.iter().any(|no| no.id.0 == "chat-agent"))
+                .then(|| {
+                    Arc::new(crate::sudo_prompt::TauriSudoApprover { app: app.clone() })
+                        as Arc<dyn agork_core::runner::SudoApprover>
+                });
+        let mapa = adaptadores(&resolved_env, Some(subagent_delegate), sudo_approver);
         let agent_node_ids = workflow
             .nodes
             .iter()

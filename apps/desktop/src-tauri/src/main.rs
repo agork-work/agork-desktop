@@ -169,6 +169,7 @@ fn main() {
             commands::set_canvas_layout,
             commands::start_run,
             commands::decide_plan,
+            commands::answer_sudo_request,
             commands::cancel_run,
             commands::cancel_subagent,
             agork_desktop::os_notify::send_os_notification,
