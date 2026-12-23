@@ -1,8 +1,8 @@
 {
   "version": "0.4.3",
-  "buildId": "0.4.3+3b78033.1798057641435",
-  "builtAt": "2026-12-23T20:27:21.435Z",
+  "buildId": "0.4.3+86d7d17.1798058887198",
+  "builtAt": "2026-12-23T20:48:07.198Z",
   "title": "Notas da versão v0.4.3",
-  "summary": "Build 3b78033 gerado em 23/12/2026, 17:27:21.",
-  "body": "## Notas da versão `v0.4.3`\n\n- Build local gerado."
+  "summary": "Build 86d7d17 gerado em 23/12/2026, 17:48:07.",
+  "body": "## Notas da versão `v0.4.3`\n\n\n### Commits incluídos\n- chore(release): atualizar ícones do bundle e sincronizar v0.4.3 (#9, #10) ()"
 }
