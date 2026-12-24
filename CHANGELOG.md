@@ -4,6 +4,11 @@ Todas as alterações relevantes do **Agork Desktop** são registradas neste arq
 
 O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill/agork-workflow/SKILL.md`).
 
+## [v0.5.2] - 2026-12-24
+
+### Adicionado
+- Disparo automático do workflow de Release (`.github/workflows/release.yml`) via `workflow_run` após a conclusão com sucesso do `CI` na branch `main` quando a tag `vX.Y.Z` ainda não existe (#28).
+
 ## [v0.5.1] - 2026-12-24
 
 ### Adicionado

@@ -1,8 +1,8 @@
 {
-  "version": "0.5.1",
-  "buildId": "0.5.1+ffd2faa.1798110623912",
-  "builtAt": "2026-12-24T11:10:23.912Z",
-  "title": "Notas da versão v0.5.1",
-  "summary": "Build ffd2faa gerado em 24/12/2026, 08:10:23.",
-  "body": "## Notas da versão `v0.5.1`\n\n\n### Commits incluídos\n- fix(skills,models): reconhecer /setup e expor modelos configurados no contexto dos agentes (#23, #24) ()\n- improvement(engine,run): execução paralela multi-thread e preservação de plano aprovado no handoff (#25) ()"
+  "version": "0.5.2",
+  "buildId": "0.5.2+735cc1c.1798111665742",
+  "builtAt": "2026-12-24T11:27:45.742Z",
+  "title": "Notas da versão v0.5.2",
+  "summary": "Build 735cc1c gerado em 24/12/2026, 08:27:45.",
+  "body": "## Notas da versão `v0.5.2`\n\n- Build local gerado."
 }

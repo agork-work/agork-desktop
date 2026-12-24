@@ -55,8 +55,8 @@ cargo test --workspace
 
 ## 4. Fluxo de Release e Comunicação (Pós-Merge)
 
-- O merge na `main` dispara apenas o workflow de validação (`ci.yml`).
-- A publicação da release (`release.yml`) é disparada por **tag `vX.Y.Z`** ou manualmente via **Actions → Release (`workflow_dispatch`)**.
+- O merge na `main` dispara o workflow de validação (`ci.yml`); quando o `CI` conclui com sucesso na `main` e a tag `vX.Y.Z` (versão de `tauri.conf.json`) ainda não existe, a publicação da release (`release.yml`) é disparada automaticamente via `workflow_run`.
+- Também é possível disparar `release.yml` por **tag `vX.Y.Z`** ou manualmente via **Actions → Release (`workflow_dispatch`)**.
 - Para mudanças visuais ou novas versões:
   - Salve os screenshots em `docs/media/releases/vX.Y.Z/`.
   - Publique/atualize uma **GitHub Discussion** na categoria **Announcements** com o resumo do que mudou, o que foi corrigido, os prints (apontando para a branch `main`) e o link direto da release publicada.

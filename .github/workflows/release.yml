@@ -4,6 +4,10 @@ on:
   push:
     tags:
       - "v*"
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       version:
@@ -21,15 +25,32 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
+      should_release: ${{ steps.version.outputs.should_release }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - id: version
         name: Resolver versão da release
         shell: bash
+        env:
+          WORKFLOW_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          WORKFLOW_EVENT: ${{ github.event.workflow_run.event }}
         run: |
+          should_release="true"
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             tag="${GITHUB_REF_NAME}"
             version="${tag#v}"
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_run" ]]; then
+            version="$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")"
+            tag="v${version}"
+            if [[ "${WORKFLOW_CONCLUSION}" != "success" || "${WORKFLOW_EVENT}" != "push" ]]; then
+              echo "CI não concluiu com sucesso em push na main; pulando release."
+              should_release="false"
+            elif git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+              echo "Tag ${tag} já existe; pulando release."
+              should_release="false"
+            fi
           elif [[ -n "${{ inputs.version }}" ]]; then
             version="${{ inputs.version }}"
             version="${version#v}"
@@ -40,10 +61,12 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "should_release=$should_release" >> "$GITHUB_OUTPUT"
 
   macos-arm64:
     name: macOS arm64 (.dmg)
     needs: version
+    if: needs.version.outputs.should_release == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -72,6 +95,7 @@ jobs:
   linux-x86_64:
     name: Linux x86_64 (.deb, .rpm e AppImage)
     needs: version
+    if: needs.version.outputs.should_release == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -112,6 +136,7 @@ jobs:
   windows-x86_64:
     name: Windows x86_64 (.exe e .msi)
     needs: version
+    if: needs.version.outputs.should_release == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -148,6 +173,7 @@ jobs:
   publicar:
     name: Publicar release
     needs: [version, macos-arm64, linux-x86_64, windows-x86_64]
+    if: needs.version.outputs.should_release == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
