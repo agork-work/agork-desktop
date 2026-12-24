@@ -243,6 +243,11 @@ pub fn find_executable(name: &str, tool: Tool) -> Result<PathBuf, RunError> {
             ".nodenv/shims",
             ".local/share/fnm/aliases/default/bin",
             ".local/share/pnpm",
+            ".local/share/mise/shims",
+            ".nix-profile/bin",
+            ".linuxbrew/bin",
+            ".yarn/bin",
+            ".config/yarn/global/node_modules/.bin",
             "Library/pnpm",
             "bin",
         ] {
@@ -250,6 +255,7 @@ pub fn find_executable(name: &str, tool: Tool) -> Result<PathBuf, RunError> {
         }
         for (manager_dir, executable_suffix) in [
             (".nvm/versions/node", "bin"),
+            (".config/nvm/versions/node", "bin"),
             (".asdf/installs/nodejs", "bin"),
             (".local/share/mise/installs/node", "bin"),
             (".local/share/fnm/node-versions", "installation/bin"),
@@ -273,11 +279,41 @@ pub fn find_executable(name: &str, tool: Tool) -> Result<PathBuf, RunError> {
     candidatos.push(PathBuf::from("/usr/bin").join(name));
     candidatos.push(PathBuf::from("/bin").join(name));
     candidatos.push(PathBuf::from("/snap/bin").join(name));
+    candidatos.push(PathBuf::from("/home/linuxbrew/.linuxbrew/bin").join(name));
 
     candidatos
         .into_iter()
         .find(|candidato| is_executable_file(candidato))
+        .or_else(|| find_in_login_shell(name))
         .ok_or(RunError::NotInstalled { tool })
+}
+
+/// Fallback no Linux: apps lançados pelo menu gráfico herdam um PATH mínimo, sem os
+/// diretórios adicionados em `.bashrc`/`.zshrc`. Pergunta ao shell de login do usuário.
+#[cfg(target_os = "linux")]
+fn find_in_login_shell(name: &str) -> Option<PathBuf> {
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    {
+        return None;
+    }
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
+    let out = std::process::Command::new(shell)
+        .args(["-l", "-i", "-c", &format!("command -v {name}")])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| PathBuf::from(l.trim()))
+        .find(|p| p.is_absolute() && is_executable_file(p))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn find_in_login_shell(_name: &str) -> Option<PathBuf> {
+    None
 }
 
 /// Retorna o executável e argumentos que ativam o launcher do Billion Context, quando instalado

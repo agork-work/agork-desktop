@@ -1439,7 +1439,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
         ) : (
           <Stack gap="sm">
             <Text size="xs" c="dimmed">
-              Cole um Personal Access Token com permissão de leitura/escrita em repositórios (`repo`). Fica salvo em `~/.agork/secrets.json`.
+              Cole um Personal Access Token com permissão em repositórios e projetos (`repo`, `read:user`, `read:org`, `project`, `read:project`). Fica salvo em `~/.agork/secrets.json`.
             </Text>
             <PasswordInput
               label="GitHub Personal Access Token"

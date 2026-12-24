@@ -25,6 +25,7 @@ import { carregarMensagensProjeto, salvarMensagensProjeto, semImagensEmbutidas, 
 import { carregarInboxItems, gerarProximoInboxId, salvarInboxItems, type InboxItem } from "./ui/inbox-types";
 import releaseNotes from "./generated/release-notes.json";
 import { InboxWorkspace } from "./ui/InboxWorkspace";
+import { SudoPrompt } from "./ui/SudoPrompt";
 import { DEFAULT_PREFERENCES, type AppPreferences, type AppTheme } from "./ui/app-preferences";
 import { I18nProvider, TextoDoErro, useT, type Language } from "./ui/i18n";
 import "./ui/chat-central.css";
@@ -319,8 +320,34 @@ export default function App() {
         setInboxSelecionadoId(novoItem.id);
       }
     };
+    const onInboxResolve = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        approvalId?: string;
+        threadId?: string;
+        kind?: InboxItem["kind"];
+        status: Exclude<InboxItem["status"], "pending">;
+      }>).detail;
+      if (!detail) return;
+      setInboxItems((atual) =>
+        atual.map((item) => {
+          if (item.status !== "pending") return item;
+          const matchesApproval = Boolean(detail.approvalId && item.approvalId === detail.approvalId);
+          const matchesThread = Boolean(
+            detail.threadId &&
+            item.threadId === detail.threadId &&
+            (!detail.kind || item.kind === detail.kind),
+          );
+          if (!matchesApproval && !matchesThread) return item;
+          return { ...item, status: detail.status, read: true, updatedAt: Date.now() };
+        }),
+      );
+    };
     window.addEventListener("agork:inbox-add", onInboxAdd);
-    return () => window.removeEventListener("agork:inbox-add", onInboxAdd);
+    window.addEventListener("agork:inbox-resolve", onInboxResolve);
+    return () => {
+      window.removeEventListener("agork:inbox-add", onInboxAdd);
+      window.removeEventListener("agork:inbox-resolve", onInboxResolve);
+    };
   }, [settingsAberto, workflowAtivo, skillsAtivo, projetoAtual?.root]);
   const [navHistory, setNavHistory] = useState<
     { mode: "chat" | "project" | "workflow" | "skills"; projectRoot?: string | null }[]
@@ -574,6 +601,13 @@ export default function App() {
         setPlanoPendente(null);
         setApprovalIdPendente(null);
         window.dispatchEvent(new CustomEvent("agork:approval-state", { detail: null }));
+        setInboxItems((atual) =>
+          atual.map((item) =>
+            item.status === "pending" && item.kind === "workflow-approval"
+              ? { ...item, status: "completed", read: true, updatedAt: Date.now() }
+              : item,
+          ),
+        );
         const finalStatus = payload.status === "completed" ? "completed" : payload.status === "cancelled" ? "cancelled" : "failed";
         setExecucoesAgentes((atual) =>
           atual.map((item) =>
@@ -1223,6 +1257,7 @@ export default function App() {
 
   return (
     <I18nProvider language={preferencias.language}>
+      <SudoPrompt />
     <IconRail
       inboxAtivo={inboxAtivo}
       inboxUnreadCount={inboxItems.filter((item) => !item.read).length}
@@ -1342,6 +1377,10 @@ export default function App() {
           inboxSelecionadoId={inboxSelecionadoId}
           onSelecionarInboxItem={(item) => {
             setInboxSelecionadoId(item.id);
+            setInboxAtivo(true);
+            setWorkflowAtivo(false);
+            setSkillsAtivo(false);
+            setSkillEditor(null);
             if (!item.read) {
               setInboxItems((atual) => atual.map((i) => (i.id === item.id ? { ...i, read: true } : i)));
             }
@@ -1402,6 +1441,10 @@ export default function App() {
           inboxSelecionadoId={inboxSelecionadoId}
           onSelecionarInboxItem={(item) => {
             setInboxSelecionadoId(item.id);
+            setInboxAtivo(true);
+            setWorkflowAtivo(false);
+            setSkillsAtivo(false);
+            setSkillEditor(null);
             if (!item.read) {
               setInboxItems((atual) => atual.map((i) => (i.id === item.id ? { ...i, read: true } : i)));
             }

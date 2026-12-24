@@ -4726,6 +4726,19 @@ pub fn decide_plan(
     sessao.decidir(&approval_id, decisao)
 }
 
+/// Resposta ao pedido de `sudo` do chat. `password = None` nega o comando.
+#[tauri::command]
+pub fn answer_sudo_request(request_id: String, password: Option<String>) -> Result<(), ErroApp> {
+    if crate::sudo_prompt::responder(&request_id, password) {
+        Ok(())
+    } else {
+        Err(ErroApp::new(
+            "run.sudo_expired",
+            "o pedido de sudo expirou ou já foi respondido",
+        ))
+    }
+}
+
 #[tauri::command]
 pub fn cancel_run(state: State<'_, AppState>) -> Result<(), ErroApp> {
     let slot = bloquear(&state.run)?;

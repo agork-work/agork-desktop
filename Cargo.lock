@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "agork-adapters"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "agork-core",
  "agork-store",
@@ -54,11 +54,12 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
 name = "agork-cli"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "agork-core",
  "agork-store",
@@ -68,7 +69,7 @@ dependencies = [
 
 [[package]]
 name = "agork-core"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -77,7 +78,7 @@ dependencies = [
 
 [[package]]
 name = "agork-desktop"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "agork-adapters",
  "agork-core",
@@ -94,11 +95,12 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
 name = "agork-store"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "aes-gcm",
  "agork-core",

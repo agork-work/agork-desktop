@@ -188,7 +188,7 @@ export function GitHubConnectModal({
         ) : (
           <Stack gap="sm">
             <Text size="xs" c="dimmed">
-              Cole um Personal Access Token (classic ou fine-grained) com escopos <code>repo</code> e <code>read:user</code>. O token fica salvo apenas para este projeto no cofre do sistema operacional.
+              Cole um Personal Access Token (classic ou fine-grained) com escopos <code>repo</code>, <code>read:user</code>, <code>read:org</code>, <code>project</code> e <code>read:project</code>. O token fica salvo apenas para este projeto no cofre do sistema operacional.
             </Text>
             <PasswordInput
               label="GitHub Token"

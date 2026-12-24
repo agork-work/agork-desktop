@@ -1,8 +1,8 @@
 {
-  "version": "0.4.3",
-  "buildId": "0.4.3+86d7d17.1798058887198",
-  "builtAt": "2026-12-23T20:48:07.198Z",
-  "title": "Notas da versão v0.4.3",
-  "summary": "Build 86d7d17 gerado em 23/12/2026, 17:48:07.",
-  "body": "## Notas da versão `v0.4.3`\n\n\n### Commits incluídos\n- chore(release): atualizar ícones do bundle e sincronizar v0.4.3 (#9, #10) ()"
+  "version": "0.4.4",
+  "buildId": "0.4.4+0c5183d.1798071319991",
+  "builtAt": "2026-12-24T00:15:19.991Z",
+  "title": "Notas da versão v0.4.4",
+  "summary": "Build 0c5183d gerado em 23/12/2026, 21:15:20.",
+  "body": "## Notas da versão `v0.4.4`\n\n\n### Commits incluídos\n- fix(tests): corrigir testes de sudo flaky no Linux e inaplicáveis no macOS (#17) ()\n- feat(linux): prompt de senha sudo no app (#17) ()\n- Merge pull request #16 from agork-work/release-v0.4.3-9 ()\n- chore(release): sincronizar Cargo.lock com v0.4.3 (#8, #9) ()"
 }

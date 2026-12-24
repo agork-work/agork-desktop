@@ -181,6 +181,16 @@ pub struct SubagentTaskResult {
     pub output: String,
 }
 
+/// Aprovação interativa de comandos com `sudo` (somente chat, Linux).
+pub trait SudoApprover: fmt::Debug + Send + Sync {
+    /// Pergunta ao usuário se `command` pode rodar com `sudo` e obtém a senha.
+    /// `None` = negado, cancelado ou sem resposta.
+    fn request_password(&self, command: &str) -> Option<String>;
+
+    /// Descarta a senha guardada (ex.: sudo informou senha incorreta).
+    fn invalidate(&self);
+}
+
 /// Executor de delegação para subagentes diretos no fluxo de trabalho.
 pub trait SubagentDelegate: fmt::Debug + Send + Sync {
     /// Lista os subagentes diretos disponíveis para o agente pai informado (por id ou nome).

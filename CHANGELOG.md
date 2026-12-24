@@ -4,6 +4,11 @@ Todas as alterações relevantes do **Agork Desktop** são registradas neste arq
 
 O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill/agork-workflow/SKILL.md`).
 
+## [v0.4.4] - 2026-12-23
+
+### Adicionado
+- Prompt de senha sudo no app para comandos executados pelos agentes (#17).
+
 ## [v0.4.3] - 2026-12-22
 
 ### Corrigido
