@@ -1015,6 +1015,14 @@ export default function App() {
       .catch((e) => setErro(e));
   }, []);
 
+  const mensagensProjetoPorRootRef = useRef<Map<string, ChatMessage[]>>(new Map());
+  const chatAtualIdRef = useRef<string | null>(chatAtualId);
+  chatAtualIdRef.current = chatAtualId;
+  const projetoAtualRef = useRef<ProjectInfo | null>(projetoAtual);
+  projetoAtualRef.current = projetoAtual;
+  const historicoProjetoCarregadoRef = useRef<string | null>(historicoProjetoCarregado);
+  historicoProjetoCarregadoRef.current = historicoProjetoCarregado;
+
   useEffect(() => {
     const root = projetoAtual?.root;
     if (!root || projetoAtual?.kind === "google-drive") {
@@ -1022,10 +1030,17 @@ export default function App() {
       setHistoricoProjetoCarregado(null);
       return;
     }
+    const emMemoria = mensagensProjetoPorRootRef.current.get(root);
+    if (emMemoria) {
+      setMensagensProjeto(emMemoria);
+      setHistoricoProjetoCarregado(root);
+      return;
+    }
     let ativo = true;
     setHistoricoProjetoCarregado(null);
     carregarMensagensProjeto(root).then((messages) => {
       if (!ativo) return;
+      mensagensProjetoPorRootRef.current.set(root, messages);
       setMensagensProjeto(messages);
       setHistoricoProjetoCarregado(root);
     }).catch((failure) => {
@@ -1040,6 +1055,7 @@ export default function App() {
   useEffect(() => {
     const root = projetoAtual?.root;
     if (!root || projetoAtual?.kind === "google-drive" || historicoProjetoCarregado !== root) return;
+    mensagensProjetoPorRootRef.current.set(root, mensagensProjeto);
     setThreadsPorProjeto((atual) => ({
       ...atual,
       [root]: mensagensProjeto
@@ -1088,7 +1104,51 @@ export default function App() {
 
   const atualizarMensagensProjeto: Dispatch<SetStateAction<ChatMessage[]>> = (update) => {
     if (!projetoAtual || projetoAtual.kind === "google-drive" || historicoProjetoCarregado !== projetoAtual.root) return;
-    setMensagensProjeto(update);
+    const root = projetoAtual.root;
+    setMensagensProjeto((atuais) => {
+      const proximo = typeof update === "function" ? update(atuais) : update;
+      mensagensProjetoPorRootRef.current.set(root, proximo);
+      return proximo;
+    });
+  };
+
+  const atualizarMensagensDeOrigem = (
+    origin: { chatOnly: boolean; projectRoot: string | null; chatId: string | null },
+    update: SetStateAction<ChatMessage[]>,
+  ) => {
+    if (origin.chatOnly) {
+      if (origin.chatId && origin.chatId === chatAtualIdRef.current) {
+        setMensagensChat(update);
+      } else if (origin.chatId) {
+        setChats((atuais) =>
+          atuais.map((chat) => {
+            if (chat.id !== origin.chatId) return chat;
+            const proximo = typeof update === "function" ? update(chat.messages) : update;
+            return { ...chat, messages: proximo, updatedAt: Date.now() };
+          }),
+        );
+      } else {
+        setMensagensChat(update);
+      }
+      return;
+    }
+    const root = origin.projectRoot;
+    if (!root) {
+      atualizarMensagensProjeto(update);
+      return;
+    }
+    if (projetoAtualRef.current?.root === root && historicoProjetoCarregadoRef.current === root) {
+      setMensagensProjeto((atuais) => {
+        const proximo = typeof update === "function" ? update(atuais) : update;
+        mensagensProjetoPorRootRef.current.set(root, proximo);
+        return proximo;
+      });
+      return;
+    }
+    const atuais = mensagensProjetoPorRootRef.current.get(root) ?? [];
+    const proximo = typeof update === "function" ? update(atuais) : update;
+    mensagensProjetoPorRootRef.current.set(root, proximo);
+    void salvarMensagensProjeto(root, proximo).catch(() => {});
   };
 
   const abrir = async (projeto: ProjectInfo) => {
@@ -1557,9 +1617,11 @@ export default function App() {
               )}
               <Box style={{ flex: 1, minHeight: 0, display: !inboxAtivo && !workflowAtivo && !skillsAtivo && !skillEditor ? "flex" : "none", flexDirection: "column" }}>
                 <ChatCentral
-                  key={chatOnly ? chatAtualId ?? "chat" : projetoAtual?.root ?? "project"}
+                  key="main-chat"
                   projetoAtual={chatOnly ? null : projetoAtual}
                   chatOnly={chatOnly}
+                  chatId={chatOnly ? chatAtualId : null}
+                  onUpdateOriginMessages={atualizarMensagensDeOrigem}
                   messages={chatOnly ? mensagensChat : mensagensProjeto}
                   setMessages={chatOnly ? setMensagensChat : atualizarMensagensProjeto}
                   tasks={chatOnly ? undefined : quadroTarefas.tasks}
