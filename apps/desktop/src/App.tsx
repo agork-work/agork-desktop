@@ -14,6 +14,7 @@ import { salvarPerfil, setupInicialPendente } from "./api/settings";
 import { decidirPlano } from "./api/run";
 import { carregarHistoricoChat, salvarHistoricoChat } from "./api/chat";
 import { listarSkills, type SkillInfo } from "./api/skills";
+import { sincronizarSkillsPadrao } from "./api/defaultSkills";
 import type { Profile, ProjectInfo, RunEvent, WorkflowTask } from "./api/types";
 import { BarraLateral, type ProjectThreadItem } from "./ui/BarraLateral";
 import { Cabecalho, type PainelId } from "./ui/Cabecalho";
@@ -1202,6 +1203,15 @@ export default function App() {
       void listarSkills().then(setSkillsLista).catch(() => setSkillsLista([]));
     };
     carregarSkills();
+    // Instala a cópia embutida (offline) e depois busca a versão mais recente das skills padrão.
+    void sincronizarSkillsPadrao(false)
+      .catch(() => undefined)
+      .then(() => {
+        carregarSkills();
+        return sincronizarSkillsPadrao(true);
+      })
+      .then(carregarSkills)
+      .catch(() => undefined);
     window.addEventListener("agork:skills-updated", carregarSkills);
     return () => window.removeEventListener("agork:skills-updated", carregarSkills);
   }, [projetoAtual?.root]);

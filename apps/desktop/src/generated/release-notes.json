@@ -1,8 +1,8 @@
 {
-  "version": "0.4.4",
-  "buildId": "0.4.4+7784db1.1798072664003",
-  "builtAt": "2026-12-24T00:37:44.003Z",
-  "title": "Notas da versão v0.4.4",
-  "summary": "Build 7784db1 gerado em 23/12/2026, 21:37:44.",
-  "body": "## Notas da versão `v0.4.4`\n\n\n### Commits incluídos\n- Merge pull request #18 from agork-work/release-v0.4.4-17 ()\n- fix(inbox,github): corrigir 'Needs attention' e ampliar escopos OAuth/GitHub App (#15, #19) ()\n- fix(tests): corrigir testes de sudo flaky no Linux e inaplicáveis no macOS (#17) ()\n- feat(linux): prompt de senha sudo no app (#17) ()\n- Merge pull request #16 from agork-work/release-v0.4.3-9 ()\n- chore(release): sincronizar Cargo.lock com v0.4.3 (#8, #9) ()"
+  "version": "0.5.0",
+  "buildId": "0.5.0+26eeee4.1798078817379",
+  "builtAt": "2026-12-24T02:20:17.378Z",
+  "title": "Notas da versão v0.5.0",
+  "summary": "Build 26eeee4 gerado em 23/12/2026, 23:20:17.",
+  "body": "## Notas da versão `v0.5.0`\n\n\n### Commits incluídos\n- fix(linux): detectar CLI do Codex embutida no app ChatGPT (#21) ()\n- fix(ui): aplicar moldura arredondada em Workflow, Skills e Settings (#14) ()\n- Merge pull request #18 from agork-work/release-v0.4.4-17 ()\n- fix(inbox,github): corrigir 'Needs attention' e ampliar escopos OAuth/GitHub App (#15, #19) ()\n- fix(tests): corrigir testes de sudo flaky no Linux e inaplicáveis no macOS (#17) ()\n- feat(linux): prompt de senha sudo no app (#17) ()\n- Merge pull request #16 from agork-work/release-v0.4.3-9 ()\n- chore(release): sincronizar Cargo.lock com v0.4.3 (#8, #9) ()"
 }

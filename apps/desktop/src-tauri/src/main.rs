@@ -140,6 +140,8 @@ fn main() {
             commands::read_project_image,
             commands::read_chat_image,
             commands::list_skills,
+            commands::list_default_skills,
+            commands::sync_default_skills,
             commands::create_skill_draft,
             commands::import_skill_content,
             commands::install_skills_from_repo,

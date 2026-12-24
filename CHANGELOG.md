@@ -4,6 +4,17 @@ Todas as alterações relevantes do **Agork Desktop** são registradas neste arq
 
 O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill/agork-workflow/SKILL.md`).
 
+## [v0.5.0] - 2026-12-23
+
+### Adicionado
+- Aba **Módulos** substitui Skills na barra lateral: página principal com as skills padrão do repositório `agork-work/skills`, aba de outros portais (skills.sh, clawhub.ai), instaladas e espaço para módulos do sistema (#13).
+- As skills padrão são baixadas a cada build (`build.rs`, embutidas no app) e atualizadas na inicialização e sob demanda (#13).
+- Sugestão de skills padrão por função ao criar/editar agentes (#13).
+
+### Corrigido
+- Linux: detecta a CLI do Codex embutida no app ChatGPT (`/usr/lib/chatgpt/resources/codex`) (#21).
+- Moldura arredondada em Workflow, Skills e Settings (#14).
+
 ## [v0.4.4] - 2026-12-23
 
 ### Adicionado

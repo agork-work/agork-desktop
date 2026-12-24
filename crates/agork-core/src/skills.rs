@@ -216,6 +216,105 @@ fn unquote(raw: &str) -> String {
     raw.to_string()
 }
 
+/// Repositório oficial das skills padrão do Agork.
+pub const DEFAULT_SKILLS_REPO: &str = "https://github.com/agork-work/skills";
+const DEFAULT_SKILLS_MANIFEST: &str = "default-skills.json";
+
+/// Metadados de uma skill padrão (frontmatter estendido do repositório `agork-work/skills`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DefaultSkillMeta {
+    pub name: String,
+    pub folder: String,
+    pub description: String,
+    /// `management`, `maintenance` ou `operation`.
+    pub category: String,
+    pub version: String,
+    /// `any` ou o papel sugerido (ex.: `devops`, `project-manager`).
+    pub agent: String,
+}
+
+/// Lê `category`, `version` e `agent` do frontmatter, com padrões quando ausentes.
+pub fn parse_default_skill_meta(folder: &str, text: &str) -> Result<DefaultSkillMeta, SkillError> {
+    let base = parse_skill_md(text)?;
+    let lines: Vec<&str> = text.trim_start_matches('\u{feff}').lines().collect();
+    let close = lines
+        .iter()
+        .skip(1)
+        .position(|line| line.trim() == "---")
+        .map_or(lines.len(), |index| index + 1);
+    let fields = parse_frontmatter_fields(&lines[1..close]);
+    let get = |key: &str, default: &str| {
+        fields
+            .get(key)
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| default.to_string())
+    };
+    Ok(DefaultSkillMeta {
+        name: base.name,
+        folder: folder.to_string(),
+        description: base.description,
+        category: get("category", "operation"),
+        version: get("version", "0.0.0"),
+        agent: get("agent", "any"),
+    })
+}
+
+/// Atualiza as skills padrão em `dest_dir`: primeiro a cópia embutida no build (`bundled`,
+/// funciona offline), depois o repositório oficial (`repo_url`, quando `online`).
+/// Falhas de rede são toleradas se a cópia embutida foi aplicada. Grava o manifesto
+/// `default-skills.json` ao lado de `dest_dir` e devolve as pastas gerenciadas.
+pub fn sync_default_skills(
+    dest_dir: &Path,
+    bundled: Option<&Path>,
+    repo_url: &str,
+    online: bool,
+) -> Result<Vec<String>, SkillError> {
+    fs::create_dir_all(dest_dir)?;
+    let mut names: Vec<String> = Vec::new();
+    let mut last_error = None;
+    if let Some(dir) = bundled.filter(|dir| dir.is_dir()) {
+        match copy_skills_from(dir, dest_dir, true) {
+            Ok(list) => names.extend(list),
+            Err(err) => last_error = Some(err),
+        }
+    }
+    if online {
+        match install_skills_from_repo(repo_url, dest_dir, true) {
+            Ok(list) => names.extend(list),
+            Err(err) => last_error = Some(err),
+        }
+    }
+    if names.is_empty() {
+        return Err(last_error.unwrap_or(SkillError::NoSkillsFound));
+    }
+    names.sort();
+    names.dedup();
+    if let Some(parent) = dest_dir.parent() {
+        let json = serde_json::to_vec_pretty(&names).map_err(io::Error::other)?;
+        fs::write(parent.join(DEFAULT_SKILLS_MANIFEST), json)?;
+    }
+    Ok(names)
+}
+
+/// Skills padrão instaladas, segundo o manifesto gravado por [`sync_default_skills`].
+pub fn list_default_skills(dest_dir: &Path) -> Vec<DefaultSkillMeta> {
+    let Some(manifest) = dest_dir.parent().map(|p| p.join(DEFAULT_SKILLS_MANIFEST)) else {
+        return Vec::new();
+    };
+    let names: Vec<String> = fs::read_to_string(manifest)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    names
+        .iter()
+        .filter_map(|folder| {
+            let text = fs::read_to_string(dest_dir.join(folder).join(SKILL_FILE)).ok()?;
+            parse_default_skill_meta(folder, &text).ok()
+        })
+        .collect()
+}
+
 /// Descobre skills nas pastas global e de projeto. Pastas sem SKILL.md válido são ignoradas.
 /// Quando o nome é igual, a skill do projeto vence a global. Resultado ordenado por nome.
 pub fn discover_skills(global_dir: &Path, project_dir: Option<&Path>) -> Vec<Skill> {
@@ -555,6 +654,30 @@ mod tests {
 
     fn skill_md(name: &str, description: &str) -> String {
         format!("---\nname: {name}\ndescription: {description}\n---\n\nCorpo de {name}.\n")
+    }
+
+    #[test]
+    fn sync_default_skills_usa_copia_embutida_e_grava_manifesto() {
+        let t = Teste::novo("defaults");
+        t.escrever(
+            "bundle/brainstorming/SKILL.md",
+            "---\nname: brainstorming\ndescription: d\ncategory: management\nversion: 0.2.0\nagent: project-manager\n---\n\ncorpo\n",
+        );
+        let dest = t.raiz.join("home/skills");
+        let nomes =
+            sync_default_skills(&dest, Some(&t.raiz.join("bundle")), "", false).expect("sync");
+        assert_eq!(nomes, vec!["brainstorming".to_string()]);
+        let lista = list_default_skills(&dest);
+        assert_eq!(lista.len(), 1);
+        assert_eq!(lista[0].category, "management");
+        assert_eq!(lista[0].version, "0.2.0");
+        assert_eq!(lista[0].agent, "project-manager");
+    }
+
+    #[test]
+    fn sync_default_skills_sem_fonte_falha() {
+        let t = Teste::novo("defaults-vazio");
+        assert!(sync_default_skills(&t.raiz.join("s"), None, "", false).is_err());
     }
 
     #[test]

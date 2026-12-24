@@ -89,7 +89,7 @@ export function IconRail({
     },
     {
       key: "skills",
-      label: t("Skills"),
+      label: t("Modules"),
       active: !settingsAtivo && skillsAtivo,
       onClick: onAbrirSkills,
       icon: <IconPuzzle size={26} stroke={1.6} />,

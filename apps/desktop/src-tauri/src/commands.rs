@@ -3026,6 +3026,73 @@ pub fn list_skills() -> Result<Vec<SkillInfoDto>, ErroApp> {
         .collect()
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefaultSkillDto {
+    name: String,
+    folder: String,
+    description: String,
+    category: String,
+    version: String,
+    agent: String,
+    path: String,
+}
+
+fn default_skills_dto(global: &std::path::Path) -> Vec<DefaultSkillDto> {
+    agork_core::skills::list_default_skills(global)
+        .into_iter()
+        .map(|meta| DefaultSkillDto {
+            path: format!("@skills/{}/SKILL.md", meta.folder),
+            name: meta.name,
+            folder: meta.folder,
+            description: meta.description,
+            category: meta.category,
+            version: meta.version,
+            agent: meta.agent,
+        })
+        .collect()
+}
+
+/// Skills padrão (repositório `agork-work/skills`) já instaladas no disco.
+#[tauri::command]
+pub fn list_default_skills() -> Result<Vec<DefaultSkillDto>, ErroApp> {
+    Ok(default_skills_dto(&pasta_skills_global()?))
+}
+
+/// Aplica a cópia embutida no build e baixa a versão mais recente do repositório oficial.
+/// `online = false` usa só a cópia embutida.
+#[tauri::command]
+pub async fn sync_default_skills(
+    app: tauri::AppHandle,
+    online: bool,
+) -> Result<Vec<DefaultSkillDto>, ErroApp> {
+    use tauri::Manager;
+    let global = pasta_skills_global()?;
+    let bundled = app
+        .path()
+        .resource_dir()
+        .ok()
+        .map(|dir| dir.join("default-skills"))
+        .filter(|dir| dir.is_dir())
+        .or_else(|| {
+            let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/default-skills");
+            dev.is_dir().then_some(dev)
+        });
+    let destino = global.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        agork_core::skills::sync_default_skills(
+            &destino,
+            bundled.as_deref(),
+            agork_core::skills::DEFAULT_SKILLS_REPO,
+            online,
+        )
+    })
+    .await
+    .map_err(|err| ErroApp::new("skill.sync_failed", err.to_string()))?
+    .map_err(|err| ErroApp::new("skill.sync_failed", err.to_string()))?;
+    Ok(default_skills_dto(&global))
+}
+
 #[tauri::command]
 pub fn create_skill_draft(name: String) -> Result<String, ErroApp> {
     let folder_name = slug_da_skill(&name)?;
