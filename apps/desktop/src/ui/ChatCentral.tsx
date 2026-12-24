@@ -106,7 +106,16 @@ interface Props {
   onExpandirSidebar?: () => void;
 }
 
-interface PedidoEnfileirado { request: string; selectedAgentId?: string; chatOnly: boolean; planMode: boolean; attachments: string[]; threadId: string; runId: string }
+interface PedidoEnfileirado {
+  request: string;
+  selectedAgentId?: string;
+  chatOnly: boolean;
+  planMode: boolean;
+  attachments: string[];
+  threadId: string;
+  runId: string;
+  origin?: { chatOnly: boolean; projectRoot: string | null; chatId: string | null };
+}
 
 function agruparThreads(messages: ChatMessage[]) {
   const threads: { id: string; messages: ChatMessage[] }[] = [];
@@ -754,6 +763,40 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
   const [taskDoneWhen, setTaskDoneWhen] = useState("");
   const imagensAntesDaExecucao = useRef<{ root: string; paths: Set<string>; chatOnly: boolean; threadId: string | null; runId: string } | null>(null);
   const filaExecucao = useRef<PedidoEnfileirado[]>([]);
+  const [queuedMessages, setQueuedMessages] = useState<Array<{ runId: string; preview: string; agentName?: string }>>([]);
+  const sincronizarFilaVisivel = () => {
+    setQueuedMessages(
+      filaExecucao.current.map((item) => {
+        const agent = item.selectedAgentId
+          ? agentesAtuais.current.find((a) => a.id === item.selectedAgentId)
+          : undefined;
+        const firstLine = item.request.trim().split(/\r?\n/, 1)[0] ?? "";
+        return {
+          runId: item.runId,
+          preview: firstLine.length > 90 ? `${firstLine.slice(0, 90)}…` : firstLine,
+          agentName: agent?.name,
+        };
+      }),
+    );
+  };
+  const enfileirarPedido = (pedido: PedidoEnfileirado) => {
+    const comOrigem: PedidoEnfileirado = pedido.origin
+      ? pedido
+      : {
+          ...pedido,
+          origin: {
+            chatOnly: pedido.chatOnly,
+            projectRoot: pedido.chatOnly ? null : (projetoAtualRef.current?.root ?? null),
+            chatId: pedido.chatOnly ? (chatIdAtualRef.current ?? null) : null,
+          },
+        };
+    filaExecucao.current.push(comOrigem);
+    sincronizarFilaVisivel();
+  };
+  const removerDaFila = (runId: string) => {
+    filaExecucao.current = filaExecucao.current.filter((item) => item.runId !== runId);
+    sincronizarFilaVisivel();
+  };
   const iniciarPedidoRef = useRef<(prompt: string, selectedAgentId?: string, chatOnly?: boolean, planMode?: boolean, attachments?: string[], runId?: string) => Promise<void>>(async () => {});
   const proximoDaFilaRef = useRef<() => void>(() => {});
   const mensagensAtuais = useRef(messages);
@@ -1967,6 +2010,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
 
   proximoDaFilaRef.current = () => {
     const next = filaExecucao.current.shift();
+    sincronizarFilaVisivel();
       if (!next) {
       threadEmExecucao.current = null;
         runEmExecucao.current = null;
@@ -2030,13 +2074,22 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
     setRunning(true);
     threadEmExecucao.current = next.threadId;
     chatOnlyExecucao.current = next.chatOnly;
+    if (next.origin) {
+      runOriginRef.current = next.origin;
+    }
     setAtividadeExecucao({ titulo: "Iniciando agente…", detalhe: next.attachments.length ? `Preparando ${next.attachments.length} arquivo(s) anexado(s)` : undefined });
     void iniciarPedidoRef.current(prompt, next.selectedAgentId, next.chatOnly, next.planMode, [...new Set([...next.attachments, ...anexosDaConversa, ...imagensDaConversa])], next.runId).catch((failure) => {
-      filaExecucao.current = [];
-      if (runEmExecucao.current === next.runId) runEmExecucao.current = null;
-      setRunning(false);
-      setAtividadeExecucao(null);
+      if (runEmExecucao.current === next.runId) {
+        runEmExecucao.current = null;
+        runOriginRef.current = null;
+      }
       setError(textoDoErroAtual.current(failure));
+      if (filaExecucao.current.length > 0) {
+        proximoDaFilaRef.current();
+      } else {
+        setRunning(false);
+        setAtividadeExecucao(null);
+      }
     });
   };
 
@@ -2221,7 +2274,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
         },
       ]);
 
-      filaExecucao.current.push({
+      enfileirarPedido({
         request: promptNovoAgente,
         selectedAgentId: novoAgenteObj.id,
         chatOnly: false,
@@ -2244,7 +2297,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
     }
 
     if (running) {
-      filaExecucao.current.push({ request: promptExecucao, selectedAgentId: targetAgentId, chatOnly, planMode: usarPlano, attachments: anexosCompletos, threadId, runId });
+      enfileirarPedido({ request: promptExecucao, selectedAgentId: targetAgentId, chatOnly, planMode: usarPlano, attachments: anexosCompletos, threadId, runId });
       setAtividadeExecucao({ titulo: "Mensagem na fila", detalhe: "A execução atual termina antes de iniciar esta solicitação." });
       return;
     }
@@ -2252,7 +2305,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
     setAtividadeExecucao({ titulo: "Preparando execução…", detalhe: anexos.length ? `Preparando ${anexos.length} arquivo(s) anexado(s)` : undefined });
     try {
       const pedido = { request: promptExecucao, selectedAgentId: targetAgentId, chatOnly, planMode: usarPlano, attachments: anexosCompletos, threadId, runId };
-      filaExecucao.current.push(pedido);
+      enfileirarPedido(pedido);
       threadEmExecucao.current = threadId;
       chatOnlyExecucao.current = chatOnly;
       proximoDaFilaRef.current();
@@ -3276,6 +3329,45 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
             </Group>
           </Paper>
         )}
+        {queuedMessages.length > 0 && (
+          <Paper p="xs" mb="xs" radius="md" withBorder>
+            <Stack gap={4}>
+              <Group justify="space-between" gap="xs">
+                <Text size="xs" fw={600} c="dimmed">
+                  {t("Na fila")} ({queuedMessages.length})
+                </Text>
+                <Button
+                  size="compact-xs"
+                  variant="subtle"
+                  color="gray"
+                  onClick={() => {
+                    filaExecucao.current = [];
+                    sincronizarFilaVisivel();
+                  }}
+                >
+                  {t("Limpar fila")}
+                </Button>
+              </Group>
+              {queuedMessages.map((item, idx) => (
+                <Group key={item.runId} justify="space-between" gap="xs" wrap="nowrap">
+                  <Text size="xs" truncate style={{ flex: 1 }}>
+                    {idx + 1}. {item.agentName ? `@${item.agentName}: ` : ""}
+                    {item.preview || t("Mensagem na fila")}
+                  </Text>
+                  <ActionIcon
+                    size="xs"
+                    variant="subtle"
+                    color="gray"
+                    aria-label={t("Remover da fila")}
+                    onClick={() => removerDaFila(item.runId)}
+                  >
+                    <IconX size={12} />
+                  </ActionIcon>
+                </Group>
+              ))}
+            </Stack>
+          </Paper>
+        )}
         <Paper className="chat-composer" p="sm" radius="lg" withBorder>
           {selectedAgent && (
             <Group gap="xs" mb="xs" className="chat-agent-selection">
@@ -3421,7 +3513,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
             </Group>
             <Group gap={6} wrap="nowrap">
               {running && (chatOnly || disableThreads || Boolean(threadViewId)) && (
-                <ActionIcon color="red" variant="subtle" aria-label={t("Parar")} onClick={() => { filaExecucao.current = []; setAtividadeExecucao({ titulo: "Cancelando…" }); void cancelarExecucao().catch((e) => setError(textoDoErro(e))); }}>
+                <ActionIcon color="red" variant="subtle" aria-label={t("Parar")} onClick={() => { filaExecucao.current = []; sincronizarFilaVisivel(); setAtividadeExecucao({ titulo: "Cancelando…" }); void cancelarExecucao().catch((e) => setError(textoDoErro(e))); }}>
                   <IconPlayerStop size={18} />
                 </ActionIcon>
               )}
