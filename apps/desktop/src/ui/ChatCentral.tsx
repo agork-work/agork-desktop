@@ -2020,6 +2020,14 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
       setPendingApprovalId(null);
       setFeedback("");
       setError(null);
+      window.dispatchEvent(new CustomEvent("agork:inbox-resolve", {
+        detail: {
+          approvalId: pendingApprovalId,
+          threadId: threadId ?? undefined,
+          kind: "workflow-approval",
+          status: approved ? "approved" : "rejected",
+        },
+      }));
       window.dispatchEvent(new CustomEvent("agork:approval-state", { detail: null }));
     } catch (e) {
       setError(textoDoErro(e));
@@ -3154,13 +3162,27 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
             <Group justify="flex-end" gap="xs">
               {stepPlan.status === "awaiting_approval" && (
                 <>
-                  <Button size="xs" variant="default" color="red" leftSection={<IconX size={14} />} onClick={() => setStepPlan(null)}>
+                  <Button
+                    size="xs"
+                    variant="default"
+                    color="red"
+                    leftSection={<IconX size={14} />}
+                    onClick={() => {
+                      window.dispatchEvent(new CustomEvent("agork:inbox-resolve", {
+                        detail: { threadId: stepPlan.planThreadId, kind: "step-plan", status: "rejected" },
+                      }));
+                      setStepPlan(null);
+                    }}
+                  >
                     {t("Cancelar")}
                   </Button>
                   <Button
                     size="xs"
                     leftSection={<IconPlayerPlay size={14} />}
                     onClick={() => {
+                      window.dispatchEvent(new CustomEvent("agork:inbox-resolve", {
+                        detail: { threadId: stepPlan.planThreadId, kind: "step-plan", status: "approved" },
+                      }));
                       atualizarMensagensAtuais.current((current) =>
                         current.map((msg) => (msg.id === stepPlan.planThreadId ? { ...msg, threadStatus: "done" } : msg)),
                       );

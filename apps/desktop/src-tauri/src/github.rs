@@ -10,6 +10,7 @@ use crate::state::{bloquear, AppState};
 const SECRET_TOKEN_KEY: &str = "github_agork_token";
 const SECRET_CLIENT_ID_KEY: &str = "github_agork_client_id";
 const DEFAULT_OAUTH_CLIENT_ID: &str = "Ov23liHC7SVqJe2Yj18r";
+const GITHUB_OAUTH_SCOPES: &str = "repo read:user read:org project read:project";
 const USER_AGENT: &str = "Agork-Desktop/0.1";
 
 fn fnv1a_64(bytes: &[u8]) -> u64 {
@@ -562,7 +563,7 @@ pub async fn github_app_start_device_flow(
     let resp = client
         .post("https://github.com/login/device/code")
         .header("Accept", "application/json")
-        .form(&[("client_id", trimmed), ("scope", "repo read:user")])
+        .form(&[("client_id", trimmed), ("scope", GITHUB_OAUTH_SCOPES)])
         .send()
         .await
         .map_err(|e| ErroApp::interno(format!("erro ao iniciar Device Flow: {e}")))?;
@@ -708,7 +709,9 @@ pub async fn github_app_create_via_manifest() -> Result<GitHubAppCreatedDto, Err
             "contents": "write",
             "issues": "write",
             "pull_requests": "write",
-            "metadata": "read"
+            "metadata": "read",
+            "repository_projects": "write",
+            "organization_projects": "write"
         },
         "default_events": []
     });

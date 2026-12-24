@@ -661,6 +661,9 @@ export function PainelWorkflow({ versao = 0, onEditAgent }: Props) {
     const fb = approvalFeedback.trim();
     setPendingApproval(null);
     setApprovalFeedback("");
+    window.dispatchEvent(new CustomEvent("agork:inbox-resolve", {
+      detail: { approvalId, kind: "workflow-approval", status: approved ? "approved" : "rejected" },
+    }));
     await decidirPlano(approved, fb, approvalId).catch((err) => {
       setError(err instanceof Error ? err.message : String(err));
     });

@@ -433,10 +433,10 @@ export function BarraLateral({
                               </Text>
                             }
                             onClick={() => {
-                              if (projetoAlvo && item.threadId) {
+                              if (onSelecionarInboxItem) {
+                                onSelecionarInboxItem(item);
+                              } else if (projetoAlvo && item.threadId) {
                                 onAbrirThread(projetoAlvo, item.threadId);
-                              } else {
-                                onSelecionarInboxItem?.(item);
                               }
                             }}
                           />
