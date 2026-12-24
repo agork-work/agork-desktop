@@ -84,6 +84,11 @@ import { avatarGuardavel, type ChatMessage } from "./chat-types";
 interface Props {
   projetoAtual: ProjectInfo | null;
   chatOnly: boolean;
+  chatId?: string | null;
+  onUpdateOriginMessages?: (
+    origin: { chatOnly: boolean; projectRoot: string | null; chatId: string | null },
+    update: SetStateAction<ChatMessage[]>,
+  ) => void;
   compact?: boolean;
   disableThreads?: boolean;
   threadViewId?: string | null;
@@ -635,7 +640,7 @@ interface AtividadeThreadSnapshot {
 
 const atividadePorThread = new Map<string, AtividadeThreadSnapshot>();
 
-export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, tasks = [], keepToolActivityInChat = true, splitAberto = false, onAlternarSplit, branchAtual = null, onAbrirGit, sidebarAberta = true, onExpandirSidebar }: Props) {
+export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOriginMessages, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, tasks = [], keepToolActivityInChat = true, splitAberto = false, onAlternarSplit, branchAtual = null, onAbrirGit, sidebarAberta = true, onExpandirSidebar }: Props) {
   const t = useT();
   const textoDoErro = useTextoDoErro();
   // O ouvinte de eventos da execução é registrado uma vez; lê o tradutor atual por aqui.
@@ -755,6 +760,20 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
   mensagensAtuais.current = messages;
   const atualizarMensagensAtuais = useRef(setMessages);
   atualizarMensagensAtuais.current = setMessages;
+  const onUpdateOriginMessagesRef = useRef(onUpdateOriginMessages);
+  onUpdateOriginMessagesRef.current = onUpdateOriginMessages;
+  const projetoAtualRef = useRef(projetoAtual);
+  projetoAtualRef.current = projetoAtual;
+  const chatIdAtualRef = useRef(chatId);
+  chatIdAtualRef.current = chatId;
+  const runOriginRef = useRef<{ chatOnly: boolean; projectRoot: string | null; chatId: string | null } | null>(null);
+  const atualizarMensagensDaExecucao = (update: SetStateAction<ChatMessage[]>) => {
+    if (runOriginRef.current && onUpdateOriginMessagesRef.current) {
+      onUpdateOriginMessagesRef.current(runOriginRef.current, update);
+    } else {
+      atualizarMensagensAtuais.current(update);
+    }
+  };
   const agentesAtuais = useRef(agents);
   agentesAtuais.current = agents;
   const agenteExecucaoAtual = useRef<string | null>(null);
@@ -1112,7 +1131,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
       const capturedActiveId = mensagemAgenteAtual.current;
       const capturedAgentName = agenteExecucaoAtual.current;
       const capturedThreadId = threadEmExecucao.current;
-      atualizarMensagensAtuais.current((current) => {
+      atualizarMensagensDaExecucao((current) => {
         const activeId = capturedActiveId ?? mensagemAgenteAtual.current;
         const activeAgent = capturedAgentName ?? agenteExecucaoAtual.current;
         let activeIndex = activeId ? current.findIndex((message) => message.id === activeId) : -1;
@@ -1169,6 +1188,13 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
       }
       if (event.runId && !runEmExecucao.current && event.kind !== "done") {
         runEmExecucao.current = event.runId;
+        if (!runOriginRef.current) {
+          runOriginRef.current = {
+            chatOnly: chatOnlyAtual.current,
+            projectRoot: projetoAtualRef.current?.root ?? null,
+            chatId: chatIdAtualRef.current ?? null,
+          };
+        }
         setRunning(true);
       }
       if (event.kind === "log" || event.kind === "text-delta") {
@@ -1206,7 +1232,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
         setAtividadeExecucao({ titulo: `${event.name} está trabalhando` });
         const messageId = crypto.randomUUID();
         mensagemAgenteAtual.current = messageId;
-        atualizarMensagensAtuais.current((current) => [...current, { id: messageId, threadId: effectiveThreadId, role: "assistant", text: "", agentId: event.id, name: event.name, avatar: avatarGuardavel(event.avatar), model: event.model, tool: event.tool, agentRole: event.role }]);
+        atualizarMensagensDaExecucao((current) => [...current, { id: messageId, threadId: effectiveThreadId, role: "assistant", text: "", agentId: event.id, name: event.name, avatar: avatarGuardavel(event.avatar), model: event.model, tool: event.tool, agentRole: event.role }]);
       } else if (event.kind === "tool-use") {
         flushDeltas();
         const agenteAtivo = agenteExecucaoAtual.current;
@@ -1217,7 +1243,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
         if (caminhoEditado) {
           setArquivosEmEdicao((atual) => (atual.includes(caminhoEditado) ? atual : [...atual, caminhoEditado]));
         }
-        atualizarMensagensAtuais.current((current) => {
+        atualizarMensagensDaExecucao((current) => {
           const alvoId = mensagemAgenteAtual.current;
           let targetIdx = alvoId ? current.findIndex((item) => item.id === alvoId) : -1;
           if (targetIdx < 0) {
@@ -1288,7 +1314,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
         });
       } else if (event.kind === "usage") {
         flushDeltas();
-        atualizarMensagensAtuais.current((current) => {
+        atualizarMensagensDaExecucao((current) => {
           const alvoId = mensagemAgenteAtual.current;
           let idx = alvoId ? current.findIndex((item) => item.id === alvoId) : -1;
           if (idx >= 0 && event.tool && current[idx]?.tool && current[idx]?.tool !== event.tool) {
@@ -1446,7 +1472,15 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
               && path.split(/[\\/]/).includes(runId),
             );
             if (novas.length) {
-              atualizarMensagensAtuais.current((current) => {
+              const originSnapshot = runOriginRef.current;
+              const aplicarImagens = (update: SetStateAction<ChatMessage[]>) => {
+                if (originSnapshot && onUpdateOriginMessagesRef.current) {
+                  onUpdateOriginMessagesRef.current(originSnapshot, update);
+                } else {
+                  atualizarMensagensAtuais.current(update);
+                }
+              };
+              aplicarImagens((current) => {
                 let index = -1;
                 for (let i = current.length - 1; i >= 0; i -= 1) {
                   if (current[i].role === "assistant" && current[i].threadId === threadFinalizado) { index = i; break; }
@@ -1465,7 +1499,7 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
         // Conclusão normal anexa alterações na própria mensagem do agente; cancelamento, falha e avisos criam aviso.
         const changes = chatOnlyExecucao.current ? [] : event.changes;
         if (event.status === "completed" && event.warnings.length === 0 && changes.length > 0 && mensagemFinalId) {
-          atualizarMensagensAtuais.current((current) => {
+          atualizarMensagensDaExecucao((current) => {
             const idx = current.findIndex((item) => item.id === mensagemFinalId);
             if (idx >= 0) {
               return current.map((item, i) => (i === idx ? { ...item, changes } : item));
@@ -1482,9 +1516,12 @@ export function ChatCentral({ projetoAtual, chatOnly, compact = false, disableTh
               ? traduzir("Execução cancelada")
               : traduzir("Execução falhou: {reason}", { reason: event.error ? textoDoErroAtual.current(event.error) : event.text });
           if (event.warnings.length > 0) texto += ` ${traduzir("(avisos: {warnings})", { warnings: event.warnings.join("; ") })}`;
-          atualizarMensagensAtuais.current((current) => [...current, { id: crypto.randomUUID(), threadId: effectiveThreadId, role: "assistant", text: texto, name: "Agork", changes: changes.length ? changes : undefined }]);
+          atualizarMensagensDaExecucao((current) => [...current, { id: crypto.randomUUID(), threadId: effectiveThreadId, role: "assistant", text: texto, name: "Agork", changes: changes.length ? changes : undefined }]);
         }
-        if (!event.runId || runEmExecucao.current === event.runId) runEmExecucao.current = null;
+        if (!event.runId || runEmExecucao.current === event.runId) {
+          runEmExecucao.current = null;
+          runOriginRef.current = null;
+        }
         if (planningRunIdRef.current && (!event.runId || event.runId === planningRunIdRef.current.runId)) {
           const meta = planningRunIdRef.current;
           planningRunIdRef.current = null;

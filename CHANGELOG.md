@@ -9,6 +9,9 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 ### Adicionado
 - Disparo automático do workflow de Release (`.github/workflows/release.yml`) via `workflow_run` após a conclusão com sucesso do `CI` na branch `main` quando a tag `vX.Y.Z` ainda não existe (#28).
 
+### Corrigido
+- Preservação do estado e das saídas de execuções ativas ao trocar de thread, chat ou projeto: a instância principal do `ChatCentral` permanece montada e os eventos `run-event` são roteados e persistidos no projeto/chat/thread de origem (#31).
+
 ## [v0.5.1] - 2026-12-24
 
 ### Adicionado

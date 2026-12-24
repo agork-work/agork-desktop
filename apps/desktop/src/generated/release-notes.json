@@ -1,8 +1,8 @@
 {
   "version": "0.5.2",
-  "buildId": "0.5.2+735cc1c.1798111665742",
-  "builtAt": "2026-12-24T11:27:45.742Z",
+  "buildId": "0.5.2+cb94bd9.1798112790160",
+  "builtAt": "2026-12-24T11:46:30.160Z",
   "title": "Notas da versão v0.5.2",
-  "summary": "Build 735cc1c gerado em 24/12/2026, 08:27:45.",
-  "body": "## Notas da versão `v0.5.2`\n\n- Build local gerado."
+  "summary": "Build cb94bd9 gerado em 24/12/2026, 08:46:30.",
+  "body": "## Notas da versão `v0.5.2`\n\n\n### Commits incluídos\n- feat(ci): disparar workflow de Release automaticamente após sucesso do CI na main (#28) ()"
 }
