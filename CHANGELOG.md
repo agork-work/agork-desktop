@@ -6,6 +6,9 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 
 ## [v0.5.1] - 2026-12-24
 
+### Adicionado
+- Build e publicação de pacote Linux `.rpm` (`packaging/linux/build-rpm.sh` e workflow `.github/workflows/release.yml`) (#27).
+
 ### Melhorado
 - Execução paralela multi-thread no `default_workflow` para fluxos com 4 ou mais agentes (fork após `tarefas` e join na etapa final de testes/revisão), com merge de status de tarefas entre ramos paralelos (#25).
 - Preservação do plano aprovado (`## Plano aprovado`) e do estado `handoff_pending` em `montar_prompt` para todos os agentes executores após aprovação (#25).
