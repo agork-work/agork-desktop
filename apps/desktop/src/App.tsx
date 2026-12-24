@@ -1494,7 +1494,7 @@ export default function App() {
                   <TextoDoErro erro={erro} />
                 </Alert>
               )}
-              <Box style={{ flex: 1, minHeight: 0, display: workflowAtivo ? "flex" : "none", flexDirection: "column" }}>
+              <Box className="chat-central" style={{ flex: 1, minHeight: 0, display: workflowAtivo ? "flex" : "none", flexDirection: "column" }}>
                 <PainelWorkflow versao={versaoConfiguracoes} onEditAgent={editarAgenteWorkflow} />
               </Box>
               {inboxAtivo && (
