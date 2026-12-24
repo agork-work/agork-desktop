@@ -433,11 +433,12 @@ impl AgorkSubagentDelegate {
             .is_ok_and(|out| out.status.success());
 
         if !created {
-            return self.delegate(
+            return self.delegate_internal(
                 parent_role_or_name,
                 &item.agent_ref,
                 &item.task,
                 item.context.as_deref(),
+                false,
             );
         }
 
@@ -454,11 +455,12 @@ impl AgorkSubagentDelegate {
             depth: self.depth,
         };
 
-        let result = isolated.delegate(
+        let result = isolated.delegate_internal(
             parent_role_or_name,
             &item.agent_ref,
             &item.task,
             item.context.as_deref(),
+            false,
         );
 
         let status_out = std::process::Command::new("git")
@@ -498,44 +500,13 @@ impl AgorkSubagentDelegate {
             )
         })
     }
-}
-
-impl SubagentDelegate for AgorkSubagentDelegate {
-    fn subagents_for(&self, parent_role_or_name: &str) -> Vec<SubagentSpec> {
-        if self.depth >= MAX_SUBAGENT_DEPTH {
-            return Vec::new();
-        }
-        let Some(parent) = self.resolve_parent(parent_role_or_name) else {
-            return Vec::new();
-        };
-        self.agentes
-            .iter()
-            .filter(|child| {
-                self.parent_map
-                    .get(&child.id.0)
-                    .is_some_and(|pid| pid == &parent.id.0)
-                    && self.is_subagent_allowed(parent, child)
-            })
-            .map(|child| SubagentSpec {
-                id: child.id.0.clone(),
-                name: child.name.clone(),
-                role: child
-                    .role
-                    .split("\n\nSiga estas instruções de skill")
-                    .next()
-                    .unwrap_or(&child.role)
-                    .trim()
-                    .to_string(),
-            })
-            .collect()
-    }
-
-    fn delegate(
+    fn delegate_internal(
         &self,
         parent_role_or_name: &str,
         agent_ref: &str,
         task: &str,
         context: Option<&str>,
+        emit_agent_switch: bool,
     ) -> Result<String, RunError> {
         if self.cancel.load(Ordering::Relaxed) {
             return Err(RunError::Cancelled);
@@ -581,37 +552,39 @@ impl SubagentDelegate for AgorkSubagentDelegate {
             )));
         };
 
-        let avatar = self
-            .app
-            .state::<AppState>()
-            .store
-            .lock()
-            .ok()
-            .and_then(|store| {
-                store
-                    .setting(&format!("agent.avatar.{}", target.id.0))
-                    .ok()
-                    .flatten()
-            })
-            .unwrap_or_default();
-        self.event_context.emitir(
-            &self.app,
-            RunEvent::Agent {
-                id: target.id.0.clone(),
-                name: target.name.clone(),
-                avatar,
-                model: target.model.clone(),
-                tool: target.tool,
-                role: target
-                    .role
-                    .split("\n\nSiga estas instruções de skill")
-                    .next()
-                    .unwrap_or(&target.role)
-                    .trim()
-                    .to_string(),
-            },
-            None,
-        );
+        if emit_agent_switch {
+            let avatar = self
+                .app
+                .state::<AppState>()
+                .store
+                .lock()
+                .ok()
+                .and_then(|store| {
+                    store
+                        .setting(&format!("agent.avatar.{}", target.id.0))
+                        .ok()
+                        .flatten()
+                })
+                .unwrap_or_default();
+            self.event_context.emitir(
+                &self.app,
+                RunEvent::Agent {
+                    id: target.id.0.clone(),
+                    name: target.name.clone(),
+                    avatar,
+                    model: target.model.clone(),
+                    tool: target.tool,
+                    role: target
+                        .role
+                        .split("\n\nSiga estas instruções de skill")
+                        .next()
+                        .unwrap_or(&target.role)
+                        .trim()
+                        .to_string(),
+                },
+                None,
+            );
+        }
 
         let subagent_run_id = format!(
             "sub-{}-{}",
@@ -789,40 +762,83 @@ impl SubagentDelegate for AgorkSubagentDelegate {
             Err(err) => return Err(err),
         };
 
-        // Restaura a identidade do agente pai no chat para a continuação após o retorno da tool.
-        let parent_avatar = self
-            .app
-            .state::<AppState>()
-            .store
-            .lock()
-            .ok()
-            .and_then(|store| {
-                store
-                    .setting(&format!("agent.avatar.{}", parent.id.0))
-                    .ok()
-                    .flatten()
+        if emit_agent_switch {
+            // Restaura a identidade do agente pai no chat para a continuação após o retorno da tool.
+            let parent_avatar = self
+                .app
+                .state::<AppState>()
+                .store
+                .lock()
+                .ok()
+                .and_then(|store| {
+                    store
+                        .setting(&format!("agent.avatar.{}", parent.id.0))
+                        .ok()
+                        .flatten()
+                })
+                .unwrap_or_default();
+            self.event_context.emitir(
+                &self.app,
+                RunEvent::Agent {
+                    id: parent.id.0.clone(),
+                    name: parent.name.clone(),
+                    avatar: parent_avatar,
+                    model: parent.model.clone(),
+                    tool: parent.tool,
+                    role: parent
+                        .role
+                        .split("\n\nSiga estas instruções de skill")
+                        .next()
+                        .unwrap_or(&parent.role)
+                        .trim()
+                        .to_string(),
+                },
+                None,
+            );
+        }
+
+        Ok(outcome.final_text)
+    }
+}
+
+impl SubagentDelegate for AgorkSubagentDelegate {
+    fn subagents_for(&self, parent_role_or_name: &str) -> Vec<SubagentSpec> {
+        if self.depth >= MAX_SUBAGENT_DEPTH {
+            return Vec::new();
+        }
+        let Some(parent) = self.resolve_parent(parent_role_or_name) else {
+            return Vec::new();
+        };
+        self.agentes
+            .iter()
+            .filter(|child| {
+                self.parent_map
+                    .get(&child.id.0)
+                    .is_some_and(|pid| pid == &parent.id.0)
+                    && self.is_subagent_allowed(parent, child)
             })
-            .unwrap_or_default();
-        self.event_context.emitir(
-            &self.app,
-            RunEvent::Agent {
-                id: parent.id.0.clone(),
-                name: parent.name.clone(),
-                avatar: parent_avatar,
-                model: parent.model.clone(),
-                tool: parent.tool,
-                role: parent
+            .map(|child| SubagentSpec {
+                id: child.id.0.clone(),
+                name: child.name.clone(),
+                role: child
                     .role
                     .split("\n\nSiga estas instruções de skill")
                     .next()
-                    .unwrap_or(&parent.role)
+                    .unwrap_or(&child.role)
                     .trim()
                     .to_string(),
-            },
-            None,
-        );
+            })
+            .collect()
+    }
 
-        Ok(outcome.final_text)
+    fn delegate(
+        &self,
+        parent_role_or_name: &str,
+        agent_ref: &str,
+        task: &str,
+        context: Option<&str>,
+    ) -> Result<String, RunError> {
+        self.delegate_internal(parent_role_or_name, agent_ref, task, context, true)
     }
 
     fn delegate_parallel(
@@ -843,11 +859,12 @@ impl SubagentDelegate for AgorkSubagentDelegate {
                             let res = if item.isolate {
                                 self.run_in_isolated_worktree(parent_role_or_name, item)
                             } else {
-                                self.delegate(
+                                self.delegate_internal(
                                     parent_role_or_name,
                                     &item.agent_ref,
                                     &item.task,
                                     item.context.as_deref(),
+                                    false,
                                 )
                             };
                             match res {
