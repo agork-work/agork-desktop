@@ -49,8 +49,8 @@ const MIN_SIDEBAR_WIDTH = 180;
 const MAX_SIDEBAR_WIDTH = 480;
 const MIN_PANEL_WIDTH = 280;
 const MAX_PANEL_WIDTH = 1600;
-const RELEASES_API = "https://api.github.com/repos/gilsonmontanhajr/agork/releases/latest";
-const RELEASES_PAGE = "https://github.com/gilsonmontanhajr/agork/releases/latest";
+const RELEASES_API = "https://api.github.com/repos/agork-work/agork-desktop/releases/latest";
+const RELEASES_PAGE = "https://github.com/agork-work/agork-desktop/releases/latest";
 
 function compararVersoes(a: string, b: string): number {
   const partesA = a.replace(/^v/, "").split(".").map(Number);

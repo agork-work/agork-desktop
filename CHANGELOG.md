@@ -4,6 +4,14 @@ Todas as alterações relevantes do **Agork Desktop** são registradas neste arq
 
 O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill/agork-workflow/SKILL.md`).
 
+## [v0.5.3] - 2026-12-24
+
+### Adicionado
+- Fila visível de mensagens acima do compositor do chat (`Na fila (N)`) com remoção individual/limpeza, preservação de origem (`projectRoot`/`chatId`) e continuidade da fila mesmo se um item falhar, sem interromper o agente em execução (#32).
+
+### Corrigido
+- Verificador de atualizações no app (`RELEASES_API` e `RELEASES_PAGE`) atualizado de `gilsonmontanhajr/agork` para `agork-work/agork-desktop` (#33).
+
 ## [v0.5.2] - 2026-12-24
 
 ### Adicionado
