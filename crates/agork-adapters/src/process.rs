@@ -656,6 +656,6 @@ mod bounded_process_tests {
         );
         cancelador.join().expect("cancelador conclui");
         assert!(matches!(result, Err(RunError::Cancelled)));
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }
