@@ -128,7 +128,7 @@ export function SkillEditorWorkspace({ initialSkill, onClose }: Props) {
   ].join("\n\n"), [skill.name, content]);
 
   return (
-    <Box style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "hidden", border: "1px solid var(--mantine-color-default-border)", borderRadius: "var(--mantine-radius-md)" }}>
+    <Box className="chat-central" style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "hidden", border: "1px solid var(--mantine-color-default-border)", borderRadius: "var(--agork-frame-radius)" }}>
       <Stack gap={0} mih={0} style={{ flex: 1, minWidth: 0, overflow: "hidden" }}>
         <Group justify="space-between" wrap="nowrap" px="md" py="xs" style={{ borderBottom: "1px solid var(--mantine-color-default-border)" }}>
           <Box miw={0}>

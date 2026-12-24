@@ -1,11 +1,13 @@
 .settings-page {
   position: fixed;
-  top: 0;
+  top: var(--app-shell-header-offset, 52px);
   left: var(--agork-rail-width, 92px);
   right: 0;
   bottom: 0;
   z-index: 150;
   overflow: hidden;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--agork-frame-radius);
   background: var(--mantine-color-body);
 }
 

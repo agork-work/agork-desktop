@@ -261,7 +261,7 @@ export function SkillsMarketplaceWorkspace({
   }
 
   return (
-    <Box style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+    <Box className="chat-central" style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
       <Box
         px="lg"
         py="md"
