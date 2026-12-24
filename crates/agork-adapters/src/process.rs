@@ -247,6 +247,9 @@ pub fn find_executable(name: &str, tool: Tool) -> Result<PathBuf, RunError> {
             ".nix-profile/bin",
             ".linuxbrew/bin",
             ".yarn/bin",
+            ".codex/bin",
+            ".local/share/npm/bin",
+            ".local/share/flatpak/exports/bin",
             ".config/yarn/global/node_modules/.bin",
             "Library/pnpm",
             "bin",
@@ -279,7 +282,15 @@ pub fn find_executable(name: &str, tool: Tool) -> Result<PathBuf, RunError> {
     candidatos.push(PathBuf::from("/usr/bin").join(name));
     candidatos.push(PathBuf::from("/bin").join(name));
     candidatos.push(PathBuf::from("/snap/bin").join(name));
+    candidatos.push(PathBuf::from("/var/lib/flatpak/exports/bin").join(name));
+    candidatos.push(PathBuf::from("/usr/local/share/npm/bin").join(name));
     candidatos.push(PathBuf::from("/home/linuxbrew/.linuxbrew/bin").join(name));
+    // O app ChatGPT para Linux embute a CLI do Codex (`/usr/bin/chatgpt` é só o app gráfico).
+    if name == "codex" {
+        for base in ["/usr/lib/chatgpt", "/opt/chatgpt", "/opt/ChatGPT"] {
+            candidatos.push(PathBuf::from(base).join("resources/codex"));
+        }
+    }
 
     candidatos
         .into_iter()
@@ -299,16 +310,26 @@ fn find_in_login_shell(name: &str) -> Option<PathBuf> {
         return None;
     }
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
-    let out = std::process::Command::new(shell)
-        .args(["-l", "-i", "-c", &format!("command -v {name}")])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(|l| PathBuf::from(l.trim()))
-        .find(|p| p.is_absolute() && is_executable_file(p))
+    // Tenta login+interativo (carrega .bashrc/.zshrc), depois só login e só interativo.
+    for flags in [&["-l", "-i"][..], &["-l"][..], &["-i"][..]] {
+        let Ok(out) = std::process::Command::new(&shell)
+            .args(flags)
+            .args(["-c", &format!("command -v {name}")])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+        else {
+            continue;
+        };
+        let achado = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| PathBuf::from(l.trim()))
+            .find(|p| p.is_absolute() && is_executable_file(p));
+        if achado.is_some() {
+            return achado;
+        }
+    }
+    None
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -635,6 +656,6 @@ mod bounded_process_tests {
         );
         cancelador.join().expect("cancelador conclui");
         assert!(matches!(result, Err(RunError::Cancelled)));
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 }

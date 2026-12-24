@@ -48,6 +48,7 @@ import {
 } from "../api/skills";
 import { SkillEditorWorkspace, type SkillSelection } from "./SkillEditorWorkspace";
 import { useT, useTextoDoErro } from "./i18n";
+import { DefaultSkillsPanel } from "./DefaultSkillsPanel";
 
 interface Props {
   installedSkills: SkillInfo[];
@@ -56,7 +57,7 @@ interface Props {
   onOpenNewSkillModal: () => void;
 }
 
-type ActiveTab = "explore" | "installed";
+type ActiveTab = "default" | "explore" | "installed" | "system";
 type RegistryFilter = "all" | "skills.sh" | "clawhub.ai";
 
 function formatCompactNumber(value: number): string {
@@ -91,7 +92,7 @@ export function SkillsMarketplaceWorkspace({
   const t = useT();
   const textoDoErro = useTextoDoErro();
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>("explore");
+  const [activeTab, setActiveTab] = useState<ActiveTab>("default");
   const [registry, setRegistry] = useState<RegistryFilter>("all");
   const [searchInput, setSearchInput] = useState("");
   const [submittedQuery, setSubmittedQuery] = useState("");
@@ -275,10 +276,10 @@ export function SkillsMarketplaceWorkspace({
             <IconPackage size={20} stroke={1.5} />
             <Box>
               <Text fw={600} size="md" lh={1.2}>
-                {t("Skills Marketplace")}
+                {t("Modules")}
               </Text>
               <Text size="xs" c="dimmed">
-                {t("Descubra, instale e gerencie skills de skills.sh e clawhub.ai")}
+                {t("Default skills, other portals and system modules")}
               </Text>
             </Box>
           </Group>
@@ -289,8 +290,10 @@ export function SkillsMarketplaceWorkspace({
               value={activeTab}
               onChange={(val) => setActiveTab(val as ActiveTab)}
               data={[
-                { label: t("Explorar"), value: "explore" },
+                { label: t("Default skills"), value: "default" },
+                { label: t("Other portals"), value: "explore" },
                 { label: `${t("Instaladas")} (${installedSkills.length})`, value: "installed" },
+                { label: t("System modules"), value: "system" },
               ]}
             />
             <Button
@@ -345,7 +348,13 @@ export function SkillsMarketplaceWorkspace({
         </Alert>
       )}
 
-      {activeTab === "explore" ? (
+      {activeTab === "default" ? (
+        <DefaultSkillsPanel />
+      ) : activeTab === "system" ? (
+        <Center style={{ flex: 1 }}>
+          <Text size="sm" c="dimmed">{t("System modules will be installed and configured here in a future release.")}</Text>
+        </Center>
+      ) : activeTab === "explore" ? (
         <Box style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
           <Box px="lg" py="sm" style={{ flexShrink: 0 }}>
             <form onSubmit={handleSearchSubmit}>

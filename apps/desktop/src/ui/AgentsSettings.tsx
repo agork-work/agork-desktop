@@ -26,6 +26,7 @@ import { excluirAgente, lerPermissoesAntigravityAgente, listarModelosDaFerrament
 import { getProjectEnvironments, type EnvironmentProfile } from "../api/vault";
 import { lerPadroesAgente } from "../api/settings";
 import type { SkillInfo } from "../api/skills";
+import { listarSkillsPadrao, sugerirSkillsPadrao, type DefaultSkill } from "../api/defaultSkills";
 import { AGENT_AVATAR_OPTIONS, AgentAvatarGlyph } from "./agentAvatars";
 import { useT, useTextoDoErro } from "./i18n";
 
@@ -188,6 +189,10 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
       : FERRAMENTAS.find((item) => item.valor === tool)?.rotulo ?? t("Tool not set");
   const permissionLabel = (permission: Agent["permission"]) => t(permissionOptions.find((option) => option.value === permission)?.label ?? permission);
   const effortLabel = (effort: Agent["effort"]) => t(effortOptions.find((option) => option.value === effort)?.label ?? effort);
+  const [defaultSkills, setDefaultSkills] = useState<DefaultSkill[]>([]);
+  useEffect(() => {
+    void listarSkillsPadrao().then(setDefaultSkills).catch(() => setDefaultSkills([]));
+  }, [skills]);
   const inheritedSkills = roles.find((role) => role.name.trim().toLowerCase() === draft?.role.trim().toLowerCase())?.skills ?? [];
 
   const startNew = async () => {
@@ -519,6 +524,22 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
                     : <Text size="xs" c="dimmed">{t("No skills assigned to this role")}</Text>}
                 </Group>
               )}
+              {(() => {
+                const installed = new Set(skills.map((skill) => skill.name));
+                const sugestoes = sugerirSkillsPadrao(defaultSkills, draft.role).filter(
+                  (skill) => installed.has(skill.name) && !draft.skills.includes(skill.name) && !inheritedSkills.includes(skill.name),
+                );
+                return sugestoes.length > 0 ? (
+                  <Group gap={4}>
+                    <Text size="xs" c="dimmed">{t("Default skills for this role")}:</Text>
+                    {sugestoes.map((skill) => (
+                      <Badge key={skill.folder} size="xs" variant="outline" style={{ cursor: "pointer" }} title={skill.description} onClick={() => set("skills", [...draft.skills, skill.name])}>
+                        + /{skill.name}
+                      </Badge>
+                    ))}
+                  </Group>
+                ) : null;
+              })()}
             </Stack>
             <MultiSelect
               label="Ambientes permitidos (escopo do agente)"

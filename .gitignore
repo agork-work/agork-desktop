@@ -41,3 +41,5 @@ coverage/
 Thumbs.db
 .idea/
 .vscode/
+**/resources/default-skills/*
+!**/resources/default-skills/.gitkeep
