@@ -4158,6 +4158,15 @@ pub fn start_run(
         }
     }
     injetar_conteudo_das_skills(&mut agentes, &raiz, &pedido)?;
+    let contexto_modelos = montar_contexto_modelos_agork(&agentes);
+    if !contexto_modelos.is_empty() {
+        resolved_env.environment_context = Some(match resolved_env.environment_context.take() {
+            Some(existente) if !existente.trim().is_empty() => {
+                format!("{existente}\n\n{contexto_modelos}")
+            }
+            _ => contexto_modelos,
+        });
+    }
     if !chat_only {
         garantir_trust_diretorio(&raiz);
     }
@@ -4491,6 +4500,79 @@ fn garantir_trust_claude_em(arquivo: &Path, raiz: &Path) {
     }
 }
 
+fn skill_corresponde_token(skill: &agork_core::skills::Skill, token: &str) -> bool {
+    if skill.name.eq_ignore_ascii_case(token) {
+        return true;
+    }
+    if let Some(sem_prefixo) = skill.name.strip_prefix("agork-") {
+        if sem_prefixo.eq_ignore_ascii_case(token) {
+            return true;
+        }
+    }
+    skill
+        .path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|dir| dir.eq_ignore_ascii_case(token))
+}
+
+fn montar_contexto_modelos_agork(agentes: &[Agent]) -> String {
+    let mut linhas = Vec::new();
+    linhas.push("## Modelos e ferramentas configurados no Agork Desktop".to_string());
+    if !agentes.is_empty() {
+        linhas.push("Agentes cadastrados:".to_string());
+        for agente in agentes {
+            let tool = agente
+                .tool
+                .map(|t| t.to_string())
+                .unwrap_or_else(|| "sem ferramenta".to_string());
+            let model = if agente.model.trim().is_empty() {
+                "padrão da ferramenta"
+            } else {
+                agente.model.trim()
+            };
+            let papel = agente
+                .role
+                .split("\n\n")
+                .next()
+                .unwrap_or(&agente.role)
+                .trim();
+            let papel_curto: String = papel.chars().take(120).collect();
+            linhas.push(format!(
+                "- @{} — ferramenta: `{tool}`, modelo: `{model}`, papel: {papel_curto}",
+                agente.name
+            ));
+        }
+    }
+    let ferramentas_cli = [
+        (Tool::ClaudeCode, "claude"),
+        (Tool::Codex, "codex"),
+        (Tool::Antigravity, "agy"),
+        (Tool::OpenCode, "opencode"),
+    ];
+    let mut disponiveis = Vec::new();
+    for (tool, cli) in ferramentas_cli {
+        if find_executable(cli, tool).is_ok() {
+            disponiveis.push(tool.to_string());
+        }
+    }
+    let openai_cfg = agork_adapters::openai_compatible::load_config(None);
+    if agork_adapters::openai_compatible::load_api_key(Some(&openai_cfg.provider)).is_some() {
+        disponiveis.push(format!("openai-compatible ({})", openai_cfg.provider));
+    }
+    if !disponiveis.is_empty() {
+        linhas.push(format!(
+            "Ferramentas/provedores detectados neste ambiente: {}.",
+            disponiveis.join(", ")
+        ));
+    }
+    linhas.push(
+        "Use esta lista de agentes, ferramentas e modelos configurados no Agork Desktop para classificar modelos, montar times, executar /setup ou sugerir melhorias de modelo/ferramenta."
+            .to_string(),
+    );
+    linhas.join("\n")
+}
+
 fn injetar_conteudo_das_skills(
     agentes: &mut [Agent],
     raiz: &Path,
@@ -4498,9 +4580,21 @@ fn injetar_conteudo_das_skills(
 ) -> Result<(), ErroApp> {
     let skills_globais = pasta_skills_global()?;
     let skills_projeto = raiz.join(".agork/skills");
-    let skills = agork_core::skills::discover_skills(&skills_globais, Some(&skills_projeto));
+    let mut skills = agork_core::skills::discover_skills(&skills_globais, Some(&skills_projeto));
+    let skills_repo = raiz.join(".skill");
+    if skills_repo.is_dir() {
+        for skill in agork_core::skills::discover_skills(&skills_repo, None) {
+            if !skills
+                .iter()
+                .any(|atual| atual.name.eq_ignore_ascii_case(&skill.name))
+            {
+                skills.push(skill);
+            }
+        }
+    }
 
     let mut invocadas: Vec<String> = Vec::new();
+    let mut invocadas_via_barra = false;
     let pedido_lower = pedido.to_lowercase();
     if let Some(primeiro) = agentes.first_mut() {
         for token in pedido.split_whitespace() {
@@ -4513,8 +4607,9 @@ fn injetar_conteudo_das_skills(
             };
             if let Some(skill) = skills
                 .iter()
-                .find(|skill| skill.name.eq_ignore_ascii_case(nome))
+                .find(|skill| skill_corresponde_token(skill, nome))
             {
+                invocadas_via_barra = true;
                 if !invocadas
                     .iter()
                     .any(|item| item.eq_ignore_ascii_case(&skill.name))
@@ -4588,6 +4683,12 @@ fn injetar_conteudo_das_skills(
         }
         if !completas.is_empty() || !catalogo.is_empty() {
             let mut blocos = Vec::new();
+            if invocadas_via_barra {
+                blocos.push(
+                    "NOTA DO AGORK DESKTOP: As skills invocadas pelo usuário via comando `/<nome>` já foram carregadas e injetadas abaixo. Execute diretamente os passos descritos aqui; NÃO tente invocar ferramentas nativas de Skill da CLI (elas não enxergam o registro de skills do Agork)."
+                        .to_string(),
+                );
+            }
             if !completas.is_empty() {
                 blocos.push(completas.join("\n\n"));
             }

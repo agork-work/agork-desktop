@@ -1,8 +1,8 @@
 {
   "version": "0.5.1",
-  "buildId": "0.5.1+ac62559.1798109860994",
-  "builtAt": "2026-12-24T10:57:40.994Z",
+  "buildId": "0.5.1+eaa256f.1798110099227",
+  "builtAt": "2026-12-24T11:01:39.226Z",
   "title": "Notas da versão v0.5.1",
-  "summary": "Build ac62559 gerado em 24/12/2026, 07:57:41.",
-  "body": "## Notas da versão `v0.5.1`\n\n- Build local gerado."
+  "summary": "Build eaa256f gerado em 24/12/2026, 08:01:39.",
+  "body": "## Notas da versão `v0.5.1`\n\n\n### Commits incluídos\n- improvement(engine,run): execução paralela multi-thread e preservação de plano aprovado no handoff (#25) ()"
 }

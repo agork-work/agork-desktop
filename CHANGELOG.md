@@ -10,6 +10,10 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 - Execução paralela multi-thread no `default_workflow` para fluxos com 4 ou mais agentes (fork após `tarefas` e join na etapa final de testes/revisão), com merge de status de tarefas entre ramos paralelos (#25).
 - Preservação do plano aprovado (`## Plano aprovado`) e do estado `handoff_pending` em `montar_prompt` para todos os agentes executores após aprovação (#25).
 - Isolamento da emissão de `RunEvent::Agent` na delegação paralela (`delegate_parallel`) para evitar que subagentes em paralelo sobrescrevam a identidade do agente ativo ou restaurem o agente pai antes da conclusão dos irmãos (#25).
+- Exposição da lista de agentes, ferramentas e modelos configurados no Agork Desktop via `environment_context` para que os agentes possam classificar modelos e sugerir melhorias (#24).
+
+### Corrigido
+- Reconhecimento de skills invocadas via `/<nome>` (como `/setup`) suportando nome exato, prefixo `agork-`, nome da pasta e diretório `.skill/` do projeto, com instrução explícita para a CLI executar o conteúdo já injetado em vez de falhar com `Unknown skill` (#23).
 
 ## [v0.5.0] - 2026-12-23
 
