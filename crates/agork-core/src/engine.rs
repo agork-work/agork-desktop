@@ -367,21 +367,41 @@ pub fn sequential_workflow(agents: &[Agent], nome: &str) -> Workflow {
         max_loops: None,
         when_contains: None,
     });
-    workflow.edges.push(Edge {
-        from: tarefas,
-        to: agente_id(1),
-        condition: Condition::Always,
-        max_loops: None,
-        when_contains: None,
-    });
-    for indice in 1..agents.len() - 1 {
+    if agents.len() >= 4 {
+        let ultimo_indice = agents.len() - 1;
+        for indice in 1..ultimo_indice {
+            workflow.edges.push(Edge {
+                from: tarefas.clone(),
+                to: agente_id(indice),
+                condition: Condition::Always,
+                max_loops: None,
+                when_contains: None,
+            });
+            workflow.edges.push(Edge {
+                from: agente_id(indice),
+                to: agente_id(ultimo_indice),
+                condition: Condition::Always,
+                max_loops: None,
+                when_contains: None,
+            });
+        }
+    } else {
         workflow.edges.push(Edge {
-            from: agente_id(indice),
-            to: agente_id(indice + 1),
+            from: tarefas,
+            to: agente_id(1),
             condition: Condition::Always,
             max_loops: None,
             when_contains: None,
         });
+        for indice in 1..agents.len() - 1 {
+            workflow.edges.push(Edge {
+                from: agente_id(indice),
+                to: agente_id(indice + 1),
+                condition: Condition::Always,
+                max_loops: None,
+                when_contains: None,
+            });
+        }
     }
     workflow.edges.push(Edge {
         from: agente_id(agents.len() - 1),
@@ -437,6 +457,7 @@ pub fn run_workflow(
         edge_uses: HashMap::new(),
         last_output: None,
         outputs: Vec::new(),
+        approved_plan: None,
         feedback: None,
         handoff_pending: false,
         tasks: Vec::new(),
@@ -483,6 +504,8 @@ struct Motor<'a> {
     /// Saída do último agente executado.
     last_output: Option<String>,
     outputs: Vec<(String, String)>,
+    /// Plano aprovado pelo usuário, preservado para todos os executores subsequentes.
+    approved_plan: Option<String>,
     /// Comentário de reprovação aguardando o próximo agente.
     feedback: Option<String>,
     /// A próxima etapa de agente deve executar o plano aprovado.
@@ -662,6 +685,7 @@ impl Motor<'_> {
             sessions: HashMap<AgentId, String>,
             outputs: Vec<(String, String)>,
             last_output: Option<String>,
+            tasks: Vec<WorkflowTask>,
             steps: usize,
             warnings: Vec<String>,
         }
@@ -669,6 +693,7 @@ impl Motor<'_> {
         let base_sessions = self.sessions.clone();
         let base_edge_uses = self.edge_uses.clone();
         let base_outputs = self.outputs.clone();
+        let base_approved_plan = self.approved_plan.clone();
         let base_last_output = self.last_output.clone();
         let base_feedback = self.feedback.clone();
         let base_handoff = self.handoff_pending;
@@ -690,6 +715,7 @@ impl Motor<'_> {
                 let sessions = base_sessions.clone();
                 let edge_uses = base_edge_uses.clone();
                 let outputs = base_outputs.clone();
+                let approved_plan = base_approved_plan.clone();
                 let last_output = base_last_output.clone();
                 let feedback = base_feedback.clone();
                 let tasks = base_tasks.clone();
@@ -717,6 +743,7 @@ impl Motor<'_> {
                         edge_uses,
                         last_output,
                         outputs,
+                        approved_plan,
                         feedback,
                         handoff_pending: base_handoff,
                         tasks,
@@ -731,6 +758,7 @@ impl Motor<'_> {
                         sessions: sub.sessions,
                         outputs: sub.outputs,
                         last_output: sub.last_output,
+                        tasks: sub.tasks,
                         steps: sub.steps,
                         warnings: sub.warnings,
                     }
@@ -765,6 +793,17 @@ impl Motor<'_> {
             }
             if res.last_output.is_some() {
                 self.last_output = res.last_output;
+            }
+            for branch_task in res.tasks {
+                if let Some(existing) = self.tasks.iter_mut().find(|t| t.id == branch_task.id) {
+                    if branch_task.status != "pending" {
+                        existing.status = branch_task.status;
+                        existing.progress = branch_task.progress;
+                        if branch_task.closing_log.is_some() {
+                            existing.closing_log = branch_task.closing_log;
+                        }
+                    }
+                }
             }
             res.outcome?;
         }
@@ -936,7 +975,7 @@ impl Motor<'_> {
             EtapaPrompt::CriarTarefas
         } else if node.0 == ID_FECHAMENTO {
             EtapaPrompt::AtualizarPlano
-        } else if std::mem::take(&mut self.handoff_pending) {
+        } else if self.handoff_pending {
             EtapaPrompt::ExecutarAprovado
         } else {
             EtapaPrompt::Normal
@@ -970,6 +1009,7 @@ impl Motor<'_> {
             prompt: montar_prompt(
                 self.request_text,
                 &self.outputs,
+                self.approved_plan.as_deref(),
                 comentario.as_deref(),
                 etapa,
                 if etapa == EtapaPrompt::AtualizarPlano {
@@ -1099,6 +1139,11 @@ impl Motor<'_> {
             ApprovalDecision::Approved => {
                 self.feedback = None;
                 self.handoff_pending = true;
+                self.approved_plan = if plano.trim().is_empty() {
+                    None
+                } else {
+                    Some(plano.clone())
+                };
                 let tem_etapa_tarefas = self.workflow.nodes.iter().any(|no| no.id.0 == ID_TAREFAS);
                 if !tem_etapa_tarefas && tem_secao_de_tarefas(&plano) {
                     self.criar_tarefas(&plano);
@@ -1123,6 +1168,8 @@ impl Motor<'_> {
             }
             ApprovalDecision::Rejected { feedback } => {
                 self.feedback = Some(feedback);
+                self.approved_plan = None;
+                self.handoff_pending = false;
                 self.tasks.clear();
                 self.task_batch_id = None;
                 Condition::Rejected
@@ -1421,9 +1468,11 @@ fn limitar_texto(texto: &str, max_chars: usize) -> std::borrow::Cow<'_, str> {
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn montar_prompt(
     pedido: &str,
     saidas: &[(String, String)],
+    approved_plan: Option<&str>,
     comentario: Option<&str>,
     etapa: EtapaPrompt,
     tarefas: &[WorkflowTask],
@@ -1507,6 +1556,20 @@ fn montar_prompt(
     } else {
         6_000
     };
+    if let Some(plan) = approved_plan {
+        let ja_incluido = saidas_relevantes
+            .iter()
+            .any(|(_, s)| s.trim() == plan.trim());
+        if etapa != EtapaPrompt::CriarTarefas
+            && etapa != EtapaPrompt::AtualizarPlano
+            && !ja_incluido
+        {
+            secoes.push(format!(
+                "## Plano aprovado\n{}",
+                limitar_texto(plan, limite_saida)
+            ));
+        }
+    }
     for (agente, saida) in saidas_relevantes {
         let contexto = crate::harness::format_handoff_context(saida);
         secoes.push(format!(
@@ -2454,5 +2517,97 @@ Resumo.
         // plan (1) + back (1) + front (1) + rev (1) = 4 passos, com `rev` rodando só 1 vez após o join.
         assert_eq!(run.steps, 4);
         assert_eq!(runner.pedidos().len(), 4);
+    }
+
+    #[test]
+    fn workflow_padrao_com_quatro_agentes_executa_executores_em_paralelo_e_preserva_plano_aprovado()
+    {
+        let planejador = agente_completo("Planejador", "Planejamento");
+        let backend = agente_completo("Backend", "API");
+        let frontend = agente_completo("Frontend", "UI");
+        let qa = agente_completo("QA", "Testes");
+        let agentes = vec![planejador, backend, frontend, qa];
+
+        let wf = sequential_workflow(&agentes, "Paralelo Padrão");
+        assert!(wf.issues(&agentes).is_empty());
+
+        // `tarefas` deve abrir fork paralelo para `agente-1` e `agente-2`, convergindo em `agente-3`.
+        let saidas_tarefas: Vec<&str> = wf
+            .edges
+            .iter()
+            .filter(|e| e.from.0 == ID_TAREFAS)
+            .map(|e| e.to.0.as_str())
+            .collect();
+        assert_eq!(saidas_tarefas, vec!["agente-1", "agente-2"]);
+        assert!(wf
+            .edges
+            .iter()
+            .any(|e| e.from.0 == "agente-1" && e.to.0 == "agente-3"));
+        assert!(wf
+            .edges
+            .iter()
+            .any(|e| e.from.0 == "agente-2" && e.to.0 == "agente-3"));
+
+        let runner = FakeRunner::com_respostas(vec![
+            Ok("Plano detalhado: criar API /items e tela de listagem.".into()),
+            Ok(
+                "## Tarefas\n- [ ] @Backend: Criar API — rota GET /items\n- [ ] @Frontend: Criar tela — listar items"
+                    .into(),
+            ),
+            Ok("API implementada".into()),
+            Ok("Tela implementada".into()),
+            Ok("Testes ok".into()),
+            Ok("Resumo final".into()),
+        ]);
+        let mut gate = GateFalso::com(vec![
+            ApprovalDecision::Approved,
+            ApprovalDecision::Approved,
+            ApprovalDecision::Approved,
+        ]);
+        let run = run_workflow(
+            &wf,
+            &agentes,
+            "Entregar listagem de itens",
+            Path::new("/tmp"),
+            &[],
+            &runners_com(&runner),
+            &mut gate,
+            nova_flag(),
+            &mut |_| {},
+        );
+
+        assert!(matches!(run.outcome, RunState::Completed));
+        let pedidos = runner.pedidos();
+        // agente-0 (plano), tarefas, agente-1, agente-2, agente-3 (QA), fechamento = 6 execuções.
+        assert_eq!(pedidos.len(), 6);
+
+        // Tanto Backend quanto Frontend (rodando em paralelo) devem receber o plano aprovado
+        // e a instrução de execução aprovada.
+        let back_req = pedidos
+            .iter()
+            .find(|r| r.role.contains("Backend"))
+            .expect("Backend executou");
+        assert!(back_req.prompt.contains("## Plano aprovado"));
+        assert!(back_req
+            .prompt
+            .contains("Plano detalhado: criar API /items"));
+        assert!(back_req.prompt.contains("## Tarefa aprovada para execução"));
+
+        let front_req = pedidos
+            .iter()
+            .find(|r| r.role.contains("Frontend"))
+            .expect("Frontend executou");
+        assert!(front_req.prompt.contains("## Plano aprovado"));
+        assert!(front_req
+            .prompt
+            .contains("Plano detalhado: criar API /items"));
+        assert!(front_req
+            .prompt
+            .contains("## Tarefa aprovada para execução"));
+
+        // Fechamento deve enxergar as tarefas concluídas nos ramos paralelos como `[x]`.
+        let fechamento_req = pedidos.last().expect("fechamento executou");
+        assert!(fechamento_req.prompt.contains("- [x] Criar API"));
+        assert!(fechamento_req.prompt.contains("- [x] Criar tela"));
     }
 }

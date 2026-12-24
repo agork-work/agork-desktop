@@ -4,6 +4,13 @@ Todas as alterações relevantes do **Agork Desktop** são registradas neste arq
 
 O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill/agork-workflow/SKILL.md`).
 
+## [v0.5.1] - 2026-12-24
+
+### Melhorado
+- Execução paralela multi-thread no `default_workflow` para fluxos com 4 ou mais agentes (fork após `tarefas` e join na etapa final de testes/revisão), com merge de status de tarefas entre ramos paralelos (#25).
+- Preservação do plano aprovado (`## Plano aprovado`) e do estado `handoff_pending` em `montar_prompt` para todos os agentes executores após aprovação (#25).
+- Isolamento da emissão de `RunEvent::Agent` na delegação paralela (`delegate_parallel`) para evitar que subagentes em paralelo sobrescrevam a identidade do agente ativo ou restaurem o agente pai antes da conclusão dos irmãos (#25).
+
 ## [v0.5.0] - 2026-12-23
 
 ### Adicionado
