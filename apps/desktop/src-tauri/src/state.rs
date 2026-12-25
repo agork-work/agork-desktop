@@ -24,7 +24,7 @@ pub struct AppState {
     pub store: Mutex<Store>,
     pub vault: Mutex<LocalVault>,
     pub project: Mutex<Option<Project>>,
-    pub run: Mutex<Option<RunSession>>,
+    pub runs: Mutex<std::collections::HashMap<String, RunSession>>,
     pub terminals: Mutex<std::collections::HashMap<String, TerminalSession>>,
     /// Motivo pelo qual o banco em disco não pôde ser usado. `Some` = banco em memória.
     pub aviso_banco: Option<String>,
@@ -48,7 +48,7 @@ impl AppState {
             store: Mutex::new(store),
             vault: Mutex::new(LocalVault::open(vault_path)),
             project: Mutex::new(None),
-            run: Mutex::new(None),
+            runs: Mutex::new(std::collections::HashMap::new()),
             terminals: Mutex::new(std::collections::HashMap::new()),
             aviso_banco,
         })

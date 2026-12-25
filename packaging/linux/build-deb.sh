@@ -30,7 +30,7 @@ if [[ ! -d "$APP_DESKTOP/node_modules" ]]; then
     npm --prefix "$APP_DESKTOP" ci
 fi
 
-npm --prefix "$APP_DESKTOP" run tauri -- build --ci --bundles deb
+npm --prefix "$APP_DESKTOP" run tauri -- build --ci --bundles deb --config '{"bundle":{"createUpdaterArtifacts":false}}'
 
 GERADO="$RAIZ/target/release/bundle/deb/Agork_${VERSAO}_amd64.deb"
 if [[ ! -f "$GERADO" ]]; then

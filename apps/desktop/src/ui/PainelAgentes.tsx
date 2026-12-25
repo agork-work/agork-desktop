@@ -24,6 +24,7 @@ export interface TrackedAgentRun {
   agentId: string;
   agentName: string;
   parentAgentId?: string;
+  threadId?: string;
   task: string;
   status: "running" | "completed" | "failed" | "cancelled";
   lastTool?: string;

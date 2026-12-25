@@ -143,6 +143,12 @@ pub enum RunEvent {
     },
 }
 
+struct PendingDelta {
+    text: String,
+    node_id: Option<String>,
+    last_flush: std::time::Instant,
+}
+
 /// Metadados aditivos presentes em todo evento emitido para uma execução.
 #[derive(Clone)]
 struct EventContext {
@@ -150,17 +156,66 @@ struct EventContext {
     thread_id: String,
     sequence: Arc<AtomicU64>,
     node_id: Arc<std::sync::Mutex<Option<String>>>,
+    pending_delta: Arc<std::sync::Mutex<PendingDelta>>,
 }
 
 impl EventContext {
-    fn emitir(&self, app: &AppHandle, evento: RunEvent, node_id: Option<&str>) {
-        let node = node_id
-            .map(str::to_owned)
-            .or_else(|| self.node_id.lock().ok().and_then(|active| active.clone()));
+    fn emitir_agora(&self, app: &AppHandle, evento: RunEvent, node: Option<String>) {
         let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
         if let Some(payload) = envelopar(evento, &self.run_id, &self.thread_id, sequence, node) {
             let _ = app.emit(EVENTO_EXECUCAO, payload);
         }
+    }
+
+    fn flush_deltas(&self, app: &AppHandle) {
+        let to_emit = self.pending_delta.lock().ok().and_then(|mut pending| {
+            if pending.text.is_empty() {
+                return None;
+            }
+            let text = std::mem::take(&mut pending.text);
+            let node = pending.node_id.clone();
+            pending.last_flush = std::time::Instant::now();
+            Some((text, node))
+        });
+        if let Some((text, node)) = to_emit {
+            self.emitir_agora(app, RunEvent::TextDelta { text }, node);
+        }
+    }
+
+    fn emitir(&self, app: &AppHandle, evento: RunEvent, node_id: Option<&str>) {
+        let node = node_id
+            .map(str::to_owned)
+            .or_else(|| self.node_id.lock().ok().and_then(|active| active.clone()));
+        if let RunEvent::TextDelta { text } = evento {
+            if text.is_empty() {
+                return;
+            }
+            let mut to_emit: Vec<(String, Option<String>)> = Vec::new();
+            if let Ok(mut pending) = self.pending_delta.lock() {
+                if !pending.text.is_empty() && pending.node_id != node {
+                    let prev_text = std::mem::take(&mut pending.text);
+                    let prev_node = pending.node_id.clone();
+                    to_emit.push((prev_text, prev_node));
+                    pending.last_flush = std::time::Instant::now();
+                }
+                pending.node_id = node;
+                pending.text.push_str(&text);
+                if pending.last_flush.elapsed() >= std::time::Duration::from_millis(32)
+                    || pending.text.len() >= 1024
+                {
+                    let ready_text = std::mem::take(&mut pending.text);
+                    let ready_node = pending.node_id.clone();
+                    pending.last_flush = std::time::Instant::now();
+                    to_emit.push((ready_text, ready_node));
+                }
+            }
+            for (chunk, chunk_node) in to_emit {
+                self.emitir_agora(app, RunEvent::TextDelta { text: chunk }, chunk_node);
+            }
+            return;
+        }
+        self.flush_deltas(app);
+        self.emitir_agora(app, evento, node);
     }
 }
 
@@ -1097,6 +1152,13 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
             thread_id: thread_id.clone(),
             sequence: Arc::new(AtomicU64::new(0)),
             node_id: Arc::new(std::sync::Mutex::new(None)),
+            pending_delta: Arc::new(std::sync::Mutex::new(PendingDelta {
+                text: String::new(),
+                node_id: None,
+                last_flush: std::time::Instant::now()
+                    .checked_sub(std::time::Duration::from_millis(64))
+                    .unwrap_or_else(std::time::Instant::now),
+            })),
         };
         let started_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1116,8 +1178,8 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
             finished_at: None,
         };
         if salvar_registro_run(&app, &registro).is_err() {
-            if let Ok(mut slot) = app.state::<AppState>().run.lock() {
-                *slot = None;
+            if let Ok(mut runs) = app.state::<AppState>().runs.lock() {
+                runs.remove(&event_context.run_id);
             }
             event_context.emitir(
                 &app,
@@ -1405,8 +1467,8 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
         }
 
         // Limpa a sessão antes de avisar o fim, para que um novo pedido já seja aceito.
-        if let Ok(mut slot) = app.state::<AppState>().run.lock() {
-            *slot = None;
+        if let Ok(mut runs) = app.state::<AppState>().runs.lock() {
+            runs.remove(&event_context.run_id);
         }
         event_context.emitir(&app, fim, None);
     });

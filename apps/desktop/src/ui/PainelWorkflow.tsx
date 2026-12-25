@@ -38,9 +38,18 @@ import { getProjectEnvironments, type EnvironmentProfile } from "../api/vault";
 import { VisualizadorMarkdown } from "./ChatCentral";
 import { useT } from "./i18n";
 
+interface LiveWorkflowRun {
+  agentId: string;
+  status: "running" | "completed" | "failed" | "cancelled";
+  threadId?: string;
+  task?: string;
+}
+
 interface Props {
   versao?: number;
   onEditAgent?: (agentId: string) => void;
+  activeRuns?: LiveWorkflowRun[];
+  onOpenThread?: (threadId: string) => void;
 }
 
 const USER_NODE_ID = "__user__";
@@ -235,7 +244,7 @@ function formatWorkflowError(err: unknown): string {
   return String(err);
 }
 
-export function PainelWorkflow({ versao = 0, onEditAgent }: Props) {
+export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpenThread }: Props) {
   const t = useT();
   const [agents, setAgents] = useState<Agent[]>([]);
   const [envs, setEnvs] = useState<EnvironmentProfile[]>([]);
@@ -410,18 +419,22 @@ export function PainelWorkflow({ versao = 0, onEditAgent }: Props) {
     const isDragging = dragState?.agentId === agent.id;
     const isDropTarget = dragState?.targetId === agent.id;
     const runState = runStates[agent.id];
+    const liveRun = activeRuns.find((run) => run.agentId === agent.id && run.status === "running");
+    const isWorking = runState?.status === "running" || Boolean(liveRun);
     const borderColor = isDropTarget
       ? "var(--mantine-color-blue-5)"
-      : runState?.status === "running"
+      : isWorking
         ? "var(--mantine-color-blue-5)"
         : runState?.status === "done"
           ? "var(--mantine-color-green-6)"
           : runState?.status === "error"
             ? "var(--mantine-color-red-6)"
             : undefined;
-    const boxShadow = isDropTarget || runState?.status === "running"
+    const boxShadow = isDropTarget
       ? "0 0 0 2px var(--mantine-color-blue-5)"
-      : undefined;
+      : isWorking
+        ? "0 0 0 2px var(--mantine-color-blue-5), 0 0 14px color-mix(in srgb, var(--mantine-color-blue-5) 45%, transparent)"
+        : undefined;
 
     const agentPending = pendingApproval?.agentId === agent.id ? pendingApproval : null;
 
@@ -448,10 +461,16 @@ export function PainelWorkflow({ versao = 0, onEditAgent }: Props) {
           p="sm"
           data-workflow-drop={agent.id}
           onPointerDown={(e) => iniciarArraste(e, agent)}
+          onClick={(e) => {
+            if (!liveRun?.threadId || !onOpenThread) return;
+            if ((e.target as HTMLElement).closest("[data-no-drag='true']")) return;
+            if (dragState) return;
+            onOpenThread(liveRun.threadId);
+          }}
           style={{
             width: 245,
             userSelect: "none",
-            cursor: isDragging ? "grabbing" : "grab",
+            cursor: isDragging ? "grabbing" : liveRun?.threadId && onOpenThread ? "pointer" : "grab",
             opacity: isDragging ? 0.45 : 1,
             borderColor,
             boxShadow,
@@ -490,6 +509,21 @@ export function PainelWorkflow({ versao = 0, onEditAgent }: Props) {
             </Group>
 
             <Group gap={4} wrap="wrap">
+              {isWorking && (
+                <Tooltip label={liveRun?.threadId && onOpenThread ? t("Clique para ir até a thread") : t("Executando agora")}>
+                  <Badge
+                    size="xs"
+                    variant="filled"
+                    color="blue"
+                    leftSection={<Loader size={9} color="white" />}
+                    data-no-drag="true"
+                    style={liveRun?.threadId && onOpenThread ? { cursor: "pointer" } : undefined}
+                    onClick={liveRun?.threadId && onOpenThread ? () => onOpenThread(liveRun.threadId!) : undefined}
+                  >
+                    {t("Trabalhando")}
+                  </Badge>
+                </Tooltip>
+              )}
               {agent.role && (
                 <Badge size="xs" variant="light" color="blue">
                   {agent.role}

@@ -7,10 +7,10 @@ export const iniciarExecucao = (request: string, selectedAgent?: string, chatOnl
   invoke<void>("start_run", { request, selectedAgent: selectedAgent ?? null, chatOnly, planMode, attachments, threadId: threadId ?? null, runId: runId ?? null, editorMode: false, editorWorkspaceRoot: null });
 
 // Responde à aprovação pendente do plano.
-export const decidirPlano = (approved: boolean, feedback: string, approvalId: string) =>
-  invoke<void>("decide_plan", { approved, feedback, approvalId });
+export const decidirPlano = (approved: boolean, feedback: string, approvalId: string, runId?: string) =>
+  invoke<void>("decide_plan", { approved, feedback, approvalId, runId: runId ?? null });
 
-export const cancelarExecucao = () => invoke<void>("cancel_run");
+export const cancelarExecucao = (runId?: string) => invoke<void>("cancel_run", { runId: runId ?? null });
 
 export const cancelarSubagente = (subagentRunId: string) =>
   invoke<boolean>("cancel_subagent", { subagentRunId });

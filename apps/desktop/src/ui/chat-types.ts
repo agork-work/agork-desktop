@@ -24,6 +24,7 @@ export interface ChatMessage {
   agentRole?: string;
   tools?: ToolActivityItem[];
   pinned?: boolean;
+  threadTitle?: string;
   threadStatus?: "in_progress" | "done";
   usage?: { inputTokens: number; outputTokens: number };
   images?: { root: string; path: string }[];
@@ -43,6 +44,27 @@ export interface ChatMessage {
  */
 export function avatarGuardavel(avatar: string | undefined): string | undefined {
   return avatar && !avatar.startsWith("data:") ? avatar : undefined;
+}
+
+/** Gera um título limpo e legível para uma thread a partir do título customizado ou da mensagem inicial. */
+export function gerarTituloThread(text: string, customTitle?: string): string {
+  const custom = customTitle?.trim();
+  if (custom) return custom;
+  const firstLine = text
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find(Boolean) ?? "";
+  const cleaned = firstLine
+    .replace(/^#+\s*/, "")
+    .replace(/^@[a-zA-Z0-9._-]+\s+/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "Thread sem título";
+  if (cleaned.length <= 64) return cleaned;
+  const sliced = cleaned.slice(0, 64);
+  const lastSpace = sliced.lastIndexOf(" ");
+  return `${(lastSpace > 24 ? sliced.slice(0, lastSpace) : sliced).trimEnd()}…`;
 }
 
 /** Tira as imagens embutidas das mensagens (históricos gravados antes da regra acima). */

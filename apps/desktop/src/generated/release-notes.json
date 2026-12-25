@@ -1,8 +1,8 @@
 {
   "version": "0.5.4",
-  "buildId": "0.5.4+630d684.1798132923900",
-  "builtAt": "2026-12-24T17:22:03.899Z",
+  "buildId": "0.5.4+aa0d53b.1798199863697",
+  "builtAt": "2026-12-25T11:57:43.697Z",
   "title": "Notas da versão v0.5.4",
-  "summary": "Build 630d684 gerado em 24/12/2026, 14:22:03.",
-  "body": "## Notas da versão `v0.5.4`\n\n- Build local gerado."
+  "summary": "Build aa0d53b gerado em 25/12/2026, 08:57:43.",
+  "body": "## Notas da versão `v0.5.4`\n\n\n### Commits incluídos\n- fix(clippy): mover mod tests para o final de opencode.rs (#30) ()\n- release(v0.5.4): exibir versão na sidebar e integrar autoatualização (#30) ()"
 }
