@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ActionIcon, Badge, Box, Divider, Group, Loader, Menu, NavLink, ScrollArea, SegmentedControl, Stack, Text, Tooltip } from "@mantine/core";
+import { ActionIcon, Badge, Box, Button, Divider, Group, Loader, Menu, NavLink, ScrollArea, SegmentedControl, Stack, Text, Tooltip } from "@mantine/core";
 import { spotlight } from "@mantine/spotlight";
 import {
   IconAlertCircle,
@@ -69,10 +69,12 @@ interface Props {
   inboxItems?: InboxItem[];
   inboxSelecionadoId?: string | null;
   onSelecionarInboxItem?: (item: InboxItem) => void;
+  onLimparInboxLidas?: () => void;
   webAtivo?: boolean;
   onAbrirWeb?: () => void;
   onAbrirProjeto: (projeto: ProjectInfo) => void;
   onAbrirThread: (projeto: ProjectInfo, threadId: string) => void;
+  onRenomearThread?: (projeto: ProjectInfo, threadId: string, novoTitulo: string) => void;
   onAbrirChat: (chat: ChatSession) => void;
   onExcluirChat: (chat: ChatSession) => void;
   onExcluirProjeto: (projeto: ProjectInfo) => void;
@@ -109,10 +111,12 @@ export function BarraLateral({
   inboxItems = [],
   inboxSelecionadoId = null,
   onSelecionarInboxItem,
+  onLimparInboxLidas,
   webAtivo: _webAtivo = false,
   onAbrirWeb: _onAbrirWeb,
   onAbrirProjeto,
   onAbrirThread,
+  onRenomearThread,
   onAbrirChat,
   onExcluirChat,
   onExcluirProjeto,
@@ -128,6 +132,8 @@ export function BarraLateral({
   const [abertos, setAbertos] = useState<Record<string, boolean>>({});
   const [projetoHover, setProjetoHover] = useState<string | null>(null);
   const [menuProjetoAberto, setMenuProjetoAberto] = useState<string | null>(null);
+  const [threadEmEdicao, setThreadEmEdicao] = useState<{ root: string; id: string } | null>(null);
+  const [tituloThreadEdicao, setTituloThreadEdicao] = useState("");
   const [inboxFiltro, setInboxFiltro] = useState<"unread" | "all">("all");
   const [pinnedRoots, setPinnedRoots] = useState<string[]>(() => {
     try {
@@ -203,8 +209,8 @@ export function BarraLateral({
             <IconArrowRight size={16} />
           </ActionIcon>
         </Tooltip>
-        <Tooltip label={t("Buscar")} position="bottom">
-          <ActionIcon variant="subtle" color="gray" size="sm" onClick={() => spotlight.open()} aria-label={t("Buscar")}>
+        <Tooltip label={`${t("Buscar mensagens")} (Ctrl+K)`} position="bottom">
+          <ActionIcon variant="subtle" color="gray" size="sm" onClick={() => spotlight.open()} aria-label={t("Buscar mensagens")}>
             <IconSearch size={16} />
           </ActionIcon>
         </Tooltip>
@@ -212,20 +218,48 @@ export function BarraLateral({
 
       <ScrollArea flex={1} mih={0} type="auto">
         <Stack gap={1}>
-          {inboxAtivo && (
-            <Box px={4} pb="xs">
-              <SegmentedControl
-                fullWidth
-                size="xs"
-                value={inboxFiltro}
-                onChange={(val) => setInboxFiltro(val as "unread" | "all")}
-                data={[
-                  { label: t("Todas"), value: "all" },
-                  { label: `${t("Não lidas")} (${inboxItems.filter((i) => !i.read).length})`, value: "unread" },
-                ]}
-              />
-            </Box>
-          )}
+          {inboxAtivo && (() => {
+            const readCount = inboxItems.filter((i) => i.read).length;
+            const unreadCount = inboxItems.length - readCount;
+            const clearTooltip = readCount === 0
+              ? unreadCount > 0
+                ? t("Marque as mensagens como lidas antes de limpar a caixa de entrada.")
+                : t("Nenhuma mensagem lida para limpar.")
+              : unreadCount > 0
+                ? t("Remove apenas as mensagens já lidas. Marque as não lidas como lidas para removê-las também.")
+                : t("Remove todas as mensagens já lidas da caixa de entrada.");
+            return (
+              <Stack gap={6} px={4} pb="xs">
+                <SegmentedControl
+                  fullWidth
+                  size="xs"
+                  value={inboxFiltro}
+                  onChange={(val) => setInboxFiltro(val as "unread" | "all")}
+                  data={[
+                    { label: t("Todas"), value: "all" },
+                    { label: `${t("Não lidas")} (${unreadCount})`, value: "unread" },
+                  ]}
+                />
+                {onLimparInboxLidas && (
+                  <Tooltip label={clearTooltip} multiline maw={260} position="right">
+                    <Box>
+                      <Button
+                        fullWidth
+                        size="compact-xs"
+                        variant="subtle"
+                        color="gray"
+                        leftSection={<IconTrash size={13} />}
+                        disabled={readCount === 0}
+                        onClick={onLimparInboxLidas}
+                      >
+                        {readCount > 0 ? `${t("Limpar lidas")} (${readCount})` : t("Limpar lidas")}
+                      </Button>
+                    </Box>
+                  </Tooltip>
+                )}
+              </Stack>
+            );
+          })()}
           {!inboxAtivo && (
             <Tooltip label={t(skillsAtivo ? "Nova skill" : modoChatAtivo ? "Novo chat" : "Novo projeto")} position="right">
               <NavLink
@@ -539,15 +573,61 @@ export function BarraLateral({
                       const runtimeStatus = threadStatusPorId[thread.id];
                       const isRunning = runtimeStatus === "running";
                       const isDone = thread.status === "done";
+                      const editandoThread = threadEmEdicao?.root === projeto.root && threadEmEdicao?.id === thread.id;
                       return (
                       <NavLink
                         key={thread.id}
                         className="sidebar-list-item"
                         style={{ paddingLeft: 37 }}
                         label={
-                          <Text size="xs" truncate="end" title={thread.title}>
-                            {thread.title}
-                          </Text>
+                          editandoThread ? (
+                            <input
+                              type="text"
+                              value={tituloThreadEdicao}
+                              autoFocus
+                              onClick={(event) => event.stopPropagation()}
+                              onChange={(event) => setTituloThreadEdicao(event.target.value)}
+                              onKeyDown={(event) => {
+                                if (event.key === "Enter") {
+                                  event.preventDefault();
+                                  const limpo = tituloThreadEdicao.trim();
+                                  if (limpo && onRenomearThread) onRenomearThread(projeto, thread.id, limpo);
+                                  setThreadEmEdicao(null);
+                                } else if (event.key === "Escape") {
+                                  setThreadEmEdicao(null);
+                                }
+                              }}
+                              onBlur={() => {
+                                const limpo = tituloThreadEdicao.trim();
+                                if (limpo && onRenomearThread) onRenomearThread(projeto, thread.id, limpo);
+                                setThreadEmEdicao(null);
+                              }}
+                              style={{
+                                width: "100%",
+                                fontSize: "inherit",
+                                background: "var(--mantine-color-body)",
+                                color: "inherit",
+                                border: "1px solid var(--mantine-color-blue-6)",
+                                borderRadius: 4,
+                                padding: "1px 4px",
+                                outline: "none",
+                              }}
+                            />
+                          ) : (
+                            <Text
+                              size="xs"
+                              truncate="end"
+                              title={`${thread.title} (${t("Clique duas vezes para renomear")})`}
+                              onDoubleClick={(event) => {
+                                if (!onRenomearThread) return;
+                                event.stopPropagation();
+                                setThreadEmEdicao({ root: projeto.root, id: thread.id });
+                                setTituloThreadEdicao(thread.title);
+                              }}
+                            >
+                              {thread.title}
+                            </Text>
+                          )
                         }
                         active={
                           projetoAtual?.root === projeto.root &&

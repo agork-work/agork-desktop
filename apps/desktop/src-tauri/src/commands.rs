@@ -628,7 +628,7 @@ pub fn clear_agork_data(
     vault_password: Option<String>,
 ) -> Result<(), ErroApp> {
     crate::data_management::verificar_senha_vault_se_inicializado(&state, vault_password)?;
-    if let Some(run) = bloquear(&state.run)?.take() {
+    for run in std::mem::take(&mut *bloquear(&state.runs)?).into_values() {
         run.cancelar();
     }
     for terminal in std::mem::take(&mut *bloquear(&state.terminals)?).into_values() {
@@ -2803,9 +2803,6 @@ fn preparar_troca_de_projeto(state: &AppState, proximo: &Project) -> Result<(), 
         return Ok(());
     }
 
-    if let Some(run) = bloquear(&state.run)?.as_ref() {
-        run.cancelar();
-    }
     for terminal in std::mem::take(&mut *bloquear(&state.terminals)?).into_values() {
         terminal.encerrar();
     }
@@ -4423,27 +4420,31 @@ pub fn start_run(
     }
 
     // O lock segue até a sessão ser guardada, para que a thread não limpe antes de existir.
-    let mut slot = bloquear(&state.run)?;
-    if slot.is_some() {
+    let mut runs = bloquear(&state.runs)?;
+    if runs.contains_key(&id_execucao) {
         return Err(ErroApp::new(
             "run.already_running",
             "já existe uma execução em andamento",
         ));
     }
-    *slot = Some(run::iniciar(
-        app,
-        run::RunConfig {
-            pedido,
-            workflow,
-            agentes,
-            pasta_de_trabalho: raiz,
-            thread_id: id_thread,
-            run_id: id_execucao,
-            mcp_servers,
-            resolved_env,
-            remover_pasta_de_trabalho: false,
-        },
-    ));
+    let chave_run = id_execucao.clone();
+    runs.insert(
+        chave_run,
+        run::iniciar(
+            app,
+            run::RunConfig {
+                pedido,
+                workflow,
+                agentes,
+                pasta_de_trabalho: raiz,
+                thread_id: id_thread,
+                run_id: id_execucao,
+                mcp_servers,
+                resolved_env,
+                remover_pasta_de_trabalho: false,
+            },
+        ),
+    );
     Ok(())
 }
 
@@ -4879,11 +4880,15 @@ pub fn decide_plan(
     approval_id: String,
     approved: bool,
     feedback: String,
+    run_id: Option<String>,
 ) -> Result<(), ErroApp> {
-    let slot = bloquear(&state.run)?;
-    let sessao = slot
-        .as_ref()
-        .ok_or_else(|| ErroApp::new("run.not_running", "não há execução em andamento"))?;
+    let runs = bloquear(&state.runs)?;
+    if runs.is_empty() {
+        return Err(ErroApp::new(
+            "run.not_running",
+            "não há execução em andamento",
+        ));
+    }
     let decisao = if approved {
         ApprovalDecision::Approved
     } else {
@@ -4891,7 +4896,21 @@ pub fn decide_plan(
             feedback: feedback.trim().to_string(),
         }
     };
-    sessao.decidir(&approval_id, decisao)
+    if let Some(id) = run_id.as_deref() {
+        let sessao = runs
+            .get(id)
+            .ok_or_else(|| ErroApp::new("run.not_running", "não há execução em andamento"))?;
+        return sessao.decidir(&approval_id, decisao);
+    }
+    let mut ultimo_erro = None;
+    for sessao in runs.values() {
+        match sessao.decidir(&approval_id, decisao.clone()) {
+            Ok(()) => return Ok(()),
+            Err(erro) => ultimo_erro = Some(erro),
+        }
+    }
+    Err(ultimo_erro
+        .unwrap_or_else(|| ErroApp::new("run.not_running", "não há execução em andamento")))
 }
 
 /// Resposta ao pedido de `sudo` do chat. `password = None` nega o comando.
@@ -4908,10 +4927,16 @@ pub fn answer_sudo_request(request_id: String, password: Option<String>) -> Resu
 }
 
 #[tauri::command]
-pub fn cancel_run(state: State<'_, AppState>) -> Result<(), ErroApp> {
-    let slot = bloquear(&state.run)?;
-    if let Some(sessao) = slot.as_ref() {
-        sessao.cancelar();
+pub fn cancel_run(state: State<'_, AppState>, run_id: Option<String>) -> Result<(), ErroApp> {
+    let runs = bloquear(&state.runs)?;
+    if let Some(id) = run_id.as_deref() {
+        if let Some(sessao) = runs.get(id) {
+            sessao.cancelar();
+        }
+    } else {
+        for sessao in runs.values() {
+            sessao.cancelar();
+        }
     }
     Ok(())
 }
@@ -4921,10 +4946,10 @@ pub fn cancel_subagent(
     state: State<'_, AppState>,
     subagent_run_id: String,
 ) -> Result<bool, ErroApp> {
-    let slot = bloquear(&state.run)?;
-    Ok(slot
-        .as_ref()
-        .is_some_and(|sessao| sessao.cancelar_subagente(&subagent_run_id)))
+    let runs = bloquear(&state.runs)?;
+    Ok(runs
+        .values()
+        .any(|sessao| sessao.cancelar_subagente(&subagent_run_id)))
 }
 
 // ---------------------------------------------------------------------------------------------

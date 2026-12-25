@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type Dispatch, type KeyboardEvent, type PointerEvent, type SetStateAction } from "react";
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type Dispatch, type KeyboardEvent, type PointerEvent, type SetStateAction } from "react";
 import { AppShell, Alert, Box } from "@mantine/core";
 import { Spotlight, type SpotlightActionGroupData } from "@mantine/spotlight";
 import { IconFolder, IconMessage, IconPuzzle, IconSearch } from "@tabler/icons-react";
@@ -23,7 +23,7 @@ import { ICON_RAIL_WIDTH, IconRail } from "./ui/IconRail";
 import { SplitWorkspaceView } from "./ui/SplitWorkspaceView";
 import { PainelLateral } from "./ui/PainelLateral";
 import type { SkillSelection } from "./ui/SkillEditorWorkspace";
-import { carregarMensagensProjeto, salvarMensagensProjeto, semImagensEmbutidas, type ChatMessage, type ChatSession } from "./ui/chat-types";
+import { carregarMensagensProjeto, gerarTituloThread, salvarMensagensProjeto, semImagensEmbutidas, type ChatMessage, type ChatSession } from "./ui/chat-types";
 import { carregarInboxItems, gerarProximoInboxId, salvarInboxItems, type InboxItem } from "./ui/inbox-types";
 import releaseNotes from "./generated/release-notes.json";
 import { InboxWorkspace } from "./ui/InboxWorkspace";
@@ -454,6 +454,7 @@ export default function App() {
   const [maximizado, setMaximizado] = useState(false);
   const [threadSelecionadaId, setThreadSelecionadaId] = useState<string | null>(null);
   const [threadsPorProjeto, setThreadsPorProjeto] = useState<Record<string, ProjectThreadItem[]>>({});
+  const [mensagensPorProjeto, setMensagensPorProjeto] = useState<Record<string, ChatMessage[]>>({});
   const [threadStatusPorId, setThreadStatusPorId] = useState<Record<string, "running" | "completed">>({});
   const [skillEditor, setSkillEditor] = useState<SkillSelection | null>(null);
   const [skillsLista, setSkillsLista] = useState<SkillInfo[]>([]);
@@ -513,7 +514,13 @@ export default function App() {
       if (payload.kind === "approval") {
         const ehEntrevista = payload.plan.trimStart().startsWith("[PERGUNTAS]");
         window.dispatchEvent(new CustomEvent("agork:approval-state", {
-          detail: { plan: payload.plan, stepApproval: Boolean(payload.stepApproval), approvalId: payload.approvalId },
+          detail: {
+            plan: payload.plan,
+            stepApproval: Boolean(payload.stepApproval),
+            approvalId: payload.approvalId,
+            runId: payload.runId ?? null,
+            threadId: payload.threadId ?? null,
+          },
         }));
         setApprovalIdPendente(payload.approvalId);
         const isEn = preferencias.language === "en-US";
@@ -554,6 +561,7 @@ export default function App() {
               kind: "coordinator",
               agentId: payload.id,
               agentName: payload.name,
+              threadId: payload.threadId,
               task: payload.role || "Executando tarefa principal",
               status: "running",
               startedAt: Date.now(),
@@ -579,6 +587,7 @@ export default function App() {
               agentId: payload.agentId,
               agentName: payload.agentName,
               parentAgentId: payload.parentAgentId,
+              threadId: payload.threadId,
               task: payload.task,
               status: payload.status,
               startedAt: Date.now(),
@@ -913,7 +922,17 @@ export default function App() {
                 return <PainelTerminal ocultarBarra commandRequest={terminalCommandRequest} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} onCommandSent={(id) => setTerminalCommandRequest((current) => current?.id === id ? null : current)} />;
               }
               if (kind === "workflow") {
-                return <PainelWorkflow versao={versaoConfiguracoes} onEditAgent={editarAgenteWorkflow} />;
+                return <PainelWorkflow
+                  versao={versaoConfiguracoes}
+                  onEditAgent={editarAgenteWorkflow}
+                  activeRuns={execucoesAgentes}
+                  onOpenThread={(threadId) => {
+                    setWorkflowAtivo(false);
+                    setPainelAberto((atual) => (atual === "workflow" ? null : atual));
+                    const projetoDaThread = projetos.find((p) => (threadsPorProjeto[p.root] ?? []).some((t) => t.id === threadId)) ?? projetoAtual;
+                    if (projetoDaThread) void abrirThreadDoProjeto(projetoDaThread, threadId);
+                  }}
+                />;
               }
               if (kind === "tasks") {
                 return (
@@ -954,7 +973,17 @@ export default function App() {
           />
         )}
         {painelAberto === "terminal" && <PainelTerminal commandRequest={terminalCommandRequest} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} onCommandSent={(id) => setTerminalCommandRequest((current) => current?.id === id ? null : current)} />}
-        {painelAberto === "workflow" && <PainelWorkflow versao={versaoConfiguracoes} onEditAgent={editarAgenteWorkflow} />}
+        {painelAberto === "workflow" && <PainelWorkflow
+                  versao={versaoConfiguracoes}
+                  onEditAgent={editarAgenteWorkflow}
+                  activeRuns={execucoesAgentes}
+                  onOpenThread={(threadId) => {
+                    setWorkflowAtivo(false);
+                    setPainelAberto((atual) => (atual === "workflow" ? null : atual));
+                    const projetoDaThread = projetos.find((p) => (threadsPorProjeto[p.root] ?? []).some((t) => t.id === threadId)) ?? projetoAtual;
+                    if (projetoDaThread) void abrirThreadDoProjeto(projetoDaThread, threadId);
+                  }}
+                />}
         {painelAberto === "tasks" && <PainelTarefas tasks={quadroTarefas.tasks} aguardandoLiberacao={tarefasAguardandoLiberacao} onDeleteTasks={(ids) => {
           const remover = new Set(ids);
           setQuadroTarefas((atual) => ({
@@ -1084,43 +1113,63 @@ export default function App() {
     const root = projetoAtual?.root;
     if (!root || projetoAtual?.kind === "google-drive" || historicoProjetoCarregado !== root) return;
     mensagensProjetoPorRootRef.current.set(root, mensagensProjeto);
-    setThreadsPorProjeto((atual) => ({
-      ...atual,
-      [root]: mensagensProjeto
-        .filter((msg) => msg.role === "user" && !msg.threadId && msg.id && msg.text.trim())
-        .map((msg) => ({
-          id: msg.id!,
-          title: msg.text.trim().split(/\r?\n/, 1)[0].slice(0, 80),
-          status: msg.threadStatus === "done" ? ("done" as const) : ("in_progress" as const),
-        }))
-        .reverse(),
-    }));
-    salvarMensagensProjeto(root, mensagensProjeto).catch((failure) => {
-      console.error("agork: não foi possível salvar o histórico do projeto", failure);
-      setErro({ code: "history.save_failed", params: {}, message: "Não foi possível salvar as mensagens do projeto neste dispositivo." });
+    const novasThreads: ProjectThreadItem[] = mensagensProjeto
+      .filter((msg) => msg.role === "user" && !msg.threadId && msg.id && msg.text.trim())
+      .map((msg) => ({
+        id: msg.id!,
+        title: gerarTituloThread(msg.text, msg.threadTitle),
+        status: msg.threadStatus === "done" ? ("done" as const) : ("in_progress" as const),
+      }))
+      .reverse();
+    setThreadsPorProjeto((atual) => {
+      const anteriores = atual[root] ?? [];
+      if (
+        anteriores.length === novasThreads.length
+        && anteriores.every((item, idx) => item.id === novasThreads[idx].id && item.title === novasThreads[idx].title && item.status === novasThreads[idx].status)
+      ) {
+        return atual;
+      }
+      return { ...atual, [root]: novasThreads };
     });
+    const timer = window.setTimeout(() => {
+      setMensagensPorProjeto((atual) => ({ ...atual, [root]: mensagensProjeto }));
+      salvarMensagensProjeto(root, mensagensProjeto).catch((failure) => {
+        console.error("agork: não foi possível salvar o histórico do projeto", failure);
+        setErro({ code: "history.save_failed", params: {}, message: "Não foi possível salvar as mensagens do projeto neste dispositivo." });
+      });
+    }, 400);
+    return () => {
+      window.clearTimeout(timer);
+    };
   }, [mensagensProjeto, projetoAtual?.root, projetoAtual?.kind, historicoProjetoCarregado]);
 
   useEffect(() => {
     let ativo = true;
     void Promise.all(
       projetos.map(async (projeto) => {
-        if (projeto.kind === "google-drive") return [projeto.root, []] as const;
+        if (projeto.kind === "google-drive") return [projeto.root, [] as ProjectThreadItem[], [] as ChatMessage[]] as const;
         const msgs = await carregarMensagensProjeto(projeto.root).catch(() => []);
         const threads: ProjectThreadItem[] = msgs
           .filter((msg) => msg.role === "user" && !msg.threadId && msg.id && msg.text.trim())
           .map((msg) => ({
             id: msg.id!,
-            title: msg.text.trim().split(/\r?\n/, 1)[0].slice(0, 80),
+            title: gerarTituloThread(msg.text, msg.threadTitle),
             status: msg.threadStatus === "done" ? ("done" as const) : ("in_progress" as const),
           }))
           .reverse();
-        return [projeto.root, threads] as const;
+        return [projeto.root, threads, msgs] as const;
       }),
     ).then((pares) => {
       if (!ativo) return;
       setThreadsPorProjeto((atual) => {
-        const carregadas = Object.fromEntries(pares);
+        const carregadas = Object.fromEntries(pares.map(([root, threads]) => [root, threads]));
+        if (projetoAtual?.root && atual[projetoAtual.root]) {
+          carregadas[projetoAtual.root] = atual[projetoAtual.root];
+        }
+        return carregadas;
+      });
+      setMensagensPorProjeto((atual) => {
+        const carregadas = Object.fromEntries(pares.map(([root, , msgs]) => [root, msgs]));
         if (projetoAtual?.root && atual[projetoAtual.root]) {
           carregadas[projetoAtual.root] = atual[projetoAtual.root];
         }
@@ -1129,6 +1178,36 @@ export default function App() {
     });
     return () => { ativo = false; };
   }, [projetos, projetoAtual?.root]);
+
+  const renomearThread = (projeto: ProjectInfo, threadId: string, novoTitulo: string) => {
+    const limpo = novoTitulo.trim();
+    if (!limpo) return;
+    if (projetoAtual?.root === projeto.root) {
+      atualizarMensagensProjeto((atuais) =>
+        atuais.map((msg) => (msg.id === threadId ? { ...msg, threadTitle: limpo } : msg)),
+      );
+      return;
+    }
+    void carregarMensagensProjeto(projeto.root)
+      .then((msgs) => {
+        const atualizadas = msgs.map((msg) => (msg.id === threadId ? { ...msg, threadTitle: limpo } : msg));
+        mensagensProjetoPorRootRef.current.set(projeto.root, atualizadas);
+        setMensagensPorProjeto((atual) => ({ ...atual, [projeto.root]: atualizadas }));
+        setThreadsPorProjeto((atual) => ({
+          ...atual,
+          [projeto.root]: atualizadas
+            .filter((msg) => msg.role === "user" && !msg.threadId && msg.id && msg.text.trim())
+            .map((msg) => ({
+              id: msg.id!,
+              title: gerarTituloThread(msg.text, msg.threadTitle),
+              status: msg.threadStatus === "done" ? ("done" as const) : ("in_progress" as const),
+            }))
+            .reverse(),
+        }));
+        return salvarMensagensProjeto(projeto.root, atualizadas);
+      })
+      .catch(() => {});
+  };
 
   const atualizarMensagensProjeto: Dispatch<SetStateAction<ChatMessage[]>> = (update) => {
     if (!projetoAtual || projetoAtual.kind === "google-drive" || historicoProjetoCarregado !== projetoAtual.root) return;
@@ -1496,6 +1575,15 @@ export default function App() {
               setInboxItems((atual) => atual.map((i) => (i.id === item.id ? { ...i, read: true } : i)));
             }
           }}
+          onLimparInboxLidas={() => {
+            setInboxItems((atual) => {
+              const restantes = atual.filter((i) => !i.read);
+              setInboxSelecionadoId((selecionado) =>
+                selecionado && restantes.some((i) => i.id === selecionado) ? selecionado : null,
+              );
+              return restantes;
+            });
+          }}
           onAbrirProjeto={(projeto) => {
             if (painelAberto === "thread") {
               setPainelAberto(null);
@@ -1505,6 +1593,7 @@ export default function App() {
             void abrir(projeto);
           }}
           onAbrirThread={(projeto, threadId) => void abrirThreadDoProjeto(projeto, threadId)}
+          onRenomearThread={renomearThread}
           onAbrirChat={abrirChat}
           onExcluirChat={excluirChat}
           onExcluirProjeto={(projeto) => void excluirProjeto(projeto)}
@@ -1560,6 +1649,15 @@ export default function App() {
               setInboxItems((atual) => atual.map((i) => (i.id === item.id ? { ...i, read: true } : i)));
             }
           }}
+          onLimparInboxLidas={() => {
+            setInboxItems((atual) => {
+              const restantes = atual.filter((i) => !i.read);
+              setInboxSelecionadoId((selecionado) =>
+                selecionado && restantes.some((i) => i.id === selecionado) ? selecionado : null,
+              );
+              return restantes;
+            });
+          }}
             onAbrirProjeto={(projeto) => {
               if (painelAberto === "thread") {
                 setPainelAberto(null);
@@ -1569,6 +1667,7 @@ export default function App() {
               void abrir(projeto);
             }}
             onAbrirThread={(projeto, threadId) => void abrirThreadDoProjeto(projeto, threadId)}
+          onRenomearThread={renomearThread}
             onAbrirChat={abrirChat}
             onExcluirChat={excluirChat}
             onExcluirProjeto={(projeto) => void excluirProjeto(projeto)}
@@ -1606,7 +1705,17 @@ export default function App() {
                 </Alert>
               )}
               <Box className="chat-central" style={{ flex: 1, minHeight: 0, display: workflowAtivo ? "flex" : "none", flexDirection: "column" }}>
-                <PainelWorkflow versao={versaoConfiguracoes} onEditAgent={editarAgenteWorkflow} />
+                <PainelWorkflow
+                  versao={versaoConfiguracoes}
+                  onEditAgent={editarAgenteWorkflow}
+                  activeRuns={execucoesAgentes}
+                  onOpenThread={(threadId) => {
+                    setWorkflowAtivo(false);
+                    setPainelAberto((atual) => (atual === "workflow" ? null : atual));
+                    const projetoDaThread = projetos.find((p) => (threadsPorProjeto[p.root] ?? []).some((t) => t.id === threadId)) ?? projetoAtual;
+                    if (projetoDaThread) void abrirThreadDoProjeto(projetoDaThread, threadId);
+                  }}
+                />
               </Box>
               {inboxAtivo && (
                 <InboxWorkspace
@@ -1731,6 +1840,7 @@ export default function App() {
     <GlobalSpotlight
       projetos={projetos}
       threadsPorProjeto={threadsPorProjeto}
+      mensagensPorProjeto={mensagensPorProjeto}
       chats={chats}
       skills={skillsLista}
       onAbrirProjeto={(projeto) => {
@@ -1755,9 +1865,10 @@ export default function App() {
   );
 }
 
-function GlobalSpotlight({
+const GlobalSpotlight = memo(function GlobalSpotlight({
   projetos,
   threadsPorProjeto,
+  mensagensPorProjeto,
   chats,
   skills,
   onAbrirProjeto,
@@ -1767,6 +1878,7 @@ function GlobalSpotlight({
 }: {
   projetos: ProjectInfo[];
   threadsPorProjeto: Record<string, ProjectThreadItem[]>;
+  mensagensPorProjeto: Record<string, ChatMessage[]>;
   chats: ChatSession[];
   skills: SkillInfo[];
   onAbrirProjeto: (projeto: ProjectInfo) => void;
@@ -1775,6 +1887,7 @@ function GlobalSpotlight({
   onAbrirSkill: (skill: SkillInfo) => void;
 }) {
   const t = useT();
+  const grupos = useMemo<SpotlightActionGroupData[]>(() => {
   const grupos: SpotlightActionGroupData[] = [];
   if (projetos.length > 0) {
     grupos.push({
@@ -1800,6 +1913,57 @@ function GlobalSpotlight({
   if (threadActions.length > 0) {
     grupos.push({ group: "Threads", actions: threadActions });
   }
+  const projectMessageActions = projetos.flatMap((projeto) => {
+    const msgs = mensagensPorProjeto[projeto.root] ?? [];
+    const tituloPorThread = new Map<string, string>();
+    for (const msg of msgs) {
+      if (msg.role === "user" && !msg.threadId && msg.id) {
+        tituloPorThread.set(msg.id, gerarTituloThread(msg.text, msg.threadTitle));
+      }
+    }
+    const projectName = projeto.appearance?.displayName || projeto.name;
+    return msgs
+      .filter((msg) => msg.text.trim().length > 0 && (msg.threadId || msg.id))
+      .slice(-120)
+      .reverse()
+      .map((msg, idx) => {
+        const targetThreadId = msg.threadId ?? msg.id!;
+        const threadTitle = tituloPorThread.get(targetThreadId) ?? gerarTituloThread(msg.text);
+        const snippet = msg.text.replace(/\s+/g, " ").trim().slice(0, 120);
+        const author = msg.name || (msg.role === "user" ? t("Você") : "Agork");
+        return {
+          id: `msg:${projeto.root}:${msg.id ?? idx}`,
+          label: `${threadTitle} · ${author}`,
+          description: `${projectName} — ${snippet}`,
+          keywords: [msg.text, threadTitle, projectName, author],
+          leftSection: <IconMessage size={16} />,
+          onClick: () => onAbrirThread(projeto, targetThreadId),
+        };
+      });
+  });
+  const chatMessageActions = chats.flatMap((chat) =>
+    chat.messages
+      .filter((msg) => msg.text.trim().length > 0)
+      .slice(-60)
+      .reverse()
+      .map((msg, idx) => {
+        const chatTitle = chat.title || t("Novo chat");
+        const snippet = msg.text.replace(/\s+/g, " ").trim().slice(0, 120);
+        const author = msg.name || (msg.role === "user" ? t("Você") : "Agork");
+        return {
+          id: `chatmsg:${chat.id}:${msg.id ?? idx}`,
+          label: `${chatTitle} · ${author}`,
+          description: snippet,
+          keywords: [msg.text, chatTitle, author],
+          leftSection: <IconMessage size={16} />,
+          onClick: () => onAbrirChat(chat),
+        };
+      }),
+  );
+  const allMessageActions = [...projectMessageActions, ...chatMessageActions];
+  if (allMessageActions.length > 0) {
+    grupos.push({ group: t("Mensagens"), actions: allMessageActions });
+  }
   if (chats.length > 0) {
     grupos.push({
       group: t("Histórico de mensagens"),
@@ -1824,6 +1988,8 @@ function GlobalSpotlight({
       })),
     });
   }
+  return grupos;
+  }, [projetos, threadsPorProjeto, mensagensPorProjeto, chats, skills, t, onAbrirProjeto, onAbrirThread, onAbrirChat, onAbrirSkill]);
   return (
     <Spotlight
       actions={grupos}
@@ -1833,8 +1999,8 @@ function GlobalSpotlight({
       maxHeight={420}
       searchProps={{
         leftSection: <IconSearch size={18} stroke={1.6} />,
-        placeholder: t("Buscar"),
+        placeholder: t("Buscar threads, chats e mensagens…"),
       }}
     />
   );
-}
+});

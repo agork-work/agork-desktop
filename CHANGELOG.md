@@ -7,9 +7,24 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 ## [v0.5.4] - 2026-12-24
 
 ### Adicionado
+- Destaque em tempo real no canvas de Workflow com borda azul e badge **Trabalhando** nos cards de agentes em execução; clicar no card ativo leva diretamente para a thread correspondente (#49).
+- Botão **Limpar lidas** na Inbox para remover todas as mensagens já lidas, mantendo intactas as mensagens não lidas até que sejam marcadas como lidas (#47).
+- Skill padrão `simple-diagrams` para orientar agentes a gerarem diagramas técnicos simples (Mermaid, ASCII ou SVG minimalista) em vez de ilustrações 3D/pesadas (#44).
+- Contador de tokens sempre visível no final das mensagens do assistente e botão **Responder** nas ações da mensagem para citar e responder uma questão específica (#42).
+- Mensagens do chat mais compactas e minimalistas: avatar inline (`26px`) à frente da mensagem com o nome no `Tooltip`, padding reduzido no balão e menor espaçamento vertical (#41).
+- Títulos limpos e renomeáveis nas threads (duplo clique na sidebar) e busca global no conteúdo das mensagens em todas as threads e chats via `Ctrl+K` / botão Buscar (#38).
 - Exibição da versão atual do Agork Desktop no rodapé da sidebar acima do ícone de Configurações, com indicador de nova versão disponível (#30).
 - Autoatualização integrada com `tauri-plugin-updater` e `tauri-plugin-process`: verificação na inicialização e periódica, modal de confirmação com progresso de download, reinício automático após instalação e fallback para a página da release em formatos sem updater nativo (#30).
 - Assinatura dos artefatos do updater e geração/publicação automática de `latest.json` no workflow `.github/workflows/release.yml` para macOS arm64, Linux AppImage e Windows NSIS (#30).
+
+### Corrigido
+- Otimização de performance no streaming e renderização do chat: coalescing de `TextDelta` no backend Rust (`EventContext` com janela de 32 ms) para reduzir tráfego IPC e memoização (`useMemo`) do agrupamento de threads, alterações/imagens recentes e mapa de agentes no `ChatCentral` (#48).
+- Aprovação de plano agora registra a confirmação (`Plano aprovado.` / `Plan approved.`) apenas na thread em que o plano foi aprovado, sem criar uma nova thread isolada (#46).
+- Aprovação de plano em um único clique (campo de comentário só aparece ao clicar em Reprovar, e roteamento explícito por `run_id` em execuções paralelas) (#45).
+- Preservação de formatação Markdown e listas aninhadas (subitens em múltiplos níveis, inclusive misturando listas numeradas e com marcadores) em `TextoFormatado`, além de suporte a indentação/desindentação com `Tab` / `Shift+Tab` no compositor (#43).
+- Feedback contínuo de atividade enquanto o agente trabalha: exibição do modelo/estado inicial, roteamento de `atividadePorThread` pelo `threadId` real de cada evento em execuções paralelas e limpeza correta ao concluir (#40).
+- Otimização de performance da UI React/Mantine: debounce na gravação em disco do histórico durante streaming, eliminação de re-renders desnecessários da lista de threads/Spotlight (`React.memo` + `useMemo`) e `content-visibility: auto` nas mensagens do chat (#39).
+- Execução multi-thread simultânea para threads/conversas e agentes distintos: o backend agora mantém múltiplas `RunSession` concorrentes por `run_id` e o frontend só enfileira mensagens quando enviadas na mesma thread para o mesmo agente, liberando imediatamente execuções paralelas em outras threads ou com outros agentes (#37, #32).
 
 ## [v0.5.3] - 2026-12-24
 
