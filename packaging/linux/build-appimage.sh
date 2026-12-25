@@ -43,3 +43,8 @@ DESTINO="$RAIZ/dist/Agork-$VERSAO-linux-x86_64.AppImage"
 cp "$GERADO" "$DESTINO"
 chmod +x "$DESTINO"
 echo "Gerado: dist/$(basename "$DESTINO")"
+
+if [[ -f "${GERADO}.sig" ]]; then
+    cp "${GERADO}.sig" "${DESTINO}.sig"
+    echo "Gerado: dist/$(basename "${DESTINO}.sig")"
+fi

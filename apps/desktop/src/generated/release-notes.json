@@ -1,8 +1,8 @@
 {
-  "version": "0.5.3",
-  "buildId": "0.5.3+a8cf403.1798114105772",
-  "builtAt": "2026-12-24T12:08:25.771Z",
-  "title": "Notas da versão v0.5.3",
-  "summary": "Build a8cf403 gerado em 24/12/2026, 09:08:25.",
-  "body": "## Notas da versão `v0.5.3`\n\n\n### Commits incluídos\n- Merge pull request #29 from agork-work/release-v0.5.2-28 ()\n- fix(chat): preservar estado e rotear run-event por projeto/chat de origem ao trocar de thread ou projeto (#31) ()\n- feat(ci): disparar workflow de Release automaticamente após sucesso do CI na main (#28) ()"
+  "version": "0.5.4",
+  "buildId": "0.5.4+630d684.1798132923900",
+  "builtAt": "2026-12-24T17:22:03.899Z",
+  "title": "Notas da versão v0.5.4",
+  "summary": "Build 630d684 gerado em 24/12/2026, 14:22:03.",
+  "body": "## Notas da versão `v0.5.4`\n\n- Build local gerado."
 }

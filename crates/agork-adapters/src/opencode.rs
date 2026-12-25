@@ -129,47 +129,6 @@ fn prompt_for(request: &RunRequest) -> String {
     agork_core::harness::compose_prompt(request)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::PathBuf;
-    use std::sync::{atomic::AtomicBool, Arc};
-
-    fn request(model: &str) -> RunRequest {
-        RunRequest {
-            tool: Tool::OpenCode,
-            model: model.into(),
-            effort: agork_core::ReasoningEffort::High,
-            role: String::new(),
-            skills: Vec::new(),
-            permission: PermissionMode::Plan,
-            prompt: "hello".into(),
-            working_dir: PathBuf::from("/tmp/project"),
-            session_id: None,
-            mcp_servers: Vec::new(),
-            env_vars: std::collections::BTreeMap::new(),
-            environment_context: None,
-            cancel: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
-    #[test]
-    fn does_not_force_model_variant_for_unqualified_model() {
-        let args = build_args(&request("anthropic/claude-sonnet-5-5"));
-        assert!(!args.iter().any(|arg| arg == "--variant"));
-    }
-
-    #[test]
-    fn applies_effort_to_explicit_model_variant() {
-        let args = build_args(&request("openai/gpt-6.1-sol#medium"));
-        let variant = args.iter().position(|arg| arg == "--variant").unwrap();
-        assert_eq!(args[variant + 1], "high");
-        assert!(args
-            .windows(2)
-            .any(|pair| pair == ["--model", "openai/gpt-6.1-sol"]));
-    }
-}
-
 /// As permissões ficam limitadas pelo modo escolhido no Agork; Auto usa o modo explícito do CLI.
 fn permission_config(mode: PermissionMode) -> Value {
     match mode {
@@ -271,5 +230,46 @@ impl StreamResult {
             | AgentEvent::ToolActivity { .. }
             | AgentEvent::Limit { .. } => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::{atomic::AtomicBool, Arc};
+
+    fn request(model: &str) -> RunRequest {
+        RunRequest {
+            tool: Tool::OpenCode,
+            model: model.into(),
+            effort: agork_core::ReasoningEffort::High,
+            role: String::new(),
+            skills: Vec::new(),
+            permission: PermissionMode::Plan,
+            prompt: "hello".into(),
+            working_dir: PathBuf::from("/tmp/project"),
+            session_id: None,
+            mcp_servers: Vec::new(),
+            env_vars: std::collections::BTreeMap::new(),
+            environment_context: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    #[test]
+    fn does_not_force_model_variant_for_unqualified_model() {
+        let args = build_args(&request("anthropic/claude-sonnet-5-5"));
+        assert!(!args.iter().any(|arg| arg == "--variant"));
+    }
+
+    #[test]
+    fn applies_effort_to_explicit_model_variant() {
+        let args = build_args(&request("openai/gpt-6.1-sol#medium"));
+        let variant = args.iter().position(|arg| arg == "--variant").unwrap();
+        assert_eq!(args[variant + 1], "high");
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["--model", "openai/gpt-6.1-sol"]));
     }
 }

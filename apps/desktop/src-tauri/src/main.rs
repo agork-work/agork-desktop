@@ -53,6 +53,8 @@ fn main() {
 
     let aplicativo = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             #[cfg(target_os = "macos")]
             configurar_barra_titulo_macos(app);

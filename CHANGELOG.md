@@ -4,6 +4,13 @@ Todas as alterações relevantes do **Agork Desktop** são registradas neste arq
 
 O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill/agork-workflow/SKILL.md`).
 
+## [v0.5.4] - 2026-12-24
+
+### Adicionado
+- Exibição da versão atual do Agork Desktop no rodapé da sidebar acima do ícone de Configurações, com indicador de nova versão disponível (#30).
+- Autoatualização integrada com `tauri-plugin-updater` e `tauri-plugin-process`: verificação na inicialização e periódica, modal de confirmação com progresso de download, reinício automático após instalação e fallback para a página da release em formatos sem updater nativo (#30).
+- Assinatura dos artefatos do updater e geração/publicação automática de `latest.json` no workflow `.github/workflows/release.yml` para macOS arm64, Linux AppImage e Windows NSIS (#30).
+
 ## [v0.5.3] - 2026-12-24
 
 ### Adicionado

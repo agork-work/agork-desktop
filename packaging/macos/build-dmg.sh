@@ -52,3 +52,13 @@ hdiutil create \
 
 rm -rf "$STAGING"
 echo "Gerado: dist/$(basename "$DESTINO")"
+
+UPDATER_TAR="$RAIZ/target/release/bundle/macos/Agork.app.tar.gz"
+if [[ -f "$UPDATER_TAR" ]]; then
+    cp "$UPDATER_TAR" "$DIST/Agork-$VERSAO-macos-arm64.app.tar.gz"
+    echo "Gerado: dist/Agork-$VERSAO-macos-arm64.app.tar.gz"
+fi
+if [[ -f "${UPDATER_TAR}.sig" ]]; then
+    cp "${UPDATER_TAR}.sig" "$DIST/Agork-$VERSAO-macos-arm64.app.tar.gz.sig"
+    echo "Gerado: dist/Agork-$VERSAO-macos-arm64.app.tar.gz.sig"
+fi

@@ -7,6 +7,7 @@ import { useMantineColorScheme } from "@mantine/core";
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
+import { check, type Update } from "@tauri-apps/plugin-updater";
 import { abrirProjetoPorCaminho, listarProjetos, projetoAtual as buscarProjetoAtual, removerProjetoRecente } from "./api/project";
 import { carregarStatusDoRepositorio } from "./api/git";
 import { verificarRtk, type RtkStatus } from "./api/agents";
@@ -27,6 +28,7 @@ import { carregarInboxItems, gerarProximoInboxId, salvarInboxItems, type InboxIt
 import releaseNotes from "./generated/release-notes.json";
 import { InboxWorkspace } from "./ui/InboxWorkspace";
 import { SudoPrompt } from "./ui/SudoPrompt";
+import { UpdateModal } from "./ui/UpdateModal";
 import { DEFAULT_PREFERENCES, type AppPreferences, type AppTheme } from "./ui/app-preferences";
 import { I18nProvider, TextoDoErro, useT, type Language } from "./ui/i18n";
 import "./ui/chat-central.css";
@@ -460,7 +462,11 @@ export default function App() {
   const [terminalCommandRequest, setTerminalCommandRequest] = useState<TerminalCommandRequest | null>(null);
   const [rtkStatus, setRtkStatus] = useState<RtkStatus | null>(null);
   const [setupInicial, setSetupInicial] = useState(false);
+  const [appVersion, setAppVersion] = useState<string | null>(releaseNotes?.version ?? null);
   const [updateVersion, setUpdateVersion] = useState<string | null>(null);
+  const [pendingUpdate, setPendingUpdate] = useState<Update | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [quadroTarefas, setQuadroTarefas] = useState<{ batchId: string | null; tasks: WorkflowTask[] }>({ batchId: null, tasks: [] });
   const [execucoesAgentes, setExecucoesAgentes] = useState<TrackedAgentRun[]>([]);
   const tarefasProjetoCarregado = useRef<string | null>(null);
@@ -666,27 +672,49 @@ export default function App() {
     return () => { cancelado = true; parar?.(); };
   }, []);
 
+  const verificarAtualizacao = async (isCancelled?: () => boolean) => {
+    setCheckingUpdate(true);
+    try {
+      let instalada = releaseNotes?.version ?? null;
+      try {
+        instalada = await getVersion();
+        if (!isCancelled?.()) setAppVersion(instalada);
+      } catch {
+        // Fora do runtime Tauri (ex.: preview web) usa releaseNotes.version.
+      }
+
+      try {
+        const update = await check();
+        if (isCancelled?.()) return;
+        if (update?.available) {
+          setPendingUpdate(update);
+          setUpdateVersion(update.version.replace(/^v/, ""));
+          return;
+        }
+        setPendingUpdate(null);
+      } catch {
+        if (!isCancelled?.()) setPendingUpdate(null);
+      }
+
+      if (!instalada) return;
+      const response = await fetch(RELEASES_API, { headers: { Accept: "application/vnd.github+json" } });
+      if (!response.ok || isCancelled?.()) return;
+      const release = await response.json() as { tag_name?: unknown; draft?: unknown; prerelease?: unknown };
+      if (isCancelled?.() || release.draft || release.prerelease || typeof release.tag_name !== "string") return;
+      const remota = release.tag_name.replace(/^v/, "");
+      if (!/^\d+\.\d+\.\d+$/.test(remota)) return;
+      setUpdateVersion(compararVersoes(remota, instalada) > 0 ? remota : null);
+    } catch {
+      // Falhas de rede ou verificação não devem afetar o uso do app.
+    } finally {
+      if (!isCancelled?.()) setCheckingUpdate(false);
+    }
+  };
+
   useEffect(() => {
     let cancelado = false;
-    const verificar = async () => {
-      try {
-        const [instalada, response] = await Promise.all([
-          getVersion(),
-          fetch(RELEASES_API, { headers: { Accept: "application/vnd.github+json" } }),
-        ]);
-        if (!response.ok) return;
-        const release = await response.json() as { tag_name?: unknown; draft?: unknown; prerelease?: unknown };
-        if (cancelado || release.draft || release.prerelease || typeof release.tag_name !== "string") return;
-        const remota = release.tag_name.replace(/^v/, "");
-        // Releases são versionadas por execução (0.1.N); releases de outra linha não são compatíveis.
-        if (!/^\d+\.\d+\.\d+$/.test(remota) || remota.split(".").slice(0, 2).join(".") !== instalada.split(".").slice(0, 2).join(".")) return;
-        setUpdateVersion(compararVersoes(remota, instalada) > 0 ? remota : null);
-      } catch {
-        // Falhas de rede não devem afetar o uso do app.
-      }
-    };
-    void verificar();
-    const interval = window.setInterval(() => void verificar(), 6 * 60 * 60 * 1000);
+    void verificarAtualizacao(() => cancelado);
+    const interval = window.setInterval(() => void verificarAtualizacao(() => cancelado), 6 * 60 * 60 * 1000);
     return () => { cancelado = true; window.clearInterval(interval); };
   }, []);
 
@@ -1369,6 +1397,19 @@ export default function App() {
         if (settingsAberto) fecharSettings();
         else abrirSettings();
       }}
+      appVersion={appVersion}
+      updateVersion={updateVersion}
+      onOpenUpdate={() => setUpdateModalOpen(true)}
+    />
+    <UpdateModal
+      opened={updateModalOpen}
+      onClose={() => setUpdateModalOpen(false)}
+      currentVersion={appVersion}
+      updateVersion={updateVersion}
+      pendingUpdate={pendingUpdate}
+      releaseUrl={RELEASES_PAGE}
+      checking={checkingUpdate}
+      onCheckAgain={() => verificarAtualizacao()}
     />
     <AppShell
       className="agork-shell-with-rail"

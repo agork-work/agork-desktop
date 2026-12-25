@@ -1,4 +1,4 @@
-import { ActionIcon, Box, Indicator, Stack, Tooltip } from "@mantine/core";
+import { ActionIcon, Box, Indicator, Stack, Tooltip, UnstyledButton } from "@mantine/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   IconCode,
@@ -27,6 +27,9 @@ interface Props {
   onAbrirWorkflow?: () => void;
   onAbrirSkills: () => void;
   onConfiguracoes: () => void;
+  appVersion?: string | null;
+  updateVersion?: string | null;
+  onOpenUpdate?: () => void;
 }
 
 export function IconRail({
@@ -42,6 +45,9 @@ export function IconRail({
   onAbrirWorkflow,
   onAbrirSkills,
   onConfiguracoes,
+  appVersion = null,
+  updateVersion = null,
+  onOpenUpdate,
 }: Props) {
   const t = useT();
   const chatAtivo = !settingsAtivo && !inboxAtivo && !workflowAtivo && !skillsAtivo && modoChatAtivo;
@@ -162,7 +168,48 @@ export function IconRail({
         ))}
       </Stack>
 
-      <Box pb="md" style={{ flexShrink: 0 }}>
+      <Stack gap={6} align="center" pb="md" style={{ flexShrink: 0 }}>
+        {appVersion ? (
+          <Tooltip
+            label={
+              updateVersion
+                ? t("Atualização disponível: v{version}", { version: updateVersion })
+                : t("Agork v{version} · Verificar atualizações", { version: appVersion })
+            }
+            position="right"
+            withArrow
+          >
+            <Indicator
+              inline
+              size={8}
+              offset={2}
+              color="blue"
+              processing
+              disabled={!updateVersion}
+            >
+              <UnstyledButton
+                onClick={onOpenUpdate}
+                aria-label={
+                  updateVersion
+                    ? t("Atualização disponível: v{version}", { version: updateVersion })
+                    : t("Agork v{version}", { version: appVersion })
+                }
+                style={{
+                  padding: "3px 8px",
+                  borderRadius: 999,
+                  fontSize: "calc(var(--agork-font-size, 13px) * 0.78)",
+                  lineHeight: 1.2,
+                  fontWeight: updateVersion ? 600 : 500,
+                  color: updateVersion ? "var(--mantine-color-blue-filled)" : "var(--mantine-color-dimmed)",
+                  background: updateVersion ? "var(--mantine-color-blue-light)" : "transparent",
+                  transition: "background 120ms ease, color 120ms ease",
+                }}
+              >
+                v{appVersion}
+              </UnstyledButton>
+            </Indicator>
+          </Tooltip>
+        ) : null}
         <Tooltip label={t("Configurações")} position="right" withArrow>
           <ActionIcon
             variant={settingsAtivo ? "light" : "subtle"}
@@ -177,7 +224,7 @@ export function IconRail({
             <IconSettings size={26} stroke={1.6} />
           </ActionIcon>
         </Tooltip>
-      </Box>
+      </Stack>
     </Box>
   );
 }
