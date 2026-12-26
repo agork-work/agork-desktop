@@ -4155,7 +4155,15 @@ pub fn start_run(
         }
     }
     injetar_conteudo_das_skills(&mut agentes, &raiz, &pedido)?;
-    let contexto_modelos = montar_contexto_modelos_agork(&agentes);
+    let todos_agentes = {
+        let store = bloquear(&state.store)?;
+        store.list_agents().map_err(erro_interno)?
+    };
+    let contexto_modelos = montar_contexto_modelos_agork(if todos_agentes.is_empty() {
+        &agentes
+    } else {
+        &todos_agentes
+    });
     if !contexto_modelos.is_empty() {
         resolved_env.environment_context = Some(match resolved_env.environment_context.take() {
             Some(existente) if !existente.trim().is_empty() => {
@@ -4574,6 +4582,40 @@ fn montar_contexto_modelos_agork(agentes: &[Agent]) -> String {
     linhas.join("\n")
 }
 
+fn expandir_skills_dependentes(
+    invocadas: &mut Vec<String>,
+    skills: &[agork_core::skills::Skill],
+    agente: &mut Agent,
+) {
+    let setup_invocada = invocadas
+        .iter()
+        .any(|item| item.eq_ignore_ascii_case("setup"));
+    if !setup_invocada {
+        return;
+    }
+    for dependente in ["agent-classifier", "model-classifier"] {
+        let Some(skill) = skills
+            .iter()
+            .find(|s| skill_corresponde_token(s, dependente))
+        else {
+            continue;
+        };
+        if !invocadas
+            .iter()
+            .any(|item| item.eq_ignore_ascii_case(&skill.name))
+        {
+            invocadas.push(skill.name.clone());
+        }
+        if !agente
+            .skills
+            .iter()
+            .any(|atual| atual.eq_ignore_ascii_case(&skill.name))
+        {
+            agente.skills.push(skill.name.clone());
+        }
+    }
+}
+
 fn injetar_conteudo_das_skills(
     agentes: &mut [Agent],
     raiz: &Path,
@@ -4638,6 +4680,7 @@ fn injetar_conteudo_das_skills(
                 invocadas.push(skill.name.clone());
             }
         }
+        expandir_skills_dependentes(&mut invocadas, &skills, primeiro);
     }
 
     const LIMITE_SKILLS_BYTES: usize = 32 * 1024;
@@ -5244,5 +5287,63 @@ mod tests {
         let chave = "workflow.canvas_layout:teste";
         assert!(gravar_layout(&store, &layout, chave).is_err());
         assert!(ler_layout(&store, chave).expect("lê").is_empty());
+    }
+
+    #[test]
+    fn contexto_modelos_lista_todos_agentes_do_store() {
+        let store = Store::open_in_memory().expect("abre o banco");
+        salvar_agente(
+            &store,
+            AgentDto {
+                role: "Project Manager".into(),
+                tool: Some(Tool::Antigravity),
+                model: "gemini-4-neon-medium".into(),
+                ..dto_completo("PM")
+            },
+        )
+        .expect("salva PM");
+        salvar_agente(
+            &store,
+            AgentDto {
+                role: "Senior Backend".into(),
+                tool: Some(Tool::ClaudeCode),
+                model: "claude-sonnet-4".into(),
+                ..dto_completo("Backend")
+            },
+        )
+        .expect("salva Backend");
+
+        let todos = store.list_agents().expect("lista agentes");
+        let contexto = montar_contexto_modelos_agork(&todos);
+        assert!(contexto.contains("@PM"));
+        assert!(contexto.contains("gemini-4-neon-medium"));
+        assert!(contexto.contains("@Backend"));
+        assert!(contexto.contains("claude-sonnet-4"));
+    }
+
+    #[test]
+    fn setup_expande_skills_dependentes_agent_e_model_classifier() {
+        let skill = |nome: &str| agork_core::skills::Skill {
+            name: nome.to_string(),
+            description: String::new(),
+            body: format!("# {nome}"),
+            path: std::path::PathBuf::from(format!("/tmp/skills/{nome}")),
+            source: agork_core::skills::SkillSource::Global,
+        };
+        let disponiveis = vec![
+            skill("setup"),
+            skill("agent-classifier"),
+            skill("model-classifier"),
+        ];
+        let mut agente = Agent::new("PM");
+        agente.skills.push("setup".to_string());
+        let mut invocadas = vec!["setup".to_string()];
+
+        expandir_skills_dependentes(&mut invocadas, &disponiveis, &mut agente);
+
+        assert!(invocadas.iter().any(|s| s == "agent-classifier"));
+        assert!(invocadas.iter().any(|s| s == "model-classifier"));
+        assert!(agente.skills.iter().any(|s| s == "agent-classifier"));
+        assert!(agente.skills.iter().any(|s| s == "model-classifier"));
     }
 }
