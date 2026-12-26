@@ -13,7 +13,6 @@ import {
   Modal,
   Popover,
   Paper,
-  Progress,
   ScrollArea,
   Stack,
   Text,
@@ -54,6 +53,7 @@ import {
   IconMessageCircle,
 } from "@tabler/icons-react";
 import { ToolActivityCard } from "./ToolActivityCard";
+import { DevelopmentProgressCard, summarizeLatestDevelopmentBatch } from "./DevelopmentProgressCard";
 import {
   extrairPlanoPorPassos,
   montarPromptPasso,
@@ -3375,6 +3375,11 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
             </Stack>
           </Group>
         )}
+        {!compact && !threadViewId && (() => {
+          const developmentBatch = summarizeLatestDevelopmentBatch(tasks);
+          if (!developmentBatch?.isFinished) return null;
+          return <DevelopmentProgressCard key={developmentBatch.batchId} summary={developmentBatch} variant="inline" t={t} />;
+        })()}
         <div ref={fimDoHistorico} aria-hidden="true" />
       </ScrollArea>
 
@@ -3392,46 +3397,10 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
           </Group>
         )}
         {error && <Alert color="red" mb="sm" withCloseButton onClose={() => setError(null)}>{error}</Alert>}
-        {!compact && !threadViewId && tasks.length > 0 && tasks.some((task) => task.status !== "pending") && (() => {
-          // Retries criam um novo lote (batchId): exibe apenas o lote mais recente para não misturar barras.
-          const batchAtual = tasks[tasks.length - 1].batchId;
-          const lote = tasks.filter((task) => task.batchId === batchAtual);
-          const concluidas = lote.filter((task) => task.status === "completed").length;
-          const progressoMedio = Math.round(lote.reduce((acc, task) => acc + Math.max(0, Math.min(100, task.progress)), 0) / lote.length);
-          const corDaTarefa = (status: string) =>
-            status === "completed" ? "teal" : status === "failed" ? "red" : status === "in-progress" ? "blue" : "gray";
-          const rotuloDoStatus = (status: string) =>
-            status === "completed" ? t("Concluída") : status === "failed" ? t("Falhou") : status === "in-progress" ? t("Em andamento") : t("Pendente");
-          return (
-            <Paper className="chat-tasks-progress" p="sm" radius="lg" withBorder mb="sm">
-              <Group justify="space-between" gap="xs" mb="xs">
-                <Text size="sm" fw={600}>{t("Progresso do desenvolvimento")}</Text>
-                <Badge size="sm" variant="light" color={concluidas === lote.length ? "teal" : "blue"}>
-                  {`${concluidas}/${lote.length} · ${progressoMedio}%`}
-                </Badge>
-              </Group>
-              <Progress.Root size="xl" radius="md">
-                {lote.map((task) => {
-                  const pct = Math.round(Math.max(0, Math.min(100, task.progress)));
-                  return (
-                    <Tooltip
-                      key={task.id}
-                      label={`${task.title} (${task.agentName}) — ${rotuloDoStatus(task.status)} (${pct}%)`}
-                      withinPortal
-                    >
-                      <Progress.Section
-                        value={100 / lote.length}
-                        color={corDaTarefa(task.status)}
-                        animated={task.status === "in-progress"}
-                      >
-                        <Progress.Label>{`${task.agentName} · ${pct}%`}</Progress.Label>
-                      </Progress.Section>
-                    </Tooltip>
-                  );
-                })}
-              </Progress.Root>
-            </Paper>
-          );
+        {!compact && !threadViewId && (() => {
+          const developmentBatch = summarizeLatestDevelopmentBatch(tasks);
+          if (!developmentBatch || developmentBatch.isFinished) return null;
+          return <DevelopmentProgressCard key={developmentBatch.batchId} summary={developmentBatch} variant="docked" t={t} />;
         })()}
         {pendingPlan !== null && !pendingPlan.trimStart().startsWith("[PERGUNTAS]") && (!threadViewId || !pendingApprovalThreadId || threadViewId === pendingApprovalThreadId) && (
           <Paper className="chat-approval" p="sm" radius="lg" withBorder mb="sm">
