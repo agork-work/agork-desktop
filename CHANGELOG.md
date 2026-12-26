@@ -4,6 +4,14 @@ Todas as alterações relevantes do **Agork Desktop** são registradas neste arq
 
 O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill/agork-workflow/SKILL.md`).
 
+## [v0.5.5] - 2026-12-25
+
+### Corrigido
+- Inventário de agentes no `/agent-classifier` agora recebe **todos os agentes cadastrados** no Agork Desktop (`store.list_agents()`), mesmo em conversas com um único agente selecionado, evitando campos `(não informado)` (#53).
+
+### Alterado
+- Orquestração do `/setup` atualizada para injetar automaticamente `agent-classifier` e `model-classifier` no contexto e executá-las em sequência, com saída objetiva em tabela sem geração de imagens ao final (#54).
+
 ## [v0.5.4] - 2026-12-24
 
 ### Adicionado
