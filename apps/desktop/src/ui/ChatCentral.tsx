@@ -128,7 +128,9 @@ interface PedidoEnfileirado {
 function agruparThreads(messages: ChatMessage[]) {
   const threads: { id: string; messages: ChatMessage[] }[] = [];
   for (const [index, message] of messages.entries()) {
-    if (message.role === "user" && !message.threadId) {
+    if (message.developmentBatch) {
+      threads.push({ id: message.id ?? `dev-${index}`, messages: [message] });
+    } else if (message.role === "user" && !message.threadId) {
       threads.push({ id: message.id ?? `legacy-${index}`, messages: [message] });
     } else {
       const id = message.threadId ?? threads.at(-1)?.id;
@@ -2749,6 +2751,26 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
     [chatOnly, messages, threads.length],
   );
   const developmentBatch = useMemo(() => summarizeLatestDevelopmentBatch(tasks), [tasks]);
+
+  useEffect(() => {
+    if (compact || threadViewId || !developmentBatch?.isFinished) return;
+    setMessages((prev) => {
+      if (prev.some((m) => m.developmentBatch?.batchId === developmentBatch.batchId)) return prev;
+      return [
+        ...prev,
+        {
+          id: `dev-batch-${developmentBatch.batchId}`,
+          role: "assistant",
+          name: t("Progresso do desenvolvimento"),
+          text: "",
+          developmentBatch: {
+            batchId: developmentBatch.batchId,
+            tasks: developmentBatch.tasks,
+          },
+        },
+      ];
+    });
+  }, [compact, threadViewId, developmentBatch, setMessages, t]);
   const contextAlertKey = `${chatOnly ? (activeContextBlock?.id ?? "chat") : (threadAtivaId ?? "chat")}:${contextAnalysis.level}:${Math.floor(mensagensContexto.length / 4)}`;
   const horaAtualCurta = () =>
     new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -3151,7 +3173,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
               const allItems = threadViewId || chatOnly
                 ? messages
                     .map((message, index) => ({ thread: { id: message.threadId ?? message.id ?? `msg-${index}`, messages: [message] }, message, index }))
-                    .filter(({ message }) => Boolean(message.contextBoundary) || message.role !== "assistant" || Boolean(message.text.trim() || message.tools?.length || message.images?.length || message.changes?.length))
+                    .filter(({ message }) => Boolean(message.contextBoundary || message.developmentBatch) || message.role !== "assistant" || Boolean(message.text.trim() || message.tools?.length || message.images?.length || message.changes?.length))
                 : threads.map((thread) => ({ thread, message: thread.messages[0], index: messages.indexOf(thread.messages[0]) }));
               const hiddenCount = Math.max(0, allItems.length - visibleHistoryCount);
               const visibleItems = hiddenCount > 0 ? allItems.slice(-visibleHistoryCount) : allItems;
@@ -3178,6 +3200,18 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                     </Group>
                   )}
                   {visibleItems.map(({ thread, message, index }) => {
+              if (message.developmentBatch) {
+                const summary = summarizeLatestDevelopmentBatch(message.developmentBatch.tasks);
+                if (!summary) return null;
+                return (
+                  <DevelopmentProgressCard
+                    key={message.id ?? `dev-batch-${message.developmentBatch.batchId}`}
+                    summary={summary}
+                    variant="inline"
+                    t={t}
+                  />
+                );
+              }
               if (message.contextBoundary) {
                 const boundary = message.contextBoundary;
                 const badgeColor = boundary.kind === "report" ? "teal" : boundary.kind === "split" ? "grape" : "blue";
@@ -3487,9 +3521,6 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
               )}
             </Stack>
           </Group>
-        )}
-        {!compact && !threadViewId && developmentBatch?.isFinished && (
-          <DevelopmentProgressCard key={developmentBatch.batchId} summary={developmentBatch} variant="inline" t={t} />
         )}
         <div ref={fimDoHistorico} aria-hidden="true" />
       </ScrollArea>

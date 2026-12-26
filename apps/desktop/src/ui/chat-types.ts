@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { FileChange, Tool } from "../api/types";
+import type { FileChange, Tool, WorkflowTask } from "../api/types";
 
 export interface ToolActivityItem {
   callId?: string;
@@ -41,6 +41,11 @@ export interface ChatMessage {
     kind: "new" | "split" | "report";
     label: string;
     createdAt?: string;
+  };
+  /** Registro cronológico no histórico de um lote de desenvolvimento concluído. */
+  developmentBatch?: {
+    batchId: string;
+    tasks: WorkflowTask[];
   };
 }
 
