@@ -15,6 +15,7 @@ import {
 import {
   IconAlertTriangle,
   IconArrowsSplit2,
+  IconFileAnalytics,
   IconFilePlus,
   IconMinimize,
 } from "@tabler/icons-react";
@@ -272,21 +273,90 @@ export function analyzeContextUsage(params: {
   };
 }
 
+export interface ContextBlock {
+  id: string;
+  index: number;
+  kind: "initial" | "new" | "split" | "report";
+  label: string;
+  messages: ChatMessage[];
+}
+
+export function splitIntoContextBlocks(messages: ChatMessage[]): ContextBlock[] {
+  const blocks: ContextBlock[] = [
+    { id: "block-1", index: 1, kind: "initial", label: "Contexto #1", messages: [] },
+  ];
+  for (const msg of messages) {
+    if (msg.contextBoundary) {
+      const nextIndex = blocks.length + 1;
+      blocks.push({
+        id: msg.contextBoundary.blockId,
+        index: nextIndex,
+        kind: msg.contextBoundary.kind,
+        label: msg.contextBoundary.label || `Contexto #${nextIndex}`,
+        messages: [],
+      });
+      continue;
+    }
+    blocks[blocks.length - 1].messages.push(msg);
+  }
+  return blocks;
+}
+
+export function getActiveContextBlock(messages: ChatMessage[]): ContextBlock {
+  const blocks = splitIntoContextBlocks(messages);
+  return blocks[blocks.length - 1];
+}
+
+export function buildAllContextsReportPrompt(
+  groups: { label: string; messages: ChatMessage[] }[],
+  t: (key: string, params?: Record<string, string | number>) => string,
+): string {
+  const nonEmpty = groups.filter((g) => g.messages.length > 0);
+  const sections = nonEmpty.map((group, idx) => {
+    const firstUser = group.messages.find((m) => m.role === "user");
+    const lastAssistant = [...group.messages].reverse().find((m) => m.role === "assistant");
+    const pedido = (firstUser?.text ?? group.messages[0]?.text ?? "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 140);
+    const conclusao = (lastAssistant?.text ?? "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 200);
+    const linhas = [
+      `### ${idx + 1}. ${group.label} (${group.messages.length} msgs)`,
+      pedido ? `- ${t("Solicitação")}: ${pedido}${pedido.length >= 140 ? "…" : ""}` : null,
+      conclusao ? `- ${t("Último resultado")}: ${conclusao}${conclusao.length >= 200 ? "…" : ""}` : null,
+    ].filter(Boolean);
+    return linhas.join("\n");
+  });
+
+  return [
+    t("Gere um relatório/resumo consolidado com base nos contextos abaixo (decisões, progresso, pendências e próximos passos):"),
+    "",
+    ...sections,
+  ].join("\n");
+}
+
 interface ContextUsageBarProps {
   analysis: ContextUsageAnalysis;
   canCompact: boolean;
+  canReport?: boolean;
   onCompact: () => void;
   onSplit: () => void;
   onNewContext: () => void;
+  onGenerateReport?: () => void;
   t: (key: string, params?: Record<string, string | number>) => string;
 }
 
 export function ContextUsageBar({
   analysis,
   canCompact,
+  canReport = false,
   onCompact,
   onSplit,
   onNewContext,
+  onGenerateReport,
   t,
 }: ContextUsageBarProps) {
   const corBarra =
@@ -445,6 +515,19 @@ export function ContextUsageBar({
               {t("Novo")}
             </Button>
           </Group>
+          {onGenerateReport && (
+            <Button
+              size="compact-xs"
+              variant="subtle"
+              color="teal"
+              fullWidth
+              leftSection={<IconFileAnalytics size={13} />}
+              disabled={!canReport}
+              onClick={onGenerateReport}
+            >
+              {t("Gerar resumo / report de todos os contextos")}
+            </Button>
+          )}
         </Stack>
       </Popover.Dropdown>
     </Popover>

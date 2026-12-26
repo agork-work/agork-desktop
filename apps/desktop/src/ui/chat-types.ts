@@ -35,6 +35,13 @@ export interface ChatMessage {
   threadId?: string;
   /** ID estável para agrupar mensagens relacionadas, sem depender da posição na lista. */
   id?: string;
+  /** Marcador visual de início de um novo bloco de contexto no chat principal (não enviado ao modelo). */
+  contextBoundary?: {
+    blockId: string;
+    kind: "new" | "split" | "report";
+    label: string;
+    createdAt?: string;
+  };
 }
 
 /**

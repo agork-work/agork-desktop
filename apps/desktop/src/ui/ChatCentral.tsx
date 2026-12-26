@@ -54,7 +54,14 @@ import {
 } from "@tabler/icons-react";
 import { ToolActivityCard } from "./ToolActivityCard";
 import { DevelopmentProgressCard, summarizeLatestDevelopmentBatch } from "./DevelopmentProgressCard";
-import { analyzeContextUsage, ContextHighConsumptionBanner, ContextUsageBar } from "./ContextUsageBar";
+import {
+  analyzeContextUsage,
+  buildAllContextsReportPrompt,
+  ContextHighConsumptionBanner,
+  ContextUsageBar,
+  getActiveContextBlock,
+  splitIntoContextBlocks,
+} from "./ContextUsageBar";
 import {
   extrairPlanoPorPassos,
   montarPromptPasso,
@@ -2703,8 +2710,9 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
   });
 
   const threadAtivaId = threadViewId ?? threadRespostaId;
+  const activeContextBlock = chatOnly ? getActiveContextBlock(messages) : null;
   const mensagensContexto = chatOnly
-    ? messages
+    ? (activeContextBlock?.messages ?? [])
     : threadAtivaId
       ? messages.filter((m) => m.id === threadAtivaId || m.threadId === threadAtivaId)
       : [];
@@ -2717,11 +2725,26 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
     hasActiveThread: Boolean(threadAtivaId),
   });
   const canCompactContext = mensagensContexto.length > 4;
-  const contextAlertKey = `${threadAtivaId ?? "chat"}:${contextAnalysis.level}:${Math.floor(mensagensContexto.length / 4)}`;
+  const canGenerateReport = chatOnly
+    ? splitIntoContextBlocks(messages).some((b) => b.messages.length > 0)
+    : threads.length > 0;
+  const contextAlertKey = `${chatOnly ? (activeContextBlock?.id ?? "chat") : (threadAtivaId ?? "chat")}:${contextAnalysis.level}:${Math.floor(mensagensContexto.length / 4)}`;
+  const horaAtualCurta = () =>
+    new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const criarDivisorDeContexto = (kind: "new" | "split" | "report", label: string): ChatMessage => ({
+    id: `ctx-boundary-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    role: "assistant",
+    text: "",
+    contextBoundary: {
+      blockId: `block-${Date.now()}`,
+      kind,
+      label,
+      createdAt: horaAtualCurta(),
+    },
+  });
   const compactarContextoAtual = () => {
     if (mensagensContexto.length <= 4) return;
     const antigas = mensagensContexto.slice(0, -4);
-    const recentes = mensagensContexto.slice(-4);
     const resumoLinhas = antigas
       .map((msg) => {
         const autor = msg.role === "user" ? t("Você") : msg.name || t("Agork");
@@ -2738,7 +2761,22 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
       ...(threadAtivaId && !chatOnly ? { threadId: threadAtivaId } : {}),
     };
     if (chatOnly) {
-      setMessages([resumoMsg, ...recentes]);
+      const idsAntigas = new Set(antigas);
+      setMessages((prev) => {
+        const next: ChatMessage[] = [];
+        let inseriuResumo = false;
+        for (const msg of prev) {
+          if (idsAntigas.has(msg)) {
+            if (!inseriuResumo) {
+              next.push(resumoMsg);
+              inseriuResumo = true;
+            }
+            continue;
+          }
+          next.push(msg);
+        }
+        return next;
+      });
     } else if (threadAtivaId) {
       const idsAntigas = new Set(antigas.map((m) => m.id).filter(Boolean));
       const primeiraRaiz = mensagensContexto[0];
@@ -2778,7 +2816,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
       .filter(Boolean);
     const promptSplit = `${t("Continuando a partir de um split do contexto anterior:")}\n${resumoLinhas.join("\n")}\n\n${t("Próximo passo:")} `;
     if (chatOnly) {
-      setMessages([]);
+      setMessages((prev) => [...prev, criarDivisorDeContexto("split", t("Split de contexto"))]);
     } else {
       setThreadAbertaId(null);
       setThreadRespostaId(null);
@@ -2789,12 +2827,30 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
   };
   const iniciarNovoContexto = () => {
     if (chatOnly) {
-      setMessages([]);
+      setMessages((prev) => [...prev, criarDivisorDeContexto("new", t("Novo contexto"))]);
     } else {
       setThreadAbertaId(null);
       setThreadRespostaId(null);
     }
     atualizarDraft("", true);
+    setContextAlertDismissedKey(null);
+    composerRef.current?.focus();
+  };
+  const gerarReportDeTodosContextos = () => {
+    const grupos = chatOnly
+      ? splitIntoContextBlocks(messages).map((b) => ({ label: b.label, messages: b.messages }))
+      : threads.map((th, idx) => ({
+          label: th.messages[0]?.threadTitle || `${t("Thread")} #${idx + 1}`,
+          messages: th.messages,
+        }));
+    const promptReport = buildAllContextsReportPrompt(grupos, t);
+    if (chatOnly) {
+      setMessages((prev) => [...prev, criarDivisorDeContexto("report", t("Contexto de report"))]);
+    } else {
+      setThreadAbertaId(null);
+      setThreadRespostaId(null);
+    }
+    atualizarDraft(promptReport, true);
     setContextAlertDismissedKey(null);
     composerRef.current?.focus();
   };
@@ -3036,9 +3092,11 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
               <ContextUsageBar
                 analysis={contextAnalysis}
                 canCompact={canCompactContext}
+                canReport={canGenerateReport}
                 onCompact={compactarContextoAtual}
                 onSplit={fazerSplitDeContexto}
                 onNewContext={iniciarNovoContexto}
+                onGenerateReport={gerarReportDeTodosContextos}
                 t={t}
               />
             {onAlternarSplit && (
@@ -3071,9 +3129,25 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
             {(threadViewId || chatOnly
               ? messages
                   .map((message, index) => ({ thread: { id: message.threadId ?? message.id ?? `msg-${index}`, messages: [message] }, message, index }))
-                  .filter(({ message }) => message.role !== "assistant" || Boolean(message.text.trim() || message.tools?.length || message.images?.length || message.changes?.length))
+                  .filter(({ message }) => Boolean(message.contextBoundary) || message.role !== "assistant" || Boolean(message.text.trim() || message.tools?.length || message.images?.length || message.changes?.length))
               : threads.map((thread) => ({ thread, message: thread.messages[0], index: messages.indexOf(thread.messages[0]) })))
               .map(({ thread, message, index }) => {
+              if (message.contextBoundary) {
+                const boundary = message.contextBoundary;
+                const badgeColor = boundary.kind === "report" ? "teal" : boundary.kind === "split" ? "grape" : "blue";
+                return (
+                  <Divider
+                    key={message.id ?? `ctx-boundary-${index}`}
+                    my="sm"
+                    labelPosition="center"
+                    label={
+                      <Badge size="xs" variant="light" color={badgeColor}>
+                        {boundary.createdAt ? `${boundary.label} · ${boundary.createdAt}` : boundary.label}
+                      </Badge>
+                    }
+                  />
+                );
+              }
               const mostrarBotaoThread = !threadViewId && !disableThreads && (!chatOnly || (message.role === "user" && usuarioPediuThread(message.text)));
               const replies = (threadViewId || chatOnly) ? [] : thread.messages.slice(1);
               const aberta = threadAbertaId === thread.id;
