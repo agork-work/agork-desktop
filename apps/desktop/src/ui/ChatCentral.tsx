@@ -697,6 +697,11 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
   const [threadAbertaId, setThreadAbertaId] = useState<string | null>(null);
   const [threadRespostaId, setThreadRespostaId] = useState<string | null>(null);
   const [contextAlertDismissedKey, setContextAlertDismissedKey] = useState<string | null>(null);
+  const [visibleHistoryCount, setVisibleHistoryCount] = useState(40);
+
+  useEffect(() => {
+    setVisibleHistoryCount(40);
+  }, [projetoAtual?.root, chatId, chatOnly, threadViewId]);
   const [atividadeAberta, setAtividadeAberta] = useState(false);
   const [imagemAtividade, setImagemAtividade] = useState<string | null>(null);
   const threadEmExecucao = useRef<string | null>(null);
@@ -2710,24 +2715,40 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
   });
 
   const threadAtivaId = threadViewId ?? threadRespostaId;
-  const activeContextBlock = chatOnly ? getActiveContextBlock(messages) : null;
-  const mensagensContexto = chatOnly
-    ? (activeContextBlock?.messages ?? [])
-    : threadAtivaId
-      ? messages.filter((m) => m.id === threadAtivaId || m.threadId === threadAtivaId)
-      : [];
-  const contextAnalysis = analyzeContextUsage({
-    mensagensContexto,
-    allMessages: messages,
-    selectedAgent,
-    resolveAgent: agenteDaMensagem,
-    chatOnly,
-    hasActiveThread: Boolean(threadAtivaId),
-  });
+  const activeContextBlock = useMemo(
+    () => (chatOnly ? getActiveContextBlock(messages) : null),
+    [chatOnly, messages],
+  );
+  const mensagensContexto = useMemo(
+    () =>
+      chatOnly
+        ? (activeContextBlock?.messages ?? [])
+        : threadAtivaId
+          ? messages.filter((m) => m.id === threadAtivaId || m.threadId === threadAtivaId)
+          : [],
+    [chatOnly, activeContextBlock, threadAtivaId, messages],
+  );
+  const contextAnalysis = useMemo(
+    () =>
+      analyzeContextUsage({
+        mensagensContexto,
+        allMessages: messages,
+        selectedAgent,
+        resolveAgent: agenteDaMensagem,
+        chatOnly,
+        hasActiveThread: Boolean(threadAtivaId),
+      }),
+    [mensagensContexto, messages, selectedAgent, agents, chatOnly, threadAtivaId],
+  );
   const canCompactContext = mensagensContexto.length > 4;
-  const canGenerateReport = chatOnly
-    ? splitIntoContextBlocks(messages).some((b) => b.messages.length > 0)
-    : threads.length > 0;
+  const canGenerateReport = useMemo(
+    () =>
+      chatOnly
+        ? splitIntoContextBlocks(messages).some((b) => b.messages.length > 0)
+        : threads.length > 0,
+    [chatOnly, messages, threads.length],
+  );
+  const developmentBatch = useMemo(() => summarizeLatestDevelopmentBatch(tasks), [tasks]);
   const contextAlertKey = `${chatOnly ? (activeContextBlock?.id ?? "chat") : (threadAtivaId ?? "chat")}:${contextAnalysis.level}:${Math.floor(mensagensContexto.length / 4)}`;
   const horaAtualCurta = () =>
     new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -3126,12 +3147,37 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
           </Stack>
         ) : (
           <Stack className="chat-central__messages" gap="xs">
-            {(threadViewId || chatOnly
-              ? messages
-                  .map((message, index) => ({ thread: { id: message.threadId ?? message.id ?? `msg-${index}`, messages: [message] }, message, index }))
-                  .filter(({ message }) => Boolean(message.contextBoundary) || message.role !== "assistant" || Boolean(message.text.trim() || message.tools?.length || message.images?.length || message.changes?.length))
-              : threads.map((thread) => ({ thread, message: thread.messages[0], index: messages.indexOf(thread.messages[0]) })))
-              .map(({ thread, message, index }) => {
+            {(() => {
+              const allItems = threadViewId || chatOnly
+                ? messages
+                    .map((message, index) => ({ thread: { id: message.threadId ?? message.id ?? `msg-${index}`, messages: [message] }, message, index }))
+                    .filter(({ message }) => Boolean(message.contextBoundary) || message.role !== "assistant" || Boolean(message.text.trim() || message.tools?.length || message.images?.length || message.changes?.length))
+                : threads.map((thread) => ({ thread, message: thread.messages[0], index: messages.indexOf(thread.messages[0]) }));
+              const hiddenCount = Math.max(0, allItems.length - visibleHistoryCount);
+              const visibleItems = hiddenCount > 0 ? allItems.slice(-visibleHistoryCount) : allItems;
+              return (
+                <>
+                  {hiddenCount > 0 && (
+                    <Group justify="center" gap="xs" my="xs">
+                      <Button
+                        size="compact-xs"
+                        variant="light"
+                        color="gray"
+                        onClick={() => setVisibleHistoryCount((count) => count + 40)}
+                      >
+                        {t("Carregar anteriores ({count} ocultas)", { count: hiddenCount })}
+                      </Button>
+                      <Button
+                        size="compact-xs"
+                        variant="subtle"
+                        color="gray"
+                        onClick={() => setVisibleHistoryCount(allItems.length)}
+                      >
+                        {t("Mostrar tudo")}
+                      </Button>
+                    </Group>
+                  )}
+                  {visibleItems.map(({ thread, message, index }) => {
               if (message.contextBoundary) {
                 const boundary = message.contextBoundary;
                 const badgeColor = boundary.kind === "report" ? "teal" : boundary.kind === "split" ? "grape" : "blue";
@@ -3414,7 +3460,10 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                 </Box>
               </Paper>
               );
-            })}
+                  })}
+                </>
+              );
+            })()}
           </Stack>
         )}
         {running && (chatOnly || disableThreads || Boolean(threadViewId)) && (
@@ -3439,11 +3488,9 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
             </Stack>
           </Group>
         )}
-        {!compact && !threadViewId && (() => {
-          const developmentBatch = summarizeLatestDevelopmentBatch(tasks);
-          if (!developmentBatch?.isFinished) return null;
-          return <DevelopmentProgressCard key={developmentBatch.batchId} summary={developmentBatch} variant="inline" t={t} />;
-        })()}
+        {!compact && !threadViewId && developmentBatch?.isFinished && (
+          <DevelopmentProgressCard key={developmentBatch.batchId} summary={developmentBatch} variant="inline" t={t} />
+        )}
         <div ref={fimDoHistorico} aria-hidden="true" />
       </ScrollArea>
 
@@ -3472,11 +3519,9 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
             t={t}
           />
         )}
-        {!compact && !threadViewId && (() => {
-          const developmentBatch = summarizeLatestDevelopmentBatch(tasks);
-          if (!developmentBatch || developmentBatch.isFinished) return null;
-          return <DevelopmentProgressCard key={developmentBatch.batchId} summary={developmentBatch} variant="docked" t={t} />;
-        })()}
+        {!compact && !threadViewId && developmentBatch && !developmentBatch.isFinished && (
+          <DevelopmentProgressCard key={developmentBatch.batchId} summary={developmentBatch} variant="docked" t={t} />
+        )}
         {pendingPlan !== null && !pendingPlan.trimStart().startsWith("[PERGUNTAS]") && (!threadViewId || !pendingApprovalThreadId || threadViewId === pendingApprovalThreadId) && (
           <Paper className="chat-approval" p="sm" radius="lg" withBorder mb="sm">
             <Group gap="xs" mb="xs">
