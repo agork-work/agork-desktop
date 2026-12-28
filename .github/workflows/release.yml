@@ -67,6 +67,7 @@ jobs:
     name: macOS arm64 (.dmg)
     needs: version
     if: needs.version.outputs.should_release == 'true'
+    continue-on-error: true
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -147,6 +148,7 @@ jobs:
     name: Windows x86_64 (.exe e .msi)
     needs: version
     if: needs.version.outputs.should_release == 'true'
+    continue-on-error: true
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -188,7 +190,7 @@ jobs:
   publicar:
     name: Publicar release
     needs: [version, macos-arm64, linux-x86_64, windows-x86_64]
-    if: needs.version.outputs.should_release == 'true'
+    if: always() && needs.version.outputs.should_release == 'true' && needs.linux-x86_64.result == 'success'
     runs-on: [self-hosted, agork]
     steps:
       - uses: actions/checkout@v7
