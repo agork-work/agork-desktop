@@ -48,6 +48,11 @@ pub const KNOWN_PROVIDERS: &[(&str, &str)] = &[
     ("freeai", "https://www.freeai.com/api/v1"),
     ("groq", "https://api.groq.com/openai/v1"),
     ("cerebras", "https://api.cerebras.ai/v1"),
+    ("muse-spark", "https://api.llama.com/compat/v1"),
+    (
+        "aws-bedrock",
+        "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1",
+    ),
 ];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -256,6 +261,17 @@ fn fallback_models_for(provider: &str) -> &'static [&'static str] {
             "openai/gpt-oss-120b",
         ],
         "cerebras" => &["llama-3.3-70b", "qwen-3-32b", "llama3.1-8b"],
+        "muse-spark" => &[
+            "muse-spark",
+            "Llama-4-Maverick-17B-128E-Instruct-FP8",
+            "Llama-4-Scout-17B-16E-Instruct-FP8",
+        ],
+        "aws-bedrock" => &[
+            "amazon.nova-pro-v1:0",
+            "amazon.nova-lite-v1:0",
+            "amazon.nova-micro-v1:0",
+            "amazon.nova-premier-v1:0",
+        ],
         _ => &[],
     }
 }
@@ -2095,5 +2111,22 @@ mod tests {
     fn detecta_senha_rejeitada() {
         assert!(sudo_password_rejected("sudo: 1 incorrect password attempt"));
         assert!(!sudo_password_rejected("ok"));
+    }
+
+    #[test]
+    fn provedores_muse_spark_e_aws_bedrock_registrados() {
+        assert_eq!(
+            default_base_url_for("muse-spark"),
+            "https://api.llama.com/compat/v1"
+        );
+        assert_eq!(
+            default_base_url_for("aws-bedrock"),
+            "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1"
+        );
+        assert!(fallback_models_for("muse-spark").contains(&"muse-spark"));
+        let bedrock = fallback_models_for("aws-bedrock");
+        assert!(bedrock.contains(&"amazon.nova-pro-v1:0"));
+        assert!(bedrock.contains(&"amazon.nova-lite-v1:0"));
+        assert!(bedrock.contains(&"amazon.nova-micro-v1:0"));
     }
 }

@@ -97,6 +97,8 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
       "freeai",
       "groq",
       "cerebras",
+      "muse-spark",
+      "aws-bedrock",
     ];
     for (const id of known) {
       if (trimmed.startsWith(`${id}/`)) return id;
@@ -475,6 +477,8 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
                       { value: "freeai", label: "FreeAI (Free Open Models)" },
                       { value: "groq", label: "Groq" },
                       { value: "cerebras", label: "Cerebras" },
+                      { value: "muse-spark", label: "Muse Spark (Meta)" },
+                      { value: "aws-bedrock", label: "AWS Bedrock (Amazon Nova)" },
                     ]}
                   />
                   <Text size="xs" c="dimmed" ff="monospace">

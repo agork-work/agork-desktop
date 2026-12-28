@@ -4,6 +4,19 @@ Todas as alterações relevantes do **Agork Desktop** são registradas neste arq
 
 O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill/agork-workflow/SKILL.md`).
 
+## [v0.5.7-beta.1] - 2026-12-28
+
+### Adicionado
+- Suporte ao provedor **Muse Spark (Meta)** com endpoint direto (`https://api.llama.com/compat/v1`) e chave isolada no cofre do sistema (#61).
+- Suporte ao provedor **AWS Bedrock** com foco inicial na família **Amazon Nova** (`amazon.nova-pro-v1:0`, `amazon.nova-lite-v1:0`, `amazon.nova-micro-v1:0`, `amazon.nova-premier-v1:0`) via endpoint OpenAI-compatible direto e chave isolada no cofre (#62).
+- Detecção automática de clusters Amazon EKS e configuração do contexto `kubeconfig` isolado (`~/.agork/kubeconfigs/<env_id>.yaml`) ao criar novos ambientes (#63).
+- Acesso isolado dos agentes aos environments configurados, injetando exclusivamente variáveis, credenciais e `KUBECONFIG` do ambiente ativo sem fallback silencioso para o host (#64).
+- Realinhamento estruturado de agentes após a classificação (`/setup` / `agent-classifier`): comando `apply_agent_realignment` no backend, card de confirmação **Antes → Depois** no chat (`RealignmentCard`), atualização imediata de Agentes/Workflow e sincronização de `.agork/setup.json` (#55).
+
+### Corrigido
+- Fila visível de mensagens no chat (`enfileirarPedido`) unificada em todos os fluxos (revisão de plano, passos e delegação), garantindo preservação de origem (`projectRoot`/`chatId`) e atualização visual consistente (#32).
+- Botão **Verificar novamente** em **Configurações → Tools → Git & GitHub** protegido contra truncamento (`flexShrink: 0`) para exibir sempre o label completo (#35).
+
 ## [v0.5.6] - 2026-12-28
 
 ### Alterado

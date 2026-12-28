@@ -578,6 +578,308 @@ pub(crate) fn salvar_agente(store: &Store, dto: AgentDto) -> Result<AgentDto, Er
     Ok(salvo)
 }
 
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRealignmentEntryDto {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub tool: Option<Tool>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub execution_order: Option<u32>,
+    #[serde(default)]
+    pub mentor: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRealignmentEdgeDto {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRealignmentInputDto {
+    pub agents: Vec<AgentRealignmentEntryDto>,
+    #[serde(default)]
+    pub workflow_order: Option<Vec<String>>,
+    #[serde(default)]
+    pub edges: Option<Vec<AgentRealignmentEdgeDto>>,
+    #[serde(default)]
+    pub project_root: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRealignmentResultDto {
+    pub agents: Vec<AgentDto>,
+    pub workflow_order: Vec<String>,
+    pub updated_count: usize,
+    pub setup_json_updated: bool,
+}
+
+#[tauri::command]
+pub fn apply_agent_realignment(
+    state: State<'_, AppState>,
+    input: AgentRealignmentInputDto,
+) -> Result<AgentRealignmentResultDto, ErroApp> {
+    let project_root = input.project_root.clone().or_else(|| {
+        state
+            .project
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|p| p.root.to_string_lossy().to_string()))
+    });
+    let chave_ordem = chave_do_workflow(&state, CHAVE_ORDEM_WORKFLOW).ok();
+    let chave_arestas = chave_do_workflow(&state, CHAVE_ARESTAS_WORKFLOW).ok();
+    let store = bloquear(&state.store)?;
+    aplicar_realinhamento_agentes(
+        &store,
+        input,
+        project_root.as_deref(),
+        chave_ordem.as_deref(),
+        chave_arestas.as_deref(),
+    )
+}
+
+pub(crate) fn aplicar_realinhamento_agentes(
+    store: &Store,
+    input: AgentRealignmentInputDto,
+    project_root: Option<&str>,
+    chave_ordem: Option<&str>,
+    chave_arestas: Option<&str>,
+) -> Result<AgentRealignmentResultDto, ErroApp> {
+    let existentes = store.list_agents().map_err(erro_interno)?;
+    let mut roles_existentes = store.roles().map_err(erro_interno)?;
+    let mut roles_alterados = false;
+    let mut updated_count = 0usize;
+
+    for entry in &input.agents {
+        let nome_alvo = entry.name.trim().trim_start_matches('@').to_lowercase();
+        let encontrado = existentes.iter().find(|a| {
+            entry
+                .id
+                .as_deref()
+                .map(|id| !id.trim().is_empty() && a.id.0 == id.trim())
+                .unwrap_or(false)
+                || a.name.trim().to_lowercase() == nome_alvo
+        });
+        let Some(atual) = encontrado else {
+            continue;
+        };
+        let mut atualizado = atual.clone();
+        if let Some(role) = entry
+            .role
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            atualizado.role = role.to_string();
+            if !roles_existentes
+                .iter()
+                .any(|r| r.name.eq_ignore_ascii_case(role))
+            {
+                roles_existentes.push(Role {
+                    name: role.to_string(),
+                    skills: Vec::new(),
+                });
+                roles_alterados = true;
+            }
+        }
+        if let Some(tool) = entry.tool {
+            atualizado.tool = Some(tool);
+        }
+        if let Some(model) = entry
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            atualizado.model = model.to_string();
+        }
+        store.save_agent(&atualizado).map_err(erro_interno)?;
+        updated_count += 1;
+    }
+
+    if roles_alterados {
+        store.set_roles(&roles_existentes).map_err(erro_interno)?;
+    }
+
+    let ordem_final: Vec<String> = if let Some(order) = input.workflow_order.as_ref() {
+        order
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    } else {
+        let mut ordenados: Vec<&AgentRealignmentEntryDto> = input
+            .agents
+            .iter()
+            .filter(|e| {
+                e.role
+                    .as_deref()
+                    .map(|r| !r.trim().is_empty())
+                    .unwrap_or(false)
+            })
+            .collect();
+        ordenados.sort_by_key(|e| e.execution_order.unwrap_or(u32::MAX));
+        let mut vistos = std::collections::HashSet::new();
+        let mut res = Vec::new();
+        for e in ordenados {
+            if let Some(role) = e.role.as_deref().map(str::trim) {
+                let chave = role.to_lowercase();
+                if vistos.insert(chave) {
+                    res.push(role.to_string());
+                }
+            }
+        }
+        res
+    };
+
+    if !ordem_final.is_empty() {
+        store
+            .set_workflow_order(&ordem_final)
+            .map_err(erro_interno)?;
+        if let Some(chave) = chave_ordem {
+            if let Ok(json) = serde_json::to_string(&ordem_final) {
+                let _ = store.set_setting(chave, &json);
+            }
+        }
+    }
+
+    let todos_atualizados = store.list_agents().map_err(erro_interno)?;
+
+    for entry in &input.agents {
+        let Some(mentor_ref) = entry
+            .mentor
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let nome_alvo = entry.name.trim().trim_start_matches('@').to_lowercase();
+        let Some(agente) = todos_atualizados.iter().find(|a| {
+            entry
+                .id
+                .as_deref()
+                .map(|id| !id.trim().is_empty() && a.id.0 == id.trim())
+                .unwrap_or(false)
+                || a.name.trim().to_lowercase() == nome_alvo
+        }) else {
+            continue;
+        };
+        let mentor_limpo = mentor_ref.trim_start_matches('@').to_lowercase();
+        if let Some(mentor_agente) = todos_atualizados.iter().find(|a| {
+            a.id.0 != agente.id.0
+                && (a.id.0.to_lowercase() == mentor_limpo
+                    || a.name.trim().to_lowercase() == mentor_limpo
+                    || a.role.trim().to_lowercase() == mentor_limpo)
+        }) {
+            let _ = store.set_setting(
+                &format!("agent.parent.{}", agente.id.0),
+                &mentor_agente.id.0,
+            );
+        }
+    }
+
+    if let (Some(edges_in), Some(chave_a)) = (input.edges.as_ref(), chave_arestas) {
+        let resolver_no = |ref_str: &str| -> Option<String> {
+            let limpo = ref_str.trim().trim_start_matches('@').to_lowercase();
+            todos_atualizados
+                .iter()
+                .find(|a| {
+                    a.id.0.to_lowercase() == limpo
+                        || a.name.trim().to_lowercase() == limpo
+                        || a.role.trim().to_lowercase() == limpo
+                })
+                .map(|a| a.id.0.clone())
+        };
+        let arestas: Vec<Edge> = edges_in
+            .iter()
+            .filter_map(|e| {
+                let from = resolver_no(&e.from)?;
+                let to = resolver_no(&e.to)?;
+                if from == to {
+                    return None;
+                }
+                Some(Edge {
+                    from: NodeId(from),
+                    to: NodeId(to),
+                    condition: Condition::Always,
+                    max_loops: None,
+                    when_contains: None,
+                })
+            })
+            .collect();
+        if !arestas.is_empty() {
+            if let Ok(json) = serde_json::to_string(&arestas) {
+                let _ = store.set_setting(chave_a, &json);
+            }
+        }
+    }
+
+    let mut setup_json_updated = false;
+    if let Some(root) = project_root.filter(|r| !r.trim().is_empty()) {
+        let setup_dir = std::path::Path::new(root).join(".agork");
+        let setup_path = setup_dir.join("setup.json");
+        let mut doc = std::fs::read_to_string(&setup_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        doc.insert(
+            "updated_at".to_string(),
+            serde_json::Value::String(ts.to_string()),
+        );
+        doc.insert("workflow_order".to_string(), serde_json::json!(ordem_final));
+        doc.insert("agents".to_string(), serde_json::json!(input.agents));
+        if std::fs::create_dir_all(&setup_dir).is_ok() {
+            if let Ok(serializado) = serde_json::to_string_pretty(&serde_json::Value::Object(doc)) {
+                if std::fs::write(&setup_path, serializado).is_ok() {
+                    setup_json_updated = true;
+                }
+            }
+        }
+    }
+
+    let agents_dto = todos_atualizados
+        .into_iter()
+        .map(|a| {
+            let mut dto = AgentDto::from(&a);
+            if let Ok(Some(av)) = store.setting(&format!("agent.avatar.{}", a.id.0)) {
+                dto.avatar = av;
+            }
+            if let Ok(Some(envs)) = store.setting(&format!("agent.allowed_envs.{}", a.id.0)) {
+                dto.allowed_environment_ids = serde_json::from_str(&envs).unwrap_or_default();
+            }
+            if let Ok(Some(parent)) = store.setting(&format!("agent.parent.{}", a.id.0)) {
+                if !parent.trim().is_empty() {
+                    dto.parent_id = Some(parent);
+                }
+            }
+            dto
+        })
+        .collect();
+
+    Ok(AgentRealignmentResultDto {
+        agents: agents_dto,
+        workflow_order: ordem_final,
+        updated_count,
+        setup_json_updated,
+    })
+}
+
 fn validar_avatar(avatar: &str) -> Result<(), ErroApp> {
     const BUILT_INS: [&str; 8] = [
         "robot",
@@ -5359,5 +5661,108 @@ mod tests {
         assert!(invocadas.iter().any(|s| s == "model-classifier"));
         assert!(agente.skills.iter().any(|s| s == "agent-classifier"));
         assert!(agente.skills.iter().any(|s| s == "model-classifier"));
+    }
+
+    #[test]
+    fn realinhamento_atualiza_multiplos_agentes_workflow_e_setup_json_sem_perda_de_dados() {
+        let store = Store::open_in_memory().expect("abre o banco");
+        let pm = salvar_agente(
+            &store,
+            AgentDto {
+                role: "Dev".into(),
+                tool: Some(Tool::Antigravity),
+                model: "gemini-4-neon-medium".into(),
+                skills: vec!["setup".into()],
+                ..dto_completo("PM")
+            },
+        )
+        .expect("salva PM");
+        let dev = salvar_agente(
+            &store,
+            AgentDto {
+                role: "QA".into(),
+                tool: Some(Tool::ClaudeCode),
+                model: "claude-sonnet-4".into(),
+                skills: vec!["execution-loop".into()],
+                ..dto_completo("Backend")
+            },
+        )
+        .expect("salva Backend");
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "agork-realign-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&temp_dir).expect("cria temp dir");
+
+        let input = AgentRealignmentInputDto {
+            agents: vec![
+                AgentRealignmentEntryDto {
+                    id: Some(pm.id.clone()),
+                    name: "PM".into(),
+                    role: Some("Project Manager".into()),
+                    tool: None,
+                    model: None,
+                    execution_order: Some(1),
+                    mentor: None,
+                },
+                AgentRealignmentEntryDto {
+                    id: None,
+                    name: "@Backend".into(),
+                    role: Some("Senior Backend".into()),
+                    tool: Some(Tool::ClaudeCode),
+                    model: Some("claude-opus-4".into()),
+                    execution_order: Some(2),
+                    mentor: Some("Project Manager".into()),
+                },
+            ],
+            workflow_order: None,
+            edges: Some(vec![AgentRealignmentEdgeDto {
+                from: "PM".into(),
+                to: "Backend".into(),
+            }]),
+            project_root: Some(temp_dir.to_string_lossy().to_string()),
+        };
+
+        let result = aplicar_realinhamento_agentes(
+            &store,
+            input,
+            Some(&temp_dir.to_string_lossy()),
+            Some("workflow.order:test"),
+            Some("workflow.edges:test"),
+        )
+        .expect("aplica realinhamento");
+
+        assert_eq!(result.updated_count, 2);
+        assert!(result.setup_json_updated);
+        assert_eq!(
+            result.workflow_order,
+            vec!["Project Manager".to_string(), "Senior Backend".to_string()]
+        );
+
+        let pm_depois = store
+            .get_agent(&AgentId(pm.id))
+            .expect("busca PM")
+            .expect("PM existe");
+        assert_eq!(pm_depois.role, "Project Manager");
+        assert_eq!(pm_depois.model, "gemini-4-neon-medium");
+        assert_eq!(pm_depois.skills, vec!["setup".to_string()]);
+
+        let dev_depois = store
+            .get_agent(&AgentId(dev.id))
+            .expect("busca Backend")
+            .expect("Backend existe");
+        assert_eq!(dev_depois.role, "Senior Backend");
+        assert_eq!(dev_depois.model, "claude-opus-4");
+        assert_eq!(dev_depois.skills, vec!["execution-loop".to_string()]);
+
+        let setup_json =
+            std::fs::read_to_string(temp_dir.join(".agork/setup.json")).expect("lê setup.json");
+        assert!(setup_json.contains("Project Manager"));
+        assert!(setup_json.contains("Senior Backend"));
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

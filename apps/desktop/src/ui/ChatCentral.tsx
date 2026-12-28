@@ -79,6 +79,7 @@ import { cancelarExecucao, cancelarSubagente, decidirPlano, iniciarExecucao, ouv
 import { lerPerfil } from "../api/settings";
 import { FERRAMENTAS, type Agent, type FileChange, type FileEntry, type ProjectInfo, type RunEvent, type WorkflowTask } from "../api/types";
 import { lerPermissoesAntigravityAgente, listarAgentes, salvarPermissoesAntigravityAgente } from "../api/agents";
+import { RealignmentCard } from "./RealignmentCard";
 import { lerPadroesAgente } from "../api/settings";
 import { AgentAvatarGlyph } from "./agentAvatars";
 import { useT, useTextoDoAviso, useTextoDoErro } from "./i18n";
@@ -965,7 +966,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
           const promptRevisao = montarPromptPlanejamentoPorPassos(
             `${current.originalRequest}\n\nAjustes solicitados pelo usuário no plano [${detail.item.id}]:\n${detail.feedback}`,
           );
-          filaExecucao.current.push({
+          enfileirarPedido({
             request: promptRevisao,
             selectedAgentId: current.selectedAgentId,
             chatOnly: false,
@@ -1647,7 +1648,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
             });
             for (const filho of mencionados) {
               delegacaoVisitados.current.add(filho.id);
-              filaExecucao.current.push({
+              enfileirarPedido({
                 request: `Solicitação original do usuário:\n${ultimoPromptExecucao.current}\n\nDelegação de @${paiNome ?? paiId}:\n${respostaPai}`,
                 selectedAgentId: filho.id,
                 chatOnly: false,
@@ -2184,7 +2185,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
         threadStatus: "in_progress",
       },
     ]);
-    filaExecucao.current.push({
+    enfileirarPedido({
       request: montarPromptPasso(updatedPlan, stepIndex),
       selectedAgentId: updatedPlan.selectedAgentId,
       chatOnly: false,
@@ -2597,7 +2598,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
           const promptRevisao = montarPromptPlanejamentoPorPassos(
             `${current.originalRequest}\n\nAjustes solicitados pelo usuário no plano [${detail.item.id}]:\n${detail.feedback}`,
           );
-          filaExecucao.current.push({
+          enfileirarPedido({
             request: promptRevisao,
             selectedAgentId: current.selectedAgentId,
             chatOnly: false,
@@ -3325,6 +3326,13 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                       temProjeto={Boolean(projetoAtual)}
                       agents={agents}
                     />
+                    {message.role === "assistant" && (
+                      <RealignmentCard
+                        text={textoBolha}
+                        agents={agents}
+                        projectRoot={projetoAtual?.root ?? null}
+                      />
+                    )}
                     {temDenied && (() => {
                       const match = message.text.match(/\[denied:([^\]]+)\]/);
                       const deniedActions = (match?.[1] ?? "").split(",").map((a) => a.trim()).filter(Boolean);
