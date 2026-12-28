@@ -114,6 +114,14 @@ export const awsSsoStatus = (profile: string) =>
   invoke<AwsSsoStatus>("aws_sso_status", { profile });
 export const awsSsoLogin = (profile: string) =>
   invoke<AwsSsoStatus>("aws_sso_login", { profile });
+export interface EksDetectResult {
+  detectedClusters: string[];
+  configuredCluster: string | null;
+  kubeContext: string | null;
+  kubeconfigPath: string | null;
+  message: string;
+}
+
 export const awsEksUpdateKubeconfig = (
   profile: string,
   cluster: string,
@@ -123,6 +131,18 @@ export const awsEksUpdateKubeconfig = (
     profile,
     cluster,
     region: region ?? null,
+  });
+export const awsEksDetectAndConfigure = (
+  envId: string,
+  profile?: string | null,
+  region?: string | null,
+  cluster?: string | null,
+) =>
+  invoke<EksDetectResult>("aws_eks_detect_and_configure", {
+    profile: profile ?? null,
+    region: region ?? null,
+    cluster: cluster ?? null,
+    envId,
   });
 export const doListContexts = () => invoke<string[]>("do_list_contexts");
 export const kubeListContexts = () => invoke<string[]>("kube_list_contexts");

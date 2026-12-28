@@ -28,6 +28,7 @@ import {
   IconTrash,
 } from "@tabler/icons-react";
 import {
+  awsEksDetectAndConfigure,
   awsEksUpdateKubeconfig,
   awsListProfiles,
   awsSsoLogin,
@@ -349,6 +350,63 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
       setEnvConfig(saved);
       setEditing(null);
       window.dispatchEvent(new Event("agork:environments-changed"));
+
+      // Detecta automaticamente cluster EKS e configura contexto kubeconfig isolado
+      const awsAcc =
+        updated.cloudAccounts.find((a) => a.provider === "aws" && a.isDefault) ??
+        updated.cloudAccounts.find((a) => a.provider === "aws") ??
+        null;
+      const profile = awsAcc?.profile ?? updated.awsProfile;
+      const region = awsAcc?.region ?? updated.awsRegion;
+      const preferredCluster = awsAcc?.cluster ?? updated.eksCluster;
+      if (profile || preferredCluster) {
+        setEksBusyId(updated.id);
+        setEksNotice(null);
+        try {
+          const detected = await awsEksDetectAndConfigure(
+            updated.id,
+            profile,
+            region,
+            preferredCluster,
+          );
+          if (detected.configuredCluster || detected.kubeContext) {
+            const enriched: EnvironmentProfile = {
+              ...updated,
+              eksCluster: detected.configuredCluster ?? updated.eksCluster,
+              kubeContext: detected.kubeContext ?? updated.kubeContext,
+              envVars: detected.kubeconfigPath
+                ? { ...updated.envVars, KUBECONFIG: detected.kubeconfigPath }
+                : updated.envVars,
+              cloudAccounts: updated.cloudAccounts.map((acc) =>
+                awsAcc && acc.id === awsAcc.id
+                  ? {
+                      ...acc,
+                      cluster: detected.configuredCluster ?? acc.cluster,
+                      kubeContext: detected.kubeContext ?? acc.kubeContext,
+                    }
+                  : acc,
+              ),
+            };
+            const refreshedList = saved.environments.map((e) =>
+              e.id === enriched.id ? enriched : e,
+            );
+            const savedEnriched = await saveProjectEnvironments(
+              { activeId: saved.activeId, environments: refreshedList },
+              selectedProject,
+            );
+            setEnvConfig(savedEnriched);
+            setEksNotice(detected.message);
+            void kubeListContexts()
+              .then(setKubeContexts)
+              .catch(() => {});
+            window.dispatchEvent(new Event("agork:environments-changed"));
+          }
+        } catch {
+          // Detecção de EKS é best-effort e não deve impedir a criação do ambiente
+        } finally {
+          setEksBusyId(null);
+        }
+      }
     } catch (err) {
       setEnvError(formatError(err));
     }

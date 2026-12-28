@@ -283,7 +283,7 @@ pub async fn aws_eks_update_kubeconfig(
         .map(ToString::to_string);
 
     tauri::async_runtime::spawn_blocking(move || {
-        let mut cmd = Command::new("aws");
+        let mut cmd = cli_command("aws");
         cmd.args(["eks", "update-kubeconfig", "--name", &cluster_trimmed]);
         if !profile_trimmed.is_empty() {
             cmd.args(["--profile", &profile_trimmed]);
@@ -317,6 +317,267 @@ pub async fn aws_eks_update_kubeconfig(
     })
     .await
     .map_err(|e| ErroApp::new("aws.eks_update_failed", e.to_string()))?
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EksDetectResult {
+    pub detected_clusters: Vec<String>,
+    pub configured_cluster: Option<String>,
+    pub kube_context: Option<String>,
+    pub kubeconfig_path: Option<String>,
+    pub message: String,
+}
+
+/// Retorna o caminho do kubeconfig isolado por ambiente (`~/.agork/kubeconfigs/<env_id>.yaml`).
+pub fn env_kubeconfig_path(env_id: &str) -> Option<PathBuf> {
+    let home = std::env::var("HOME")
+        .ok()
+        .or_else(|| std::env::var("USERPROFILE").ok())?;
+    let sanitized: String = env_id
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let slug = if sanitized.is_empty() {
+        "default".to_string()
+    } else {
+        sanitized
+    };
+    Some(
+        PathBuf::from(home)
+            .join(".agork")
+            .join("kubeconfigs")
+            .join(format!("{slug}.yaml")),
+    )
+}
+
+fn list_eks_clusters_sync(
+    profile: Option<&str>,
+    region: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let mut cmd = cli_command("aws");
+    cmd.args(["eks", "list-clusters", "--output", "json"]);
+    if let Some(p) = profile.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.args(["--profile", p]);
+    }
+    if let Some(r) = region.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.args(["--region", r]);
+    }
+    let output = cmd
+        .output()
+        .map_err(|e| format!("AWS CLI indisponível para listar clusters EKS: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            "não foi possível listar clusters EKS".to_string()
+        } else {
+            stderr
+        });
+    }
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
+    let clusters = parsed
+        .get("clusters")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.as_str().map(str::trim))
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Ok(clusters)
+}
+
+pub fn detect_and_configure_eks_sync(
+    profile: Option<&str>,
+    region: Option<&str>,
+    preferred_cluster: Option<&str>,
+    env_id: &str,
+) -> EksDetectResult {
+    let profile_trimmed = profile.map(str::trim).filter(|s| !s.is_empty());
+    let region_trimmed = region.map(str::trim).filter(|s| !s.is_empty());
+    let preferred_trimmed = preferred_cluster.map(str::trim).filter(|s| !s.is_empty());
+
+    let listed = list_eks_clusters_sync(profile_trimmed, region_trimmed);
+    let mut detected_clusters = match listed {
+        Ok(list) => list,
+        Err(err) => {
+            if let Some(pref) = preferred_trimmed {
+                vec![pref.to_string()]
+            } else {
+                return EksDetectResult {
+                    detected_clusters: Vec::new(),
+                    configured_cluster: None,
+                    kube_context: None,
+                    kubeconfig_path: None,
+                    message: format!("Nenhum cluster EKS detectado ({err})."),
+                };
+            }
+        }
+    };
+
+    if let Some(pref) = preferred_trimmed {
+        if !detected_clusters.iter().any(|c| c == pref) {
+            detected_clusters.insert(0, pref.to_string());
+        }
+    }
+
+    if detected_clusters.is_empty() {
+        return EksDetectResult {
+            detected_clusters: Vec::new(),
+            configured_cluster: None,
+            kube_context: None,
+            kubeconfig_path: None,
+            message: "Nenhum cluster EKS encontrado na conta/região configurada.".to_string(),
+        };
+    }
+
+    let target_cluster = preferred_trimmed
+        .map(ToString::to_string)
+        .unwrap_or_else(|| detected_clusters[0].clone());
+
+    let isolated_path = env_kubeconfig_path(env_id);
+    if let Some(path) = isolated_path.as_ref() {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+
+    let mut configured_any = false;
+    let mut last_err: Option<String> = None;
+
+    // Configura todos os clusters detectados no kubeconfig isolado do ambiente,
+    // deixando `target_cluster` por último para que fique como current-context padrão.
+    let mut ordered_clusters: Vec<String> = detected_clusters
+        .iter()
+        .filter(|c| c.as_str() != target_cluster.as_str())
+        .cloned()
+        .collect();
+    ordered_clusters.push(target_cluster.clone());
+
+    for cluster_name in &ordered_clusters {
+        if let Some(path) = isolated_path.as_ref() {
+            let mut cmd = cli_command("aws");
+            cmd.args([
+                "eks",
+                "update-kubeconfig",
+                "--name",
+                cluster_name,
+                "--alias",
+                cluster_name,
+                "--kubeconfig",
+                &path.to_string_lossy(),
+            ]);
+            if let Some(p) = profile_trimmed {
+                cmd.args(["--profile", p]);
+            }
+            if let Some(r) = region_trimmed {
+                cmd.args(["--region", r]);
+            }
+            match cmd.output() {
+                Ok(out) if out.status.success() => {
+                    configured_any = true;
+                }
+                Ok(out) => {
+                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    if !stderr.is_empty() {
+                        last_err = Some(stderr);
+                    }
+                }
+                Err(e) => {
+                    last_err = Some(e.to_string());
+                }
+            }
+        }
+
+        // Também atualiza o kubeconfig padrão do usuário com o mesmo alias para conveniência no terminal local.
+        let mut default_cmd = cli_command("aws");
+        default_cmd.args([
+            "eks",
+            "update-kubeconfig",
+            "--name",
+            cluster_name,
+            "--alias",
+            cluster_name,
+        ]);
+        if let Some(p) = profile_trimmed {
+            default_cmd.args(["--profile", p]);
+        }
+        if let Some(r) = region_trimmed {
+            default_cmd.args(["--region", r]);
+        }
+        if let Ok(out) = default_cmd.output() {
+            if out.status.success() {
+                configured_any = true;
+            }
+        }
+    }
+
+    if !configured_any {
+        return EksDetectResult {
+            detected_clusters,
+            configured_cluster: None,
+            kube_context: None,
+            kubeconfig_path: None,
+            message: format!(
+                "Cluster EKS '{}' detectado, mas não foi possível configurar o kubeconfig{}.",
+                target_cluster,
+                last_err.map(|e| format!(": {e}")).unwrap_or_default()
+            ),
+        };
+    }
+
+    let kubeconfig_path_str = isolated_path
+        .filter(|p| p.is_file())
+        .map(|p| p.to_string_lossy().to_string());
+
+    let message = if detected_clusters.len() > 1 {
+        format!(
+            "Clusters EKS detectados ({}) e configurados. Contexto padrão: '{}'.",
+            detected_clusters.join(", "),
+            target_cluster
+        )
+    } else {
+        format!(
+            "Cluster EKS '{}' detectado e contexto kubeconfig configurado automaticamente.",
+            target_cluster
+        )
+    };
+
+    EksDetectResult {
+        detected_clusters,
+        configured_cluster: Some(target_cluster.clone()),
+        kube_context: Some(target_cluster),
+        kubeconfig_path: kubeconfig_path_str,
+        message,
+    }
+}
+
+#[tauri::command]
+pub async fn aws_eks_detect_and_configure(
+    profile: Option<String>,
+    region: Option<String>,
+    cluster: Option<String>,
+    env_id: String,
+) -> Result<EksDetectResult, ErroApp> {
+    tauri::async_runtime::spawn_blocking(move || {
+        detect_and_configure_eks_sync(
+            profile.as_deref(),
+            region.as_deref(),
+            cluster.as_deref(),
+            &env_id,
+        )
+    })
+    .await
+    .map_err(|e| ErroApp::new("aws.eks_detect_failed", e.to_string()))
 }
 
 /// Lista contextos configurados do `doctl` (DigitalOcean) a partir de `~/.config/doctl/config.yaml`.

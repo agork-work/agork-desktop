@@ -323,6 +323,133 @@ impl ProjectEnvironments {
         let id = self.active_id.as_deref()?;
         self.environments.iter().find(|env| env.id == id)
     }
+
+    /// Detecta se o prompt do usuário menciona explicitamente um ambiente configurado.
+    /// Faz correspondência case-insensitive por limite de palavra (nome ou id do ambiente),
+    /// priorizando nomes mais longos para evitar falsos positivos parciais.
+    pub fn find_mentioned_in_prompt(&self, prompt: &str) -> Option<&EnvironmentProfile> {
+        let prompt_lower = prompt.to_lowercase();
+        if prompt_lower.trim().is_empty() || self.environments.is_empty() {
+            return None;
+        }
+
+        let mut candidates: Vec<&EnvironmentProfile> = self.environments.iter().collect();
+        candidates.sort_by_key(|a| std::cmp::Reverse(a.name.len()));
+
+        for env in &candidates {
+            let name_lower = env.name.trim().to_lowercase();
+            if !name_lower.is_empty() && contains_word_boundary(&prompt_lower, &name_lower) {
+                return Some(env);
+            }
+        }
+        for env in &candidates {
+            let id_lower = env.id.trim().to_lowercase();
+            if !id_lower.is_empty() && contains_word_boundary(&prompt_lower, &id_lower) {
+                return Some(env);
+            }
+        }
+        None
+    }
+
+    /// Gera um resumo seguro de todos os environments configurados no projeto
+    /// para que os agentes saibam quais ambientes existem e suas configurações
+    /// (nunca expõe valores de segredos).
+    pub fn available_environments_summary(&self) -> Option<String> {
+        if self.environments.is_empty() {
+            return None;
+        }
+        let mut lines = vec!["Ambientes (environments) configurados neste projeto:".to_string()];
+        for env in &self.environments {
+            let is_active = self.active_id.as_deref() == Some(env.id.as_str());
+            let mut details = Vec::new();
+            if !env.description.trim().is_empty() {
+                details.push(env.description.trim().to_string());
+            }
+            let accounts = env.effective_cloud_accounts();
+            for acc in &accounts {
+                let mut acc_parts = vec![acc.provider.display_name().to_string()];
+                if let Some(p) = acc
+                    .profile
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    acc_parts.push(format!("profile={p}"));
+                }
+                if let Some(r) = acc
+                    .region
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    acc_parts.push(format!("region={r}"));
+                }
+                if let Some(c) = acc
+                    .cluster
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    acc_parts.push(format!("cluster={c}"));
+                }
+                if let Some(k) = acc
+                    .kube_context
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    acc_parts.push(format!("kube_context={k}"));
+                }
+                details.push(acc_parts.join("/"));
+            }
+            if let Some(k) = env
+                .kube_context
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if !details.iter().any(|d| d.contains(k)) {
+                    details.push(format!("kube_context={k}"));
+                }
+            }
+            let suffix = if details.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", details.join(" · "))
+            };
+            lines.push(format!(
+                "- {} [id={}]{}{}",
+                env.name.trim(),
+                env.id.trim(),
+                if is_active { " [ATIVO]" } else { "" },
+                suffix
+            ));
+        }
+        Some(lines.join("\n"))
+    }
+}
+
+fn contains_word_boundary(haystack: &str, needle: &str) -> bool {
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(needle) {
+        let abs_start = start + pos;
+        let abs_end = abs_start + needle.len();
+        let left_ok = abs_start == 0
+            || !haystack[..abs_start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let right_ok = abs_end == haystack.len()
+            || !haystack[abs_end..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        if left_ok && right_ok {
+            return true;
+        }
+        start = abs_start + needle.len();
+    }
+    false
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -523,5 +650,67 @@ mod tests {
             normalize_project_environments(config),
             Err(EnvironmentError::DuplicateName(_))
         ));
+    }
+
+    #[test]
+    fn detecta_ambiente_mencionado_no_prompt_e_gera_resumo_seguro() {
+        let mut secrets = BTreeMap::new();
+        secrets.insert("DB_PASS".to_string(), "super-secret-key".to_string());
+        let config = ProjectEnvironments {
+            active_id: Some("env-dev".to_string()),
+            environments: vec![
+                EnvironmentProfile {
+                    id: "env-dev".to_string(),
+                    name: "dev".to_string(),
+                    description: "Desenvolvimento".to_string(),
+                    color: "blue".to_string(),
+                    safety_policy: EnvironmentSafetyPolicy::AllowWrites,
+                    cloud_accounts: Vec::new(),
+                    aws_profile: Some("my-dev".to_string()),
+                    aws_region: Some("us-east-1".to_string()),
+                    eks_cluster: Some("eks-dev".to_string()),
+                    digitalocean_context: None,
+                    kube_context: Some("eks-dev".to_string()),
+                    env_vars: BTreeMap::new(),
+                    secret_bindings: secrets,
+                    mcp_server_ids: Vec::new(),
+                    verification_commands: Vec::new(),
+                },
+                EnvironmentProfile {
+                    id: "env-homolog".to_string(),
+                    name: "homolog".to_string(),
+                    description: "Homologação".to_string(),
+                    color: "orange".to_string(),
+                    safety_policy: EnvironmentSafetyPolicy::RequireApproval,
+                    cloud_accounts: Vec::new(),
+                    aws_profile: Some("my-hml".to_string()),
+                    aws_region: Some("sa-east-1".to_string()),
+                    eks_cluster: Some("eks-hml".to_string()),
+                    digitalocean_context: None,
+                    kube_context: Some("eks-hml".to_string()),
+                    env_vars: BTreeMap::new(),
+                    secret_bindings: BTreeMap::new(),
+                    mcp_server_ids: Vec::new(),
+                    verification_commands: Vec::new(),
+                },
+            ],
+        };
+
+        let found = config
+            .find_mentioned_in_prompt("verifica os pods no ambiente homolog por favor")
+            .expect("deve detectar homolog");
+        assert_eq!(found.id, "env-homolog");
+
+        assert!(config
+            .find_mentioned_in_prompt("desenvolvimento de uma nova feature")
+            .is_none());
+
+        let summary = config
+            .available_environments_summary()
+            .expect("resumo deve existir");
+        assert!(summary.contains("dev [id=env-dev] [ATIVO]"));
+        assert!(summary.contains("homolog [id=env-homolog]"));
+        assert!(summary.contains("cluster=eks-hml"));
+        assert!(!summary.contains("super-secret-key"));
     }
 }

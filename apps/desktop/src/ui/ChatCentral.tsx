@@ -22,6 +22,8 @@ import {
   UnstyledButton,
 } from "@mantine/core";
 import {
+  IconArrowsMaximize,
+  IconArrowsMinimize,
   IconAt,
   IconCircleCheck,
   IconCheck,
@@ -54,6 +56,14 @@ import {
 } from "@tabler/icons-react";
 import { ToolActivityCard } from "./ToolActivityCard";
 import { DevelopmentProgressCard, summarizeLatestDevelopmentBatch } from "./DevelopmentProgressCard";
+import {
+  analyzeContextUsage,
+  buildAllContextsReportPrompt,
+  ContextHighConsumptionBanner,
+  ContextUsageBar,
+  getActiveContextBlock,
+  splitIntoContextBlocks,
+} from "./ContextUsageBar";
 import {
   extrairPlanoPorPassos,
   montarPromptPasso,
@@ -104,6 +114,9 @@ interface Props {
   onAbrirGit?: () => void;
   sidebarAberta?: boolean;
   onExpandirSidebar?: () => void;
+  maximizado?: boolean;
+  onAlternarMaximizado?: () => void;
+  onFechar?: () => void;
 }
 
 interface PedidoEnfileirado {
@@ -120,7 +133,9 @@ interface PedidoEnfileirado {
 function agruparThreads(messages: ChatMessage[]) {
   const threads: { id: string; messages: ChatMessage[] }[] = [];
   for (const [index, message] of messages.entries()) {
-    if (message.role === "user" && !message.threadId) {
+    if (message.developmentBatch) {
+      threads.push({ id: message.id ?? `dev-${index}`, messages: [message] });
+    } else if (message.role === "user" && !message.threadId) {
       threads.push({ id: message.id ?? `legacy-${index}`, messages: [message] });
     } else {
       const id = message.threadId ?? threads.at(-1)?.id;
@@ -657,50 +672,6 @@ function usuarioPediuThread(texto: string): boolean {
   return /\b(criar|crie|nova|abrir|abra)\s+(uma\s+)?thread\b|^\/thread\b/i.test(texto.trim());
 }
 
-function limiteContextoModelo(model?: string | null): number {
-  const m = (model ?? "").toLowerCase();
-  if (!m) return 128_000;
-  // Sufixo explícito de janela (ex.: ":1m", "-1m", "256k")
-  if (/(?:^|[-_/:])1m(?:$|[-_/:])/.test(m)) return 1_000_000;
-  if (/(?:^|[-_/:])2m(?:$|[-_/:])/.test(m)) return 2_000_000;
-  // NVIDIA Nemotron (3 / 3.5 Super, Ultra, Nano têm janela de 1M)
-  if (m.includes("nemotron-3") || m.includes("nemotron-super") || m.includes("nemotron-ultra")) return 1_000_000;
-  if (m.includes("nemotron")) return 128_000;
-  // Google Gemini
-  if (m.includes("gemini-1.5-pro")) return 2_000_000;
-  if (m.includes("gemini")) return 1_000_000;
-  // Anthropic Claude
-  if (m.includes("claude")) return 200_000;
-  // OpenAI
-  if (m.includes("gpt-4.1")) return 1_000_000;
-  if (m.includes("gpt-5") || m.includes("gpt-6")) return 400_000;
-  if (m.includes("o3") || m.includes("o4") || m.includes("o1") || m.includes("codex")) return 200_000;
-  if (m.includes("gpt-4o") || m.includes("gpt-4-turbo")) return 128_000;
-  // Meta Llama
-  if (m.includes("llama-4")) return 1_000_000;
-  if (m.includes("llama-3.1") || m.includes("llama-3.2") || m.includes("llama-3.3")) return 128_000;
-  // Qwen
-  if (m.includes("qwen3") || m.includes("qwen-3")) return 262_144;
-  if (m.includes("qwen")) return 128_000;
-  // xAI Grok
-  if (m.includes("grok-4-fast")) return 2_000_000;
-  if (m.includes("grok-4") || m.includes("grok-3")) return 256_000;
-  // Mistral / Devstral / Codestral
-  if (m.includes("devstral") || m.includes("codestral") || m.includes("mistral-large")) return 256_000;
-  if (m.includes("mistral")) return 128_000;
-  // Kimi / MiniMax / DeepSeek / GLM
-  if (m.includes("minimax")) return 1_000_000;
-  if (m.includes("kimi-k2") || m.includes("kimi")) return 256_000;
-  if (m.includes("deepseek") || m.includes("glm-4")) return 128_000;
-  return 128_000;
-}
-
-function formatarTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-  return String(n);
-}
-
 interface AtividadeThreadSnapshot {
   atividade: { titulo: string; detalhe?: string } | null;
   arquivos: string[];
@@ -708,7 +679,7 @@ interface AtividadeThreadSnapshot {
 
 const atividadePorThread = new Map<string, AtividadeThreadSnapshot>();
 
-export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOriginMessages, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, tasks = [], keepToolActivityInChat = true, splitAberto = false, onAlternarSplit, branchAtual = null, onAbrirGit, sidebarAberta = true, onExpandirSidebar }: Props) {
+export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOriginMessages, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, tasks = [], keepToolActivityInChat = true, splitAberto = false, onAlternarSplit, branchAtual = null, onAbrirGit, sidebarAberta = true, onExpandirSidebar, maximizado = false, onAlternarMaximizado, onFechar }: Props) {
   const t = useT();
   const textoDoErro = useTextoDoErro();
   // O ouvinte de eventos da execução é registrado uma vez; lê o tradutor atual por aqui.
@@ -732,6 +703,12 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
   const [activeChatAgentId, setActiveChatAgentId] = useState<string | null>(null);
   const [threadAbertaId, setThreadAbertaId] = useState<string | null>(null);
   const [threadRespostaId, setThreadRespostaId] = useState<string | null>(null);
+  const [contextAlertDismissedKey, setContextAlertDismissedKey] = useState<string | null>(null);
+  const [visibleHistoryCount, setVisibleHistoryCount] = useState(40);
+
+  useEffect(() => {
+    setVisibleHistoryCount(40);
+  }, [projetoAtual?.root, chatId, chatOnly, threadViewId]);
   const [atividadeAberta, setAtividadeAberta] = useState(false);
   const [imagemAtividade, setImagemAtividade] = useState<string | null>(null);
   const threadEmExecucao = useRef<string | null>(null);
@@ -1419,7 +1396,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
             frameDelta = window.setTimeout(() => {
               frameDelta = null;
               flushDeltas();
-            }, 80);
+            }, 120);
           }
         } else {
           flushDeltas(event.runId);
@@ -1905,12 +1882,27 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
     setSuggestion(token ? (token.trigger === "@" ? "file" : "skill") : null);
   }, [token]);
 
-  const fileMatches = projectFiles.filter((file) => file.path.toLowerCase().includes(token?.query.toLowerCase() ?? ""));
-  const skillMatches = skills.filter((skill) => skill.name.toLowerCase().includes(token?.query.toLowerCase() ?? ""));
-  const agentMatches = agents.filter((agent) => agent.issues.length === 0 && `${agent.name} ${agent.model}`.toLowerCase().includes(token?.query.toLowerCase() ?? ""));
-  const suggestionItems = suggestion === "file"
-    ? [...agentMatches.slice(0, 8).map((agent) => ({ key: `agent:${agent.id}`, label: agent.name, kind: "agent" as const, agentId: agent.id })), ...fileMatches.slice(0, 8).map((file) => ({ key: `file:${file.path}`, label: file.path, kind: "file" as const }))]
-    : skillMatches.slice(0, 8).map((skill) => ({ key: `skill:${skill.name}`, label: skill.name, kind: "skill" as const }));
+  const queryLower = token?.query.toLowerCase() ?? "";
+  const fileMatches = useMemo(
+    () => (suggestion === "file" ? projectFiles.filter((file) => file.path.toLowerCase().includes(queryLower)) : []),
+    [suggestion, projectFiles, queryLower],
+  );
+  const skillMatches = useMemo(
+    () => (suggestion === "skill" ? skills.filter((skill) => skill.name.toLowerCase().includes(queryLower)) : []),
+    [suggestion, skills, queryLower],
+  );
+  const agentMatches = useMemo(
+    () => (suggestion === "file" ? agents.filter((agent) => agent.issues.length === 0 && `${agent.name} ${agent.model}`.toLowerCase().includes(queryLower)) : []),
+    [suggestion, agents, queryLower],
+  );
+  const suggestionItems = useMemo(
+    () => (!suggestion
+      ? []
+      : suggestion === "file"
+        ? [...agentMatches.slice(0, 8).map((agent) => ({ key: `agent:${agent.id}`, label: agent.name, kind: "agent" as const, agentId: agent.id })), ...fileMatches.slice(0, 8).map((file) => ({ key: `file:${file.path}`, label: file.path, kind: "file" as const }))]
+        : skillMatches.slice(0, 8).map((skill) => ({ key: `skill:${skill.name}`, label: skill.name, kind: "skill" as const }))),
+    [suggestion, agentMatches, fileMatches, skillMatches],
+  );
 
   useEffect(() => setSuggestionIndex(0), [suggestion, token?.query]);
 
@@ -2744,6 +2736,188 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
     return () => window.removeEventListener("agork:thread-send", enviarNaThread);
   });
 
+  const threadAtivaId = threadViewId ?? threadRespostaId;
+  const activeContextBlock = useMemo(
+    () => (chatOnly ? getActiveContextBlock(messages) : null),
+    [chatOnly, messages],
+  );
+  const mensagensContexto = useMemo(
+    () =>
+      chatOnly
+        ? (activeContextBlock?.messages ?? [])
+        : threadAtivaId
+          ? messages.filter((m) => m.id === threadAtivaId || m.threadId === threadAtivaId)
+          : [],
+    [chatOnly, activeContextBlock, threadAtivaId, messages],
+  );
+  const contextAnalysis = useMemo(
+    () =>
+      analyzeContextUsage({
+        mensagensContexto,
+        allMessages: messages,
+        selectedAgent,
+        resolveAgent: agenteDaMensagem,
+        chatOnly,
+        hasActiveThread: Boolean(threadAtivaId),
+      }),
+    [mensagensContexto, messages, selectedAgent, agents, chatOnly, threadAtivaId],
+  );
+  const canCompactContext = mensagensContexto.length > 4;
+  const canGenerateReport = useMemo(
+    () =>
+      chatOnly
+        ? splitIntoContextBlocks(messages).some((b) => b.messages.length > 0)
+        : threads.length > 0,
+    [chatOnly, messages, threads.length],
+  );
+  const developmentBatch = useMemo(() => summarizeLatestDevelopmentBatch(tasks), [tasks]);
+
+  useEffect(() => {
+    if (compact || threadViewId || !developmentBatch?.isFinished) return;
+    setMessages((prev) => {
+      if (prev.some((m) => m.developmentBatch?.batchId === developmentBatch.batchId)) return prev;
+      return [
+        ...prev,
+        {
+          id: `dev-batch-${developmentBatch.batchId}`,
+          role: "assistant",
+          name: t("Progresso do desenvolvimento"),
+          text: "",
+          developmentBatch: {
+            batchId: developmentBatch.batchId,
+            tasks: developmentBatch.tasks,
+          },
+        },
+      ];
+    });
+  }, [compact, threadViewId, developmentBatch, setMessages, t]);
+  const contextAlertKey = `${chatOnly ? (activeContextBlock?.id ?? "chat") : (threadAtivaId ?? "chat")}:${contextAnalysis.level}:${Math.floor(mensagensContexto.length / 4)}`;
+  const horaAtualCurta = () =>
+    new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const criarDivisorDeContexto = (kind: "new" | "split" | "report", label: string): ChatMessage => ({
+    id: `ctx-boundary-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    role: "assistant",
+    text: "",
+    contextBoundary: {
+      blockId: `block-${Date.now()}`,
+      kind,
+      label,
+      createdAt: horaAtualCurta(),
+    },
+  });
+  const compactarContextoAtual = () => {
+    if (mensagensContexto.length <= 4) return;
+    const antigas = mensagensContexto.slice(0, -4);
+    const resumoLinhas = antigas
+      .map((msg) => {
+        const autor = msg.role === "user" ? t("Você") : msg.name || t("Agork");
+        const trecho = (msg.text ?? "").replace(/\s+/g, " ").trim().slice(0, 160);
+        return trecho ? `- ${autor}: ${trecho}${msg.text && msg.text.length > 160 ? "…" : ""}` : null;
+      })
+      .filter(Boolean)
+      .slice(-12);
+    const resumoMsg: ChatMessage = {
+      id: `compact-${Date.now()}`,
+      role: "assistant",
+      name: t("Resumo do contexto"),
+      text: `[${t("Contexto compactado")} — ${antigas.length} ${t("mensagens resumidas")}]\n${resumoLinhas.join("\n")}`,
+      ...(threadAtivaId && !chatOnly ? { threadId: threadAtivaId } : {}),
+    };
+    if (chatOnly) {
+      const idsAntigas = new Set(antigas);
+      setMessages((prev) => {
+        const next: ChatMessage[] = [];
+        let inseriuResumo = false;
+        for (const msg of prev) {
+          if (idsAntigas.has(msg)) {
+            if (!inseriuResumo) {
+              next.push(resumoMsg);
+              inseriuResumo = true;
+            }
+            continue;
+          }
+          next.push(msg);
+        }
+        return next;
+      });
+    } else if (threadAtivaId) {
+      const idsAntigas = new Set(antigas.map((m) => m.id).filter(Boolean));
+      const primeiraRaiz = mensagensContexto[0];
+      setMessages((prev) => {
+        const next: ChatMessage[] = [];
+        let inseriuResumo = false;
+        for (const msg of prev) {
+          const pertence = msg.id === threadAtivaId || msg.threadId === threadAtivaId;
+          if (!pertence) {
+            next.push(msg);
+            continue;
+          }
+          if (msg.id === primeiraRaiz?.id) {
+            next.push(msg);
+            if (!inseriuResumo) {
+              next.push(resumoMsg);
+              inseriuResumo = true;
+            }
+            continue;
+          }
+          if (msg.id && idsAntigas.has(msg.id)) continue;
+          next.push(msg);
+        }
+        return next;
+      });
+    }
+    setContextAlertDismissedKey(contextAlertKey);
+  };
+  const fazerSplitDeContexto = () => {
+    const recentes = mensagensContexto.slice(-4);
+    const resumoLinhas = recentes
+      .map((msg) => {
+        const autor = msg.role === "user" ? t("Você") : msg.name || t("Agork");
+        const trecho = (msg.text ?? "").replace(/\s+/g, " ").trim().slice(0, 180);
+        return trecho ? `- ${autor}: ${trecho}${msg.text && msg.text.length > 180 ? "…" : ""}` : null;
+      })
+      .filter(Boolean);
+    const promptSplit = `${t("Continuando a partir de um split do contexto anterior:")}\n${resumoLinhas.join("\n")}\n\n${t("Próximo passo:")} `;
+    if (chatOnly) {
+      setMessages((prev) => [...prev, criarDivisorDeContexto("split", t("Split de contexto"))]);
+    } else {
+      setThreadAbertaId(null);
+      setThreadRespostaId(null);
+    }
+    atualizarDraft(promptSplit, true);
+    setContextAlertDismissedKey(null);
+    composerRef.current?.focus();
+  };
+  const iniciarNovoContexto = () => {
+    if (chatOnly) {
+      setMessages((prev) => [...prev, criarDivisorDeContexto("new", t("Novo contexto"))]);
+    } else {
+      setThreadAbertaId(null);
+      setThreadRespostaId(null);
+    }
+    atualizarDraft("", true);
+    setContextAlertDismissedKey(null);
+    composerRef.current?.focus();
+  };
+  const gerarReportDeTodosContextos = () => {
+    const grupos = chatOnly
+      ? splitIntoContextBlocks(messages).map((b) => ({ label: b.label, messages: b.messages }))
+      : threads.map((th, idx) => ({
+          label: th.messages[0]?.threadTitle || `${t("Thread")} #${idx + 1}`,
+          messages: th.messages,
+        }));
+    const promptReport = buildAllContextsReportPrompt(grupos, t);
+    if (chatOnly) {
+      setMessages((prev) => [...prev, criarDivisorDeContexto("report", t("Contexto de report"))]);
+    } else {
+      setThreadAbertaId(null);
+      setThreadRespostaId(null);
+    }
+    atualizarDraft(promptReport, true);
+    setContextAlertDismissedKey(null);
+    composerRef.current?.focus();
+  };
+
   return (
     <Box
       className={`${compact ? "chat-central chat-central--embedded" : "chat-central"}${projetoAtual?.appearance?.chatTheme ? " chat-central--project-theme" : ""}`}
@@ -2781,22 +2955,6 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
       </Modal>
       <Modal opened={imagemAtividade !== null} onClose={() => setImagemAtividade(null)} title={imagemAtividade?.split(/[\\/]/).at(-1)} size="xl" centered><Box className="chat-activity-image-full">{imagemAtividade && <ImagemCarregavel source={imagemAtividade} alt={imagemAtividade.split(/[\\/]/).at(-1) ?? "Imagem"} escopo={messages.some((message) => message.images?.some((image) => image.path === imagemAtividade && image.root === projetoAtual?.root)) ? "projeto" : "externa"} />}</Box></Modal>
       {(() => {
-        const threadAtivaId = threadViewId ?? threadRespostaId;
-        const mensagensContexto = chatOnly
-          ? messages
-          : threadAtivaId
-            ? messages.filter((m) => m.id === threadAtivaId || m.threadId === threadAtivaId)
-            : [];
-        const ultimoAgenteMsg = [...mensagensContexto].reverse().find((m) => m.role === "assistant")
-          ?? [...messages].reverse().find((m) => m.role === "assistant");
-        const agenteAtivo = selectedAgent ?? (ultimoAgenteMsg ? agenteDaMensagem(ultimoAgenteMsg) : undefined);
-        const modeloAtivo = agenteAtivo?.model ?? ultimoAgenteMsg?.model;
-        const limite = limiteContextoModelo(modeloAtivo);
-        const ultimoUsage = [...mensagensContexto].reverse().find((m) => m.role === "assistant" && m.usage && (m.usage.inputTokens > 0 || m.usage.outputTokens > 0))?.usage;
-        const estimativaChars = mensagensContexto.reduce((acc, m) => acc + (m.text?.length ?? 0), 0);
-        const contextoAtual = ultimoUsage ? ultimoUsage.inputTokens + ultimoUsage.outputTokens : Math.ceil(estimativaChars / 4);
-        const pct = Math.min(100, Math.round((contextoAtual / limite) * 100));
-        const corBarra = pct >= 90 ? "red" : pct >= 75 ? "orange" : "blue";
         return (
           <Group
             h={44}
@@ -2824,7 +2982,9 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                   </ActionIcon>
                 </Tooltip>
               )}
-              {chatOnly || !projetoAtual ? (
+              {threadViewId ? (
+                <Text size="xs" fw={600} lh={1} truncate="end">{t("Thread")}</Text>
+              ) : chatOnly || !projetoAtual ? (
                 <Text size="xs" fw={600} lh={1} truncate="end">{t("Chat")}</Text>
               ) : (
                 <>
@@ -2994,63 +3154,16 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                   </Menu>
                 );
               })()}
-              <Popover position="bottom-end" shadow="md" radius="md" withArrow width={260}>
-              <Popover.Target>
-                <Tooltip label={t("Contexto: {pct}% — clique para detalhes", { pct })} withinPortal>
-                  <UnstyledButton
-                    aria-label={`Contexto: ${pct}%`}
-                    style={{ display: "flex", alignItems: "center", padding: "6px 2px", cursor: "pointer", flexShrink: 0 }}
-                  >
-                    <Box w={84} h={7} style={{ borderRadius: 999, background: "var(--mantine-color-default-border)", overflow: "hidden" }}>
-                      <Box h="100%" style={{ width: `${pct}%`, borderRadius: 999, background: `var(--mantine-color-${corBarra}-6)`, transition: "width 180ms ease" }} />
-                    </Box>
-                  </UnstyledButton>
-                </Tooltip>
-              </Popover.Target>
-              <Popover.Dropdown p="sm">
-                <Stack gap={6}>
-                  <Group justify="space-between" wrap="nowrap">
-                    <Text size="xs" fw={600}>Janela de contexto</Text>
-                    <Badge size="xs" variant="light" color={corBarra}>{pct}%</Badge>
-                  </Group>
-                  <Box w="100%" h={6} style={{ borderRadius: 999, background: "var(--mantine-color-default-border)", overflow: "hidden" }}>
-                    <Box h="100%" style={{ width: `${pct}%`, borderRadius: 999, background: `var(--mantine-color-${corBarra}-6)` }} />
-                  </Box>
-                  <Group justify="space-between" gap="xs">
-                    <Text size="xs" c="dimmed">Uso atual</Text>
-                    <Text size="xs" ff="monospace">{formatarTokens(contextoAtual)} / {formatarTokens(limite)}</Text>
-                  </Group>
-                  {ultimoUsage && (
-                    <Group justify="space-between" gap="xs">
-                      <Text size="xs" c="dimmed">Última rodada</Text>
-                      <Text size="xs" ff="monospace">
-                        {formatarTokens(ultimoUsage.inputTokens)} in · {formatarTokens(ultimoUsage.outputTokens)} out
-                      </Text>
-                    </Group>
-                  )}
-                  <Group justify="space-between" gap="xs">
-                    <Text size="xs" c="dimmed">Escopo</Text>
-                    <Text size="xs">{chatOnly ? "Chat" : threadAtivaId ? "Thread ativa" : "Nova thread"}</Text>
-                  </Group>
-                  <Group justify="space-between" gap="xs">
-                    <Text size="xs" c="dimmed">Mensagens</Text>
-                    <Text size="xs" ff="monospace">{mensagensContexto.length}</Text>
-                  </Group>
-                  {agenteAtivo && (
-                    <Group justify="space-between" gap="xs" wrap="nowrap">
-                      <Text size="xs" c="dimmed">{t("Agente")}</Text>
-                      <Text size="xs" fw={600} truncate="end" maw={165}>{agenteAtivo.name}</Text>
-                    </Group>
-                  )}
-                  {modeloAtivo && (
-                    <Group justify="space-between" gap="xs" wrap="nowrap">
-                      <Text size="xs" c="dimmed">{t("Modelo")}</Text>
-                      <Text size="xs" ff="monospace" truncate="end" maw={165}>{modeloAtivo}</Text>
-                    </Group>
-                  )}
-                </Stack>
-              </Popover.Dropdown>
-            </Popover>
+              <ContextUsageBar
+                analysis={contextAnalysis}
+                canCompact={canCompactContext}
+                canReport={canGenerateReport}
+                onCompact={compactarContextoAtual}
+                onSplit={fazerSplitDeContexto}
+                onNewContext={iniciarNovoContexto}
+                onGenerateReport={gerarReportDeTodosContextos}
+                t={t}
+              />
             {onAlternarSplit && (
               <Tooltip label={splitAberto ? t("Fechar painel dividido") : t("Abrir painel dividido")} withinPortal>
                 <ActionIcon
@@ -3062,6 +3175,27 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                   aria-pressed={splitAberto}
                 >
                   {splitAberto ? <IconLayoutSidebarRightCollapse size={16} stroke={1.6} /> : <IconLayoutSidebarRightExpand size={16} stroke={1.6} />}
+                </ActionIcon>
+              </Tooltip>
+            )}
+            {onAlternarMaximizado && (
+              <Tooltip label={maximizado ? t("Restaurar drawer") : t("Maximizar drawer")} withinPortal>
+                <ActionIcon
+                  variant={maximizado ? "light" : "subtle"}
+                  color={maximizado ? "blue" : "gray"}
+                  size="sm"
+                  aria-label={maximizado ? t("Restaurar drawer") : t("Maximizar drawer")}
+                  aria-pressed={maximizado}
+                  onClick={onAlternarMaximizado}
+                >
+                  {maximizado ? <IconArrowsMinimize size={16} stroke={1.6} /> : <IconArrowsMaximize size={16} stroke={1.6} />}
+                </ActionIcon>
+              </Tooltip>
+            )}
+            {onFechar && (
+              <Tooltip label={t("Fechar")} withinPortal>
+                <ActionIcon variant="subtle" color="gray" size="sm" aria-label={t("Fechar painel")} onClick={onFechar}>
+                  <IconX size={16} stroke={1.6} />
                 </ActionIcon>
               </Tooltip>
             )}
@@ -3078,12 +3212,65 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
           </Stack>
         ) : (
           <Stack className="chat-central__messages" gap="xs">
-            {(threadViewId || chatOnly
-              ? messages
-                  .map((message, index) => ({ thread: { id: message.threadId ?? message.id ?? `msg-${index}`, messages: [message] }, message, index }))
-                  .filter(({ message }) => message.role !== "assistant" || Boolean(message.text.trim() || message.tools?.length || message.images?.length || message.changes?.length))
-              : threads.map((thread) => ({ thread, message: thread.messages[0], index: messages.indexOf(thread.messages[0]) })))
-              .map(({ thread, message, index }) => {
+            {(() => {
+              const allItems = threadViewId || chatOnly
+                ? messages
+                    .map((message, index) => ({ thread: { id: message.threadId ?? message.id ?? `msg-${index}`, messages: [message] }, message, index }))
+                    .filter(({ message }) => Boolean(message.contextBoundary || message.developmentBatch) || message.role !== "assistant" || Boolean(message.text.trim() || message.tools?.length || message.images?.length || message.changes?.length))
+                : threads.map((thread) => ({ thread, message: thread.messages[0], index: messages.indexOf(thread.messages[0]) }));
+              const hiddenCount = Math.max(0, allItems.length - visibleHistoryCount);
+              const visibleItems = hiddenCount > 0 ? allItems.slice(-visibleHistoryCount) : allItems;
+              return (
+                <>
+                  {hiddenCount > 0 && (
+                    <Group justify="center" gap="xs" my="xs">
+                      <Button
+                        size="compact-xs"
+                        variant="light"
+                        color="gray"
+                        onClick={() => setVisibleHistoryCount((count) => count + 40)}
+                      >
+                        {t("Carregar anteriores ({count} ocultas)", { count: hiddenCount })}
+                      </Button>
+                      <Button
+                        size="compact-xs"
+                        variant="subtle"
+                        color="gray"
+                        onClick={() => setVisibleHistoryCount(allItems.length)}
+                      >
+                        {t("Mostrar tudo")}
+                      </Button>
+                    </Group>
+                  )}
+                  {visibleItems.map(({ thread, message, index }) => {
+              if (message.developmentBatch) {
+                const summary = summarizeLatestDevelopmentBatch(message.developmentBatch.tasks);
+                if (!summary) return null;
+                return (
+                  <DevelopmentProgressCard
+                    key={message.id ?? `dev-batch-${message.developmentBatch.batchId}`}
+                    summary={summary}
+                    variant="inline"
+                    t={t}
+                  />
+                );
+              }
+              if (message.contextBoundary) {
+                const boundary = message.contextBoundary;
+                const badgeColor = boundary.kind === "report" ? "teal" : boundary.kind === "split" ? "grape" : "blue";
+                return (
+                  <Divider
+                    key={message.id ?? `ctx-boundary-${index}`}
+                    my="sm"
+                    labelPosition="center"
+                    label={
+                      <Badge size="xs" variant="light" color={badgeColor}>
+                        {boundary.createdAt ? `${boundary.label} · ${boundary.createdAt}` : boundary.label}
+                      </Badge>
+                    }
+                  />
+                );
+              }
               const mostrarBotaoThread = !threadViewId && !disableThreads && (!chatOnly || (message.role === "user" && usuarioPediuThread(message.text)));
               const replies = (threadViewId || chatOnly) ? [] : thread.messages.slice(1);
               const aberta = threadAbertaId === thread.id;
@@ -3350,7 +3537,10 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                 </Box>
               </Paper>
               );
-            })}
+                  })}
+                </>
+              );
+            })()}
           </Stack>
         )}
         {running && (chatOnly || disableThreads || Boolean(threadViewId)) && (
@@ -3375,11 +3565,6 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
             </Stack>
           </Group>
         )}
-        {!compact && !threadViewId && (() => {
-          const developmentBatch = summarizeLatestDevelopmentBatch(tasks);
-          if (!developmentBatch?.isFinished) return null;
-          return <DevelopmentProgressCard key={developmentBatch.batchId} summary={developmentBatch} variant="inline" t={t} />;
-        })()}
         <div ref={fimDoHistorico} aria-hidden="true" />
       </ScrollArea>
 
@@ -3397,11 +3582,20 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
           </Group>
         )}
         {error && <Alert color="red" mb="sm" withCloseButton onClose={() => setError(null)}>{error}</Alert>}
-        {!compact && !threadViewId && (() => {
-          const developmentBatch = summarizeLatestDevelopmentBatch(tasks);
-          if (!developmentBatch || developmentBatch.isFinished) return null;
-          return <DevelopmentProgressCard key={developmentBatch.batchId} summary={developmentBatch} variant="docked" t={t} />;
-        })()}
+        {!compact && !threadViewId && contextAnalysis.level !== "normal" && contextAlertDismissedKey !== contextAlertKey && (
+          <ContextHighConsumptionBanner
+            analysis={contextAnalysis}
+            canCompact={canCompactContext}
+            onCompact={compactarContextoAtual}
+            onSplit={fazerSplitDeContexto}
+            onNewContext={iniciarNovoContexto}
+            onDismiss={() => setContextAlertDismissedKey(contextAlertKey)}
+            t={t}
+          />
+        )}
+        {!compact && !threadViewId && developmentBatch && !developmentBatch.isFinished && (
+          <DevelopmentProgressCard key={developmentBatch.batchId} summary={developmentBatch} variant="docked" t={t} />
+        )}
         {pendingPlan !== null && !pendingPlan.trimStart().startsWith("[PERGUNTAS]") && (!threadViewId || !pendingApprovalThreadId || threadViewId === pendingApprovalThreadId) && (
           <Paper className="chat-approval" p="sm" radius="lg" withBorder mb="sm">
             <Group gap="xs" mb="xs">

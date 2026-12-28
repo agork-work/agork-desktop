@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { FileChange, Tool } from "../api/types";
+import type { FileChange, Tool, WorkflowTask } from "../api/types";
 
 export interface ToolActivityItem {
   callId?: string;
@@ -35,6 +35,18 @@ export interface ChatMessage {
   threadId?: string;
   /** ID estável para agrupar mensagens relacionadas, sem depender da posição na lista. */
   id?: string;
+  /** Marcador visual de início de um novo bloco de contexto no chat principal (não enviado ao modelo). */
+  contextBoundary?: {
+    blockId: string;
+    kind: "new" | "split" | "report";
+    label: string;
+    createdAt?: string;
+  };
+  /** Registro cronológico no histórico de um lote de desenvolvimento concluído. */
+  developmentBatch?: {
+    batchId: string;
+    tasks: WorkflowTask[];
+  };
 }
 
 /**

@@ -39,7 +39,6 @@ export function IconRail({
   workflowAtivo = false,
   skillsAtivo,
   settingsAtivo = false,
-  sidebarAberta = true,
   onAbrirInbox,
   onMudarModo,
   onAbrirWorkflow,
@@ -117,8 +116,8 @@ export function IconRail({
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
-        background: "var(--agork-sidebar-bg)",
-        borderRight: sidebarAberta ? "1px solid var(--mantine-color-default-border)" : "none",
+        background: "var(--agork-rail-bg)",
+        borderRight: "none",
       }}
     >
       {/* Área superior: no Linux exibe apenas o botão fechar estilo GNOME (CSD); no macOS reserva espaço para os controles nativos */}
