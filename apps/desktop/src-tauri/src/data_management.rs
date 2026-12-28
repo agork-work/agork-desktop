@@ -17,6 +17,8 @@ const OPENAI_COMPAT_PROVIDERS: &[&str] = &[
     "freeai",
     "groq",
     "cerebras",
+    "muse-spark",
+    "aws-bedrock",
     "nvidia",
     "openai",
     "deepseek",

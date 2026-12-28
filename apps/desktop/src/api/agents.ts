@@ -49,7 +49,9 @@ export type OpenAiCompatibleProvider =
   | "openrouter"
   | "freeai"
   | "groq"
-  | "cerebras";
+  | "cerebras"
+  | "muse-spark"
+  | "aws-bedrock";
 
 export interface OpenAiCompatibleConfig {
   provider: OpenAiCompatibleProvider;
@@ -75,3 +77,35 @@ export const salvarConfigOpenAiCompatible = (
 
 export const listarModelosOpenAiCompatible = (provider: OpenAiCompatibleProvider) =>
   invoke<string[]>("list_openai_compatible_models", { provider });
+
+export interface AgentRealignmentEntry {
+  id?: string;
+  name: string;
+  role?: string;
+  tool?: Tool;
+  model?: string;
+  executionOrder?: number;
+  mentor?: string;
+}
+
+export interface AgentRealignmentEdge {
+  from: string;
+  to: string;
+}
+
+export interface AgentRealignmentInput {
+  agents: AgentRealignmentEntry[];
+  workflowOrder?: string[];
+  edges?: AgentRealignmentEdge[];
+  projectRoot?: string | null;
+}
+
+export interface AgentRealignmentResult {
+  agents: Agent[];
+  workflowOrder: string[];
+  updatedCount: number;
+  setupJsonUpdated: boolean;
+}
+
+export const aplicarRealinhamentoAgentes = (input: AgentRealignmentInput) =>
+  invoke<AgentRealignmentResult>("apply_agent_realignment", { input });

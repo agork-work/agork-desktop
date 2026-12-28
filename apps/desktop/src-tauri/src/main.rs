@@ -81,6 +81,7 @@ fn main() {
             commands::get_agent_agy_permissions,
             commands::set_agent_agy_permissions,
             commands::save_agent,
+            commands::apply_agent_realignment,
             commands::delete_agent,
             commands::clear_agork_data,
             commands::get_agent_limit,

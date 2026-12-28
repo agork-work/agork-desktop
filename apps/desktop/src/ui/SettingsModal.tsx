@@ -179,6 +179,8 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
     { id: "freeai", label: "FreeAI (Free Open Models)", short: "FA", color: "teal", host: "www.freeai.com" },
     { id: "groq", label: "Groq", short: "GQ", color: "red", host: "api.groq.com" },
     { id: "cerebras", label: "Cerebras", short: "CB", color: "cyan", host: "api.cerebras.ai" },
+    { id: "muse-spark", label: "Muse Spark (Meta)", short: "MS", color: "indigo", host: "api.llama.com" },
+    { id: "aws-bedrock", label: "AWS Bedrock (Nova)", short: "BR", color: "orange", host: "bedrock-runtime.us-east-1.amazonaws.com" },
   ];
   const [providerConfigs, setProviderConfigs] = useState<Record<string, { baseUrl: string; hasApiKey: boolean }>>({});
   const [providerKeys, setProviderKeys] = useState<Record<string, string>>({});
@@ -252,7 +254,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
     if (!opened) return;
     let canceled = false;
     void Promise.all(
-      (["google-ai-studio", "nvidia", "zai", "cloudflare", "openrouter", "freeai", "groq", "cerebras"] as OpenAiCompatibleProvider[]).map(
+      (["google-ai-studio", "nvidia", "zai", "cloudflare", "openrouter", "freeai", "groq", "cerebras", "muse-spark", "aws-bedrock"] as OpenAiCompatibleProvider[]).map(
         async (id) => [id, await obterConfigOpenAiCompatible(id)] as const,
       ),
     ).then((entries) => {
@@ -1153,12 +1155,12 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
 
                 <Paper p="md" radius="md" withBorder>
                   <Stack gap="sm">
-                    <Group justify="space-between" align="center" wrap="nowrap">
-                      <Box miw={0}>
+                    <Group justify="space-between" align="center" wrap="nowrap" gap="md">
+                      <Box miw={0} style={{ flex: 1 }}>
                         <Text size="sm" fw={600}>Git &amp; GitHub</Text>
                         <Text size="xs" c="dimmed">{t("Choose how Git and GitHub connect. SSH settings apply to your user-level Git config; GitHub account login is handled by gh in the terminal.")}</Text>
                       </Box>
-                      <Button size="xs" variant="default" leftSection={<IconRefresh size={14} />} loading={checkingGitDependencies} onClick={() => void refreshGitDependencies()}>
+                      <Button size="xs" variant="default" leftSection={<IconRefresh size={14} />} loading={checkingGitDependencies} onClick={() => void refreshGitDependencies()} style={{ flexShrink: 0 }}>
                         {t("Check again")}
                       </Button>
                     </Group>
