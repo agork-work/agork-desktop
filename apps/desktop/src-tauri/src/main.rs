@@ -209,6 +209,7 @@ fn main() {
             agork_desktop::aws_sso::cloud_sso_status,
             agork_desktop::aws_sso::cloud_sso_login,
             agork_desktop::aws_sso::aws_eks_update_kubeconfig,
+            agork_desktop::aws_sso::aws_eks_detect_and_configure,
             agork_desktop::aws_sso::do_list_contexts,
             agork_desktop::aws_sso::kube_list_contexts,
             agork_desktop::aws_sso::kube_use_context,

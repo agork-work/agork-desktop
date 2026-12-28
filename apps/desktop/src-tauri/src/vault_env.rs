@@ -203,12 +203,14 @@ pub struct ResolvedRunEnvironment {
     pub verification_commands: Vec<String>,
 }
 
-/// Resolve o ambiente ativo do projeto (se houver), combinando env vars, segredos do Vault e MCPs.
+/// Resolve o ambiente alvo do projeto (explicitamente solicitado no prompt ou ativo),
+/// combinando env vars isoladas, segredos do Vault, kubeconfig isolado e MCPs.
 pub fn resolve_run_environment(
     state: &AppState,
     project_root: Option<&str>,
     default_mcps: Vec<McpServerConfig>,
     participating_agents: &[agork_core::Agent],
+    user_prompt: Option<&str>,
 ) -> Result<ResolvedRunEnvironment, ErroApp> {
     let Some(root) = project_root else {
         return Ok(ResolvedRunEnvironment {
@@ -224,8 +226,15 @@ pub fn resolve_run_environment(
             .map_err(|e| ErroApp::new("environments.load_failed", e.to_string()))?
     };
 
-    let Some(active) = envs.active() else {
+    let requested_in_prompt = user_prompt.and_then(|p| envs.find_mentioned_in_prompt(p));
+    let Some(active) = requested_in_prompt.or_else(|| envs.active()) else {
+        let environment_context = envs.available_environments_summary().map(|summary| {
+            format!(
+                "{summary}\n\nREGRA DE ISOLAMENTO DE AMBIENTE: Nenhum ambiente está ativo no momento. Se o usuário pedir para acessar ou verificar um ambiente listado acima, use APENAS as configurações isoladas daquele ambiente (nunca use credenciais, perfis ou kubeconfig locais do host como substituto)."
+            )
+        });
         return Ok(ResolvedRunEnvironment {
+            environment_context,
             mcp_servers: default_mcps,
             ..Default::default()
         });
@@ -327,6 +336,9 @@ pub fn resolve_run_environment(
     }
 
     let mut env_vars = active.env_vars.clone();
+    env_vars.insert("AGORK_ENV_ID".to_string(), active.id.clone());
+    env_vars.insert("AGORK_ENV_NAME".to_string(), active.name.clone());
+    env_vars.insert("AGORK_ENV_ISOLATED".to_string(), "1".to_string());
     let mut all_secret_bindings = active.secret_bindings.clone();
     let mut default_kube_context = active
         .kube_context
@@ -425,15 +437,41 @@ pub fn resolve_run_environment(
         if is_primary {
             match acc.provider {
                 agork_core::CloudProvider::Aws => {
-                    if let Some(p) = acc
-                        .profile
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
+                    env_vars
+                        .entry("AWS_SDK_LOAD_CONFIG".to_string())
+                        .or_insert_with(|| "1".to_string());
+                    if acc.auth_mode == agork_core::CloudAuthMode::Sso {
+                        if let Some(p) = acc
+                            .profile
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            env_vars
+                                .entry("AWS_PROFILE".to_string())
+                                .or_insert_with(|| p.to_string());
+                            env_vars
+                                .entry("AWS_DEFAULT_PROFILE".to_string())
+                                .or_insert_with(|| p.to_string());
+                        }
+                        // Evita herdar credenciais estáticas locais do host quando o ambiente usa SSO.
+                        if !all_secret_bindings.contains_key("AWS_ACCESS_KEY_ID") {
+                            env_vars.entry("AWS_ACCESS_KEY_ID".to_string()).or_default();
+                        }
+                        if !all_secret_bindings.contains_key("AWS_SECRET_ACCESS_KEY") {
+                            env_vars
+                                .entry("AWS_SECRET_ACCESS_KEY".to_string())
+                                .or_default();
+                        }
+                        if !all_secret_bindings.contains_key("AWS_SESSION_TOKEN") {
+                            env_vars.entry("AWS_SESSION_TOKEN".to_string()).or_default();
+                        }
+                    } else {
+                        // Modo credenciais/Vault: limpa AWS_PROFILE para não cair no perfil local do host.
+                        env_vars.entry("AWS_PROFILE".to_string()).or_default();
                         env_vars
-                            .entry("AWS_PROFILE".to_string())
-                            .or_insert_with(|| p.to_string());
+                            .entry("AWS_DEFAULT_PROFILE".to_string())
+                            .or_default();
                     }
                     if let Some(r) = acc
                         .region
@@ -443,6 +481,9 @@ pub fn resolve_run_environment(
                     {
                         env_vars
                             .entry("AWS_REGION".to_string())
+                            .or_insert_with(|| r.to_string());
+                        env_vars
+                            .entry("AWS_DEFAULT_REGION".to_string())
                             .or_insert_with(|| r.to_string());
                     }
                 }
@@ -542,8 +583,17 @@ pub fn resolve_run_environment(
         }
     }
 
+    if let Some(isolated_kubeconfig) =
+        crate::aws_sso::env_kubeconfig_path(&active.id).filter(|p| p.is_file())
+    {
+        env_vars
+            .entry("KUBECONFIG".to_string())
+            .or_insert_with(|| isolated_kubeconfig.to_string_lossy().to_string());
+    }
     if let Some(kube_ctx) = default_kube_context {
-        let _ = crate::aws_sso::kube_use_context(kube_ctx.clone());
+        if !env_vars.contains_key("KUBECONFIG") {
+            let _ = crate::aws_sso::kube_use_context(kube_ctx.clone());
+        }
         env_vars
             .entry("KUBE_CONTEXT".to_string())
             .or_insert(kube_ctx);
@@ -578,8 +628,17 @@ pub fn resolve_run_environment(
     };
 
     let mut harness_ctx = active.harness_context();
+    if let Some(kubeconfig_path) = env_vars.get("KUBECONFIG").filter(|s| !s.trim().is_empty()) {
+        harness_ctx.push_str(&format!(
+            "\nKubeconfig isolado do ambiente (KUBECONFIG): {kubeconfig_path}"
+        ));
+    }
+    if let Some(all_summary) = envs.available_environments_summary() {
+        harness_ctx.push_str("\n\n");
+        harness_ctx.push_str(&all_summary);
+    }
     harness_ctx.push_str(&format!(
-        "\n\nREGRA DE ISOLAMENTO DE AMBIENTE: Você está estritamente restrito ao ambiente '{}'. NUNCA acesse, consulte ou manipule contas, profiles, clusters, bancos ou credenciais de outros ambientes. Se precisar de qualquer ação ou informação em outro ambiente, solicite explicitamente ao agente responsável por aquele ambiente.",
+        "\n\nREGRA DE ISOLAMENTO DE AMBIENTE: Você está operando exclusivamente no ambiente '{}'. Utilize SOMENTE as variáveis, credenciais, perfis e kubeconfig injetados deste ambiente (`AGORK_ENV_NAME`, `AWS_PROFILE`, `KUBECONFIG`, `KUBE_CONTEXT`, etc.). NUNCA faça fallback para configurações ou credenciais locais do host (`~/.kube/config` padrão, perfil `default` do host, etc.) e NUNCA acesse contas, clusters ou bancos de outros ambientes. Se alguma credencial ou contexto do ambiente estiver ausente ou expirado, informe o erro claramente ao usuário.",
         active.name
     ));
     if !delegation_lines.is_empty() {

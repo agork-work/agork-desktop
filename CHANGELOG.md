@@ -4,6 +4,13 @@ Todas as alterações relevantes do **Agork Desktop** são registradas neste arq
 
 O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill/agork-workflow/SKILL.md`).
 
+## [v0.5.6] - 2026-12-28
+
+### Alterado
+- Adoção de layout em linhas retas (edge-to-edge com divisores de 1px) no Agork Desktop, removendo a separação em bolhas, os cantos arredondados específicos de Linux e as curvas das abas divididas para unificar a UI entre macOS, Linux e Windows (#58).
+- Separação visual do rail de ícones (`IconRail`) da barra lateral de projetos por contraste de cor (`--agork-rail-bg`), removendo a linha vertical divisória (#58).
+- Cabeçalho das threads unificado em uma única linha, reunindo título, informações de contexto e controles de maximizar/fechar diretamente na barra superior da thread (#58).
+
 ## [v0.5.5] - 2026-12-25
 
 ### Corrigido

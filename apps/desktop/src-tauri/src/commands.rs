@@ -70,27 +70,31 @@ pub fn load_chat_history() -> Result<serde_json::Value, ErroApp> {
 
 /// Persiste o histórico completo por gravação atômica para evitar arquivos parciais.
 #[tauri::command]
-pub fn save_chat_history(history: serde_json::Value) -> Result<(), ErroApp> {
+pub async fn save_chat_history(history: serde_json::Value) -> Result<(), ErroApp> {
     if !history.is_array() {
         return Err(ErroApp::new(
             "history.save_failed",
             "formato de histórico inválido",
         ));
     }
-    let Some(path) = arquivo_de_historico_de_chat() else {
-        return Err(ErroApp::new(
-            "history.save_failed",
-            "HOME não está definido",
-        ));
-    };
-    let parent = path
-        .parent()
-        .ok_or_else(|| ErroApp::new("history.save_failed", "caminho inválido"))?;
-    fs::create_dir_all(parent).map_err(erro_interno)?;
-    let temporary = parent.join("chat-history.json.tmp");
-    let bytes = serde_json::to_vec(&history).map_err(erro_interno)?;
-    fs::write(&temporary, bytes).map_err(erro_interno)?;
-    fs::rename(&temporary, &path).map_err(erro_interno)
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = arquivo_de_historico_de_chat() else {
+            return Err(ErroApp::new(
+                "history.save_failed",
+                "HOME não está definido",
+            ));
+        };
+        let parent = path
+            .parent()
+            .ok_or_else(|| ErroApp::new("history.save_failed", "caminho inválido"))?;
+        fs::create_dir_all(parent).map_err(erro_interno)?;
+        let temporary = parent.join("chat-history.json.tmp");
+        let bytes = serde_json::to_vec(&history).map_err(erro_interno)?;
+        fs::write(&temporary, bytes).map_err(erro_interno)?;
+        fs::rename(&temporary, &path).map_err(erro_interno)
+    })
+    .await
+    .map_err(erro_interno)?
 }
 
 fn arquivo_de_historico_de_projeto(root: &str) -> Option<PathBuf> {
@@ -123,27 +127,34 @@ pub fn load_project_messages(root: String) -> Result<serde_json::Value, ErroApp>
 
 /// Persiste o histórico de mensagens de um projeto por gravação atômica em `~/.agork/project-chats/`.
 #[tauri::command]
-pub fn save_project_messages(root: String, messages: serde_json::Value) -> Result<(), ErroApp> {
+pub async fn save_project_messages(
+    root: String,
+    messages: serde_json::Value,
+) -> Result<(), ErroApp> {
     if !messages.is_array() {
         return Err(ErroApp::new(
             "history.save_failed",
             "formato de histórico inválido",
         ));
     }
-    let Some(path) = arquivo_de_historico_de_projeto(&root) else {
-        return Err(ErroApp::new(
-            "history.save_failed",
-            "HOME não está definido",
-        ));
-    };
-    let parent = path
-        .parent()
-        .ok_or_else(|| ErroApp::new("history.save_failed", "caminho inválido"))?;
-    fs::create_dir_all(parent).map_err(erro_interno)?;
-    let temporary = path.with_extension("json.tmp");
-    let bytes = serde_json::to_vec(&messages).map_err(erro_interno)?;
-    fs::write(&temporary, bytes).map_err(erro_interno)?;
-    fs::rename(&temporary, &path).map_err(erro_interno)
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = arquivo_de_historico_de_projeto(&root) else {
+            return Err(ErroApp::new(
+                "history.save_failed",
+                "HOME não está definido",
+            ));
+        };
+        let parent = path
+            .parent()
+            .ok_or_else(|| ErroApp::new("history.save_failed", "caminho inválido"))?;
+        fs::create_dir_all(parent).map_err(erro_interno)?;
+        let temporary = path.with_extension("json.tmp");
+        let bytes = serde_json::to_vec(&messages).map_err(erro_interno)?;
+        fs::write(&temporary, bytes).map_err(erro_interno)?;
+        fs::rename(&temporary, &path).map_err(erro_interno)
+    })
+    .await
+    .map_err(erro_interno)?
 }
 
 /// Abre links web do chat no navegador padrão, limitando a entrada a HTTP/HTTPS.
@@ -2963,8 +2974,10 @@ pub fn list_project_images(state: State<'_, AppState>) -> Result<Vec<FileEntryDt
 }
 
 #[tauri::command]
-pub fn list_chat_images() -> Result<Vec<FileEntryDto>, ErroApp> {
-    files::listar_imagens_de_chat()
+pub async fn list_chat_images() -> Result<Vec<FileEntryDto>, ErroApp> {
+    tauri::async_runtime::spawn_blocking(files::listar_imagens_de_chat)
+        .await
+        .map_err(erro_interno)?
 }
 
 #[tauri::command]
@@ -4119,6 +4132,7 @@ pub fn start_run(
         project_root_str.as_deref(),
         default_mcps,
         &agentes,
+        Some(pedido.as_str()),
     )?;
     {
         let store = bloquear(&state.store)?;

@@ -787,14 +787,14 @@ export default function App() {
   // O localStorage permanece como cache rápido; o histórico autoritativo fica em ~/.agork.
   useEffect(() => {
     if (!historicoChatCarregado) return;
-    const historico = chats.map((chat) => ({ ...chat, messages: semImagensEmbutidas(chat.messages) }));
-    try {
-      localStorage.setItem("agork.chats", JSON.stringify(historico));
-    } catch (falha) {
-      console.warn("agork: não foi possível atualizar o cache local do histórico", falha);
-    }
     if (temporizadorHistorico.current) clearTimeout(temporizadorHistorico.current);
     temporizadorHistorico.current = setTimeout(() => {
+      const historico = chats.map((chat) => ({ ...chat, messages: semImagensEmbutidas(chat.messages) }));
+      try {
+        localStorage.setItem("agork.chats", JSON.stringify(historico));
+      } catch (falha) {
+        console.warn("agork: não foi possível atualizar o cache local do histórico", falha);
+      }
       salvarHistoricoEmFila.current = salvarHistoricoEmFila.current
         .catch(() => undefined)
         .then(() => salvarHistoricoChat(historico))
@@ -802,7 +802,10 @@ export default function App() {
           console.error("agork: não foi possível salvar o histórico de conversas no disco", failure);
           setErro({ code: "history.save_failed", params: {}, message: "Não foi possível salvar o histórico de conversas no disco." });
         });
-    }, 400);
+    }, 1000);
+    return () => {
+      if (temporizadorHistorico.current) clearTimeout(temporizadorHistorico.current);
+    };
   }, [chats, historicoChatCarregado]);
 
   useEffect(() => {
@@ -910,7 +913,7 @@ export default function App() {
       <PainelLateral
         key={`${painelAberto}:${projetoAtual?.root ?? "sem-projeto"}`}
         titulo={titulosPainel[painelAberto]}
-        ocultarCabecalho={painelAberto === "terminal" || painelAberto === "git" || painelAberto === "split"}
+        ocultarCabecalho={painelAberto === "terminal" || painelAberto === "git" || painelAberto === "split" || painelAberto === "thread"}
         onFechar={fecharPainel}
         maximizado={maximizado}
         onAlternarMaximizado={alternarMaximizado}
@@ -1019,7 +1022,7 @@ export default function App() {
               return [...outrasMensagens, ...threadAtualizada];
             });
           };
-          return <ChatCentral key={`thread:${threadSelecionadaId}`} compact threadViewId={threadSelecionadaId} externalRunning={threadStatusPorId[threadSelecionadaId] === "running"} projetoAtual={chatOnly ? null : projetoAtual} chatOnly={chatOnly} messages={mensagensDaThread} setMessages={atualizarThread} keepToolActivityInChat={preferencias.keepToolActivityInChat !== false} />;
+          return <ChatCentral key={`thread:${threadSelecionadaId}`} compact threadViewId={threadSelecionadaId} externalRunning={threadStatusPorId[threadSelecionadaId] === "running"} projetoAtual={chatOnly ? null : projetoAtual} chatOnly={chatOnly} messages={mensagensDaThread} setMessages={atualizarThread} keepToolActivityInChat={preferencias.keepToolActivityInChat !== false} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} />;
         })()}
       </PainelLateral>
       {!maximizado && (
@@ -1137,7 +1140,7 @@ export default function App() {
         console.error("agork: não foi possível salvar o histórico do projeto", failure);
         setErro({ code: "history.save_failed", params: {}, message: "Não foi possível salvar as mensagens do projeto neste dispositivo." });
       });
-    }, 400);
+    }, 1000);
     return () => {
       window.clearTimeout(timer);
     };
@@ -1695,9 +1698,7 @@ export default function App() {
             display: maximizado && painelAberto && !skillEditor ? "none" : "flex",
             flexDirection: "column",
             boxSizing: "border-box",
-            padding: skillEditor
-              ? "calc(var(--app-shell-header-offset, 52px) + var(--mantine-spacing-md)) var(--mantine-spacing-md) var(--mantine-spacing-md) 0"
-              : "var(--app-shell-header-offset, 52px) 0 0",
+            padding: "var(--app-shell-header-offset, 52px) 0 0",
           }}>
               {erro !== null && (
                 <Alert color="red" variant="light" withCloseButton onClose={() => setErro(null)} mb="sm">

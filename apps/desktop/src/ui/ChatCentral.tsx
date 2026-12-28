@@ -22,6 +22,8 @@ import {
   UnstyledButton,
 } from "@mantine/core";
 import {
+  IconArrowsMaximize,
+  IconArrowsMinimize,
   IconAt,
   IconCircleCheck,
   IconCheck,
@@ -112,6 +114,9 @@ interface Props {
   onAbrirGit?: () => void;
   sidebarAberta?: boolean;
   onExpandirSidebar?: () => void;
+  maximizado?: boolean;
+  onAlternarMaximizado?: () => void;
+  onFechar?: () => void;
 }
 
 interface PedidoEnfileirado {
@@ -674,7 +679,7 @@ interface AtividadeThreadSnapshot {
 
 const atividadePorThread = new Map<string, AtividadeThreadSnapshot>();
 
-export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOriginMessages, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, tasks = [], keepToolActivityInChat = true, splitAberto = false, onAlternarSplit, branchAtual = null, onAbrirGit, sidebarAberta = true, onExpandirSidebar }: Props) {
+export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOriginMessages, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, tasks = [], keepToolActivityInChat = true, splitAberto = false, onAlternarSplit, branchAtual = null, onAbrirGit, sidebarAberta = true, onExpandirSidebar, maximizado = false, onAlternarMaximizado, onFechar }: Props) {
   const t = useT();
   const textoDoErro = useTextoDoErro();
   // O ouvinte de eventos da execução é registrado uma vez; lê o tradutor atual por aqui.
@@ -1391,7 +1396,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
             frameDelta = window.setTimeout(() => {
               frameDelta = null;
               flushDeltas();
-            }, 80);
+            }, 120);
           }
         } else {
           flushDeltas(event.runId);
@@ -1877,12 +1882,27 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
     setSuggestion(token ? (token.trigger === "@" ? "file" : "skill") : null);
   }, [token]);
 
-  const fileMatches = projectFiles.filter((file) => file.path.toLowerCase().includes(token?.query.toLowerCase() ?? ""));
-  const skillMatches = skills.filter((skill) => skill.name.toLowerCase().includes(token?.query.toLowerCase() ?? ""));
-  const agentMatches = agents.filter((agent) => agent.issues.length === 0 && `${agent.name} ${agent.model}`.toLowerCase().includes(token?.query.toLowerCase() ?? ""));
-  const suggestionItems = suggestion === "file"
-    ? [...agentMatches.slice(0, 8).map((agent) => ({ key: `agent:${agent.id}`, label: agent.name, kind: "agent" as const, agentId: agent.id })), ...fileMatches.slice(0, 8).map((file) => ({ key: `file:${file.path}`, label: file.path, kind: "file" as const }))]
-    : skillMatches.slice(0, 8).map((skill) => ({ key: `skill:${skill.name}`, label: skill.name, kind: "skill" as const }));
+  const queryLower = token?.query.toLowerCase() ?? "";
+  const fileMatches = useMemo(
+    () => (suggestion === "file" ? projectFiles.filter((file) => file.path.toLowerCase().includes(queryLower)) : []),
+    [suggestion, projectFiles, queryLower],
+  );
+  const skillMatches = useMemo(
+    () => (suggestion === "skill" ? skills.filter((skill) => skill.name.toLowerCase().includes(queryLower)) : []),
+    [suggestion, skills, queryLower],
+  );
+  const agentMatches = useMemo(
+    () => (suggestion === "file" ? agents.filter((agent) => agent.issues.length === 0 && `${agent.name} ${agent.model}`.toLowerCase().includes(queryLower)) : []),
+    [suggestion, agents, queryLower],
+  );
+  const suggestionItems = useMemo(
+    () => (!suggestion
+      ? []
+      : suggestion === "file"
+        ? [...agentMatches.slice(0, 8).map((agent) => ({ key: `agent:${agent.id}`, label: agent.name, kind: "agent" as const, agentId: agent.id })), ...fileMatches.slice(0, 8).map((file) => ({ key: `file:${file.path}`, label: file.path, kind: "file" as const }))]
+        : skillMatches.slice(0, 8).map((skill) => ({ key: `skill:${skill.name}`, label: skill.name, kind: "skill" as const }))),
+    [suggestion, agentMatches, fileMatches, skillMatches],
+  );
 
   useEffect(() => setSuggestionIndex(0), [suggestion, token?.query]);
 
@@ -2962,7 +2982,9 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                   </ActionIcon>
                 </Tooltip>
               )}
-              {chatOnly || !projetoAtual ? (
+              {threadViewId ? (
+                <Text size="xs" fw={600} lh={1} truncate="end">{t("Thread")}</Text>
+              ) : chatOnly || !projetoAtual ? (
                 <Text size="xs" fw={600} lh={1} truncate="end">{t("Chat")}</Text>
               ) : (
                 <>
@@ -3153,6 +3175,27 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                   aria-pressed={splitAberto}
                 >
                   {splitAberto ? <IconLayoutSidebarRightCollapse size={16} stroke={1.6} /> : <IconLayoutSidebarRightExpand size={16} stroke={1.6} />}
+                </ActionIcon>
+              </Tooltip>
+            )}
+            {onAlternarMaximizado && (
+              <Tooltip label={maximizado ? t("Restaurar drawer") : t("Maximizar drawer")} withinPortal>
+                <ActionIcon
+                  variant={maximizado ? "light" : "subtle"}
+                  color={maximizado ? "blue" : "gray"}
+                  size="sm"
+                  aria-label={maximizado ? t("Restaurar drawer") : t("Maximizar drawer")}
+                  aria-pressed={maximizado}
+                  onClick={onAlternarMaximizado}
+                >
+                  {maximizado ? <IconArrowsMinimize size={16} stroke={1.6} /> : <IconArrowsMaximize size={16} stroke={1.6} />}
+                </ActionIcon>
+              </Tooltip>
+            )}
+            {onFechar && (
+              <Tooltip label={t("Fechar")} withinPortal>
+                <ActionIcon variant="subtle" color="gray" size="sm" aria-label={t("Fechar painel")} onClick={onFechar}>
+                  <IconX size={16} stroke={1.6} />
                 </ActionIcon>
               </Tooltip>
             )}
