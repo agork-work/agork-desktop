@@ -28,7 +28,7 @@ if [[ ! -d "$APP_DESKTOP/node_modules" ]]; then
     npm --prefix "$APP_DESKTOP" ci
 fi
 
-npm --prefix "$APP_DESKTOP" run tauri -- build --ci --bundles rpm
+npm --prefix "$APP_DESKTOP" run tauri -- build --ci --bundles rpm --config '{"bundle":{"createUpdaterArtifacts":false}}'
 
 shopt -s nullglob
 GERADOS=("$RAIZ"/target/release/bundle/rpm/*.rpm)
