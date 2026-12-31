@@ -1147,11 +1147,18 @@ export default function App() {
   }, [mensagensProjeto, projetoAtual?.root, projetoAtual?.kind, historicoProjetoCarregado]);
 
   useEffect(() => {
+    const projetosParaCarregar = projetos.filter(
+      (projeto) =>
+        projeto.kind !== "google-drive" &&
+        !mensagensProjetoPorRootRef.current.has(projeto.root),
+    );
+    if (projetosParaCarregar.length === 0) return;
+
     let ativo = true;
     void Promise.all(
-      projetos.map(async (projeto) => {
-        if (projeto.kind === "google-drive") return [projeto.root, [] as ProjectThreadItem[], [] as ChatMessage[]] as const;
+      projetosParaCarregar.map(async (projeto) => {
         const msgs = await carregarMensagensProjeto(projeto.root).catch(() => []);
+        mensagensProjetoPorRootRef.current.set(projeto.root, msgs);
         const threads: ProjectThreadItem[] = msgs
           .filter((msg) => msg.role === "user" && !msg.threadId && msg.id && msg.text.trim())
           .map((msg) => ({
@@ -1163,24 +1170,26 @@ export default function App() {
         return [projeto.root, threads, msgs] as const;
       }),
     ).then((pares) => {
-      if (!ativo) return;
+      if (!ativo || pares.length === 0) return;
       setThreadsPorProjeto((atual) => {
-        const carregadas = Object.fromEntries(pares.map(([root, threads]) => [root, threads]));
-        if (projetoAtual?.root && atual[projetoAtual.root]) {
-          carregadas[projetoAtual.root] = atual[projetoAtual.root];
+        const proximo = { ...atual };
+        for (const [root, threads] of pares) {
+          if (projetoAtualRef.current?.root === root && atual[root]) continue;
+          proximo[root] = threads;
         }
-        return carregadas;
+        return proximo;
       });
       setMensagensPorProjeto((atual) => {
-        const carregadas = Object.fromEntries(pares.map(([root, , msgs]) => [root, msgs]));
-        if (projetoAtual?.root && atual[projetoAtual.root]) {
-          carregadas[projetoAtual.root] = atual[projetoAtual.root];
+        const proximo = { ...atual };
+        for (const [root, , msgs] of pares) {
+          if (projetoAtualRef.current?.root === root && atual[root]) continue;
+          proximo[root] = msgs;
         }
-        return carregadas;
+        return proximo;
       });
     });
     return () => { ativo = false; };
-  }, [projetos, projetoAtual?.root]);
+  }, [projetos]);
 
   const renomearThread = (projeto: ProjectInfo, threadId: string, novoTitulo: string) => {
     const limpo = novoTitulo.trim();
@@ -1267,6 +1276,11 @@ export default function App() {
       setPainelAberto(null);
       return;
     }
+    if (projetoAtualRef.current?.root === projeto.root) {
+      setChatOnly(false);
+      setErro(null);
+      return;
+    }
     try {
       const aberto = await abrirProjetoPorCaminho(projeto.root);
       await ativarProjeto(aberto);
@@ -1277,6 +1291,7 @@ export default function App() {
 
   const aoCriar = async (projeto: ProjectInfo) => {
     await ativarProjeto(projeto);
+    await recarregarProjetos();
   };
 
   const ativarProjeto = async (projeto: ProjectInfo) => {
@@ -1288,7 +1303,6 @@ export default function App() {
     );
     setChatOnly(false);
     setErro(null);
-    await recarregarProjetos();
   };
 
   const abrirNovoProjeto = () => {
@@ -1384,7 +1398,7 @@ export default function App() {
       .catch(() => undefined);
     window.addEventListener("agork:skills-updated", carregarSkills);
     return () => window.removeEventListener("agork:skills-updated", carregarSkills);
-  }, [projetoAtual?.root]);
+  }, []);
 
   useEffect(() => {
     const criarProjeto = () => abrirNovoProjeto();

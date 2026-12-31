@@ -109,20 +109,24 @@ fn arquivo_de_historico_de_projeto(root: &str) -> Option<PathBuf> {
 
 /// Restaura do disco o histórico de mensagens de um projeto (compartilhado entre dev e produção).
 #[tauri::command]
-pub fn load_project_messages(root: String) -> Result<serde_json::Value, ErroApp> {
-    let Some(path) = arquivo_de_historico_de_projeto(&root) else {
-        return Err(ErroApp::new(
-            "history.load_failed",
-            "HOME não está definido",
-        ));
-    };
-    match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(erro_interno),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            Ok(serde_json::Value::Array(Vec::new()))
+pub async fn load_project_messages(root: String) -> Result<serde_json::Value, ErroApp> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = arquivo_de_historico_de_projeto(&root) else {
+            return Err(ErroApp::new(
+                "history.load_failed",
+                "HOME não está definido",
+            ));
+        };
+        match fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(erro_interno),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok(serde_json::Value::Array(Vec::new()))
+            }
+            Err(error) => Err(erro_interno(error)),
         }
-        Err(error) => Err(erro_interno(error)),
-    }
+    })
+    .await
+    .map_err(erro_interno)?
 }
 
 /// Persiste o histórico de mensagens de um projeto por gravação atômica em `~/.agork/project-chats/`.
@@ -3053,22 +3057,30 @@ fn registrar_recente(state: &AppState, info: &ProjectInfoDto) -> Result<(), Erro
 
 /// Projetos recentes que ainda existem no disco, do mais recente para o mais antigo.
 #[tauri::command]
-pub fn list_projects(state: State<'_, AppState>) -> Result<Vec<ProjectInfoDto>, ErroApp> {
-    let store = bloquear(&state.store)?;
-    let google_drive_enabled = store
-        .setting("plugins.google_drive.enabled")
-        .map_err(erro_interno)?
-        .is_some_and(|value| value == "true");
-    Ok(ler_recentes(&store)?
-        .into_iter()
-        .filter(|item| {
-            if item.kind == "google-drive" {
-                google_drive_enabled
-            } else {
-                Path::new(&item.root).is_dir()
-            }
-        })
-        .collect())
+pub async fn list_projects(state: State<'_, AppState>) -> Result<Vec<ProjectInfoDto>, ErroApp> {
+    let (google_drive_enabled, recentes) = {
+        let store = bloquear(&state.store)?;
+        let google_drive_enabled = store
+            .setting("plugins.google_drive.enabled")
+            .map_err(erro_interno)?
+            .is_some_and(|value| value == "true");
+        let recentes = ler_recentes(&store)?;
+        (google_drive_enabled, recentes)
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        recentes
+            .into_iter()
+            .filter(|item| {
+                if item.kind == "google-drive" {
+                    google_drive_enabled
+                } else {
+                    Path::new(&item.root).is_dir()
+                }
+            })
+            .collect()
+    })
+    .await
+    .map_err(erro_interno)
 }
 
 /// Remove um projeto da lista de recentes sem apagar os arquivos do disco.
@@ -3084,12 +3096,26 @@ pub fn remove_recent_project(state: State<'_, AppState>, path: String) -> Result
 }
 
 #[tauri::command]
-pub fn open_project(state: State<'_, AppState>, path: String) -> Result<ProjectInfoDto, ErroApp> {
-    let projeto = Project::open(Path::new(&path)).map_err(ErroApp::from)?;
+pub async fn open_project(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<ProjectInfoDto, ErroApp> {
+    let projeto = tauri::async_runtime::spawn_blocking(move || {
+        Project::open(Path::new(&path)).map_err(ErroApp::from)
+    })
+    .await
+    .map_err(erro_interno)??;
     let info = info_do_projeto(&projeto);
     registrar_recente(&state, &info)?;
-    preparar_troca_de_projeto(&state, &projeto)?;
+    let terminais = preparar_troca_de_projeto(&state, &projeto)?;
     *bloquear(&state.project)? = Some(projeto);
+    if !terminais.is_empty() {
+        tauri::async_runtime::spawn_blocking(move || {
+            for terminal in terminais {
+                terminal.encerrar();
+            }
+        });
+    }
     Ok(info)
 }
 
@@ -3102,24 +3128,33 @@ pub fn create_project(
     let projeto = Project::create(Path::new(&parent), &name).map_err(ErroApp::from)?;
     let info = info_do_projeto(&projeto);
     registrar_recente(&state, &info)?;
-    preparar_troca_de_projeto(&state, &projeto)?;
+    let terminais = preparar_troca_de_projeto(&state, &projeto)?;
     *bloquear(&state.project)? = Some(projeto);
+    if !terminais.is_empty() {
+        tauri::async_runtime::spawn_blocking(move || {
+            for terminal in terminais {
+                terminal.encerrar();
+            }
+        });
+    }
     Ok(info)
 }
 
 /// Cancela recursos que pertencem ao projeto anterior antes de ativar outro.
-fn preparar_troca_de_projeto(state: &AppState, proximo: &Project) -> Result<(), ErroApp> {
+fn preparar_troca_de_projeto(
+    state: &AppState,
+    proximo: &Project,
+) -> Result<Vec<crate::terminal::TerminalSession>, ErroApp> {
     let mudou = bloquear(&state.project)?
         .as_ref()
         .is_none_or(|atual| atual.root != proximo.root);
     if !mudou {
-        return Ok(());
+        return Ok(Vec::new());
     }
 
-    for terminal in std::mem::take(&mut *bloquear(&state.terminals)?).into_values() {
-        terminal.encerrar();
-    }
-    Ok(())
+    Ok(std::mem::take(&mut *bloquear(&state.terminals)?)
+        .into_values()
+        .collect())
 }
 
 /// Abre o seletor nativo de pasta. Roda como `async` para não bloquear a thread principal.
@@ -3315,27 +3350,31 @@ pub struct SkillFileDto {
 }
 
 #[tauri::command]
-pub fn list_skills() -> Result<Vec<SkillInfoDto>, ErroApp> {
-    let global = pasta_skills_global()?;
-    let skills = agork_core::skills::discover_skills(&global, None);
-    skills
-        .into_iter()
-        .map(|skill| {
-            let relative = skill.path.strip_prefix(&global).map_err(|_| {
-                ErroApp::new(
-                    "skill.invalid_path",
-                    "não foi possível resolver o caminho de uma skill global",
-                )
-            })?;
-            let path = format!("@skills/{}/SKILL.md", relative.to_string_lossy());
-            Ok(SkillInfoDto {
-                name: skill.name,
-                description: skill.description,
-                source: "global".into(),
-                path: Some(path),
+pub async fn list_skills() -> Result<Vec<SkillInfoDto>, ErroApp> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let global = pasta_skills_global()?;
+        let skills = agork_core::skills::discover_skills(&global, None);
+        skills
+            .into_iter()
+            .map(|skill| {
+                let relative = skill.path.strip_prefix(&global).map_err(|_| {
+                    ErroApp::new(
+                        "skill.invalid_path",
+                        "não foi possível resolver o caminho de uma skill global",
+                    )
+                })?;
+                let path = format!("@skills/{}/SKILL.md", relative.to_string_lossy());
+                Ok(SkillInfoDto {
+                    name: skill.name,
+                    description: skill.description,
+                    source: "global".into(),
+                    path: Some(path),
+                })
             })
-        })
-        .collect()
+            .collect()
+    })
+    .await
+    .map_err(erro_interno)?
 }
 
 #[derive(serde::Serialize)]
