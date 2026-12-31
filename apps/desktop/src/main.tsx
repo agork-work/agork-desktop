@@ -5,10 +5,9 @@ import "@mantine/core/styles.css";
 import "@mantine/spotlight/styles.css";
 import "./ui/themes.css";
 import App from "./App";
+import { plataforma } from "./ui/plataforma";
 
-if (typeof navigator !== "undefined" && /linux/i.test(navigator.userAgent)) {
-  document.documentElement.dataset.agorkPlatform = "linux";
-}
+document.documentElement.dataset.agorkPlatform = plataforma();
 
 window.addEventListener("contextmenu", (event) => {
   event.preventDefault();

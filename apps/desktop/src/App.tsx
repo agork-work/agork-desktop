@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type Dispatch, type KeyboardEvent, type PointerEvent, type SetStateAction } from "react";
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type KeyboardEvent, type PointerEvent, type SetStateAction } from "react";
 import { AppShell, Alert, Box } from "@mantine/core";
 import { Spotlight, type SpotlightActionGroupData } from "@mantine/spotlight";
 import { IconFolder, IconMessage, IconPuzzle, IconSearch } from "@tabler/icons-react";
@@ -19,7 +19,8 @@ import { sincronizarSkillsPadrao } from "./api/defaultSkills";
 import type { Profile, ProjectInfo, RunEvent, WorkflowTask } from "./api/types";
 import { BarraLateral, type ProjectThreadItem } from "./ui/BarraLateral";
 import { Cabecalho, type PainelId } from "./ui/Cabecalho";
-import { ICON_RAIL_WIDTH, IconRail } from "./ui/IconRail";
+import { ALTURA_BARRA_JANELA, BarraJanela } from "./ui/BarraJanela";
+import { plataforma } from "./ui/plataforma";
 import { SplitWorkspaceView } from "./ui/SplitWorkspaceView";
 import { PainelLateral } from "./ui/PainelLateral";
 import type { SkillSelection } from "./ui/SkillEditorWorkspace";
@@ -48,7 +49,8 @@ const InitialSetupWizard = lazy(() => import("./ui/InitialSetupWizard").then((mo
 const SettingsModal = lazy(() => import("./ui/SettingsModal").then((module) => ({ default: module.SettingsModal })));
 const ChatCentral = lazy(() => import("./ui/ChatCentral").then((module) => ({ default: module.ChatCentral })));
 
-const MIN_SIDEBAR_WIDTH = 180;
+// Cabe o cabeçalho da coluna ao lado dos botões nativos do macOS.
+const MIN_SIDEBAR_WIDTH = 220;
 const MAX_SIDEBAR_WIDTH = 480;
 const MIN_PANEL_WIDTH = 280;
 const MAX_PANEL_WIDTH = 1600;
@@ -86,7 +88,7 @@ function SidebarResizeHandle({
   };
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-    onResize(side === "left" ? event.clientX - ICON_RAIL_WIDTH : window.innerWidth - event.clientX);
+    onResize(side === "left" ? event.clientX : window.innerWidth - event.clientX);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
@@ -171,11 +173,19 @@ export default function App() {
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === ",") {
         event.preventDefault();
         abrirSettings();
+        return;
+      }
+      // No terminal, Ctrl+B pertence ao shell (é o prefixo do tmux).
+      const comando = plataforma() === "macos" ? event.metaKey : event.ctrlKey;
+      const noTerminal = event.target instanceof Element && event.target.closest(".xterm");
+      if (comando && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "b" && !noTerminal) {
+        event.preventDefault();
+        alternarSidebar();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [abrirSettings]);
+  }, [abrirSettings, alternarSidebar]);
   const [settingsInitialSection, setSettingsInitialSection] = useState<"mcp" | "tools" | "vault" | undefined>();
   // Agentes, papéis e ordem mudam nas configurações; o canvas recarrega quando ela fecha.
   const [versaoConfiguracoes, setVersaoConfiguracoes] = useState(0);
@@ -1445,55 +1455,122 @@ export default function App() {
     return () => { canceled = true; };
   }, [projetoAtual?.root]);
 
+  // Sair de qualquer tela cheia antes de navegar pela coluna lateral.
+  const sairDasTelas = () => {
+    if (settingsAberto) fecharSettings();
+    setInboxAtivo(false);
+    setWorkflowAtivo(false);
+    setSkillsAtivo(false);
+  };
+  const linux = plataforma() === "linux";
+  const colunaEsquerda = sidebarAberta && preferencias.sidebarSide === "left";
+  const colunaDireita = sidebarAberta && preferencias.sidebarSide === "right";
+  // A faixa só aparece quando nenhum cabeçalho de coluna dá conta da janela.
+  const mostrarBarraJanela = linux || !colunaEsquerda || (settingsAberto && plataforma() === "macos");
+  const propsSidebar = {
+    projetos,
+    chats,
+    chatAtualId,
+    projetoAtual,
+    threadsPorProjeto,
+    showCompletedThreads: preferencias.showCompletedThreadsInSidebar,
+    threadStatusPorId,
+    threadSelecionadaId: painelAberto === "thread" ? threadSelecionadaId : null,
+    busca: "",
+    onMudarModo: (chat: boolean) => {
+      sairDasTelas();
+      mudarModoChat(chat);
+    },
+    onAdicionar: () => {
+      sairDasTelas();
+      adicionarItem();
+    },
+    modoChatAtivo: chatOnly,
+    skillsAtivo: skillEditor !== null,
+    modulesAtivo: skillsAtivo,
+    skills: skillsLista,
+    skillSelecionadaPath: skillEditor?.path ?? null,
+    onAbrirSkills: () => {
+      if (settingsAberto) fecharSettings();
+      setInboxAtivo(false);
+      void abrirSkills();
+    },
+    onAbrirSkill: (skill: SkillInfo) => {
+      if (skill.path) editarSkill({ path: skill.path, name: skill.name });
+    },
+    workflowAtivo,
+    onAbrirWorkflow: () => {
+      sairDasTelas();
+      setWorkflowAtivo(true);
+      setSkillEditor(null);
+    },
+    inboxAtivo,
+    inboxNaoLidas: inboxItems.filter((item) => !item.read).length,
+    onAbrirInbox: () => {
+      sairDasTelas();
+      setInboxAtivo(true);
+      setSkillEditor(null);
+    },
+    inboxItems,
+    inboxSelecionadoId,
+    onSelecionarInboxItem: (item: InboxItem) => {
+      sairDasTelas();
+      setInboxSelecionadoId(item.id);
+      setInboxAtivo(true);
+      setSkillEditor(null);
+      if (!item.read) {
+        setInboxItems((atual) => atual.map((i) => (i.id === item.id ? { ...i, read: true } : i)));
+      }
+    },
+    onLimparInboxLidas: () => {
+      setInboxItems((atual) => {
+        const restantes = atual.filter((i) => !i.read);
+        setInboxSelecionadoId((selecionado) =>
+          selecionado && restantes.some((i) => i.id === selecionado) ? selecionado : null,
+        );
+        return restantes;
+      });
+    },
+    onAbrirProjeto: (projeto: ProjectInfo) => {
+      sairDasTelas();
+      if (painelAberto === "thread") {
+        setPainelAberto(null);
+        setMaximizado(false);
+      }
+      setThreadSelecionadaId(null);
+      void abrir(projeto);
+    },
+    onAbrirThread: (projeto: ProjectInfo, threadId: string) => {
+      sairDasTelas();
+      void abrirThreadDoProjeto(projeto, threadId);
+    },
+    onRenomearThread: renomearThread,
+    onAbrirChat: (chat: ChatSession) => {
+      sairDasTelas();
+      abrirChat(chat);
+    },
+    onExcluirChat: excluirChat,
+    onExcluirProjeto: (projeto: ProjectInfo) => void excluirProjeto(projeto),
+    onEditarProjeto: editarConfiguracaoProjeto,
+    settingsAtivo: settingsAberto,
+    onConfiguracoes: () => {
+      if (settingsAberto) fecharSettings();
+      else abrirSettings();
+    },
+    appVersion,
+    updateVersion,
+    onOpenUpdate: () => setUpdateModalOpen(true),
+    onMinimizarSidebar: alternarSidebar,
+    podeVoltar: navIndex > 0,
+    podeAvancar: navIndex < navHistory.length - 1,
+    onVoltar: voltarNavegacao,
+    onAvancar: avancarNavegacao,
+  };
+
   return (
     <I18nProvider language={preferencias.language}>
     <ConfirmacaoProvider>
       <SudoPrompt />
-    <IconRail
-      inboxAtivo={inboxAtivo}
-      inboxUnreadCount={inboxItems.filter((item) => !item.read).length}
-      modoChatAtivo={chatOnly}
-      workflowAtivo={workflowAtivo}
-      skillsAtivo={skillsAtivo}
-      settingsAtivo={settingsAberto}
-      sidebarAberta={sidebarAberta}
-      onAlternarSidebar={alternarSidebar}
-      onAbrirInbox={() => {
-        if (settingsAberto) fecharSettings();
-        setInboxAtivo(true);
-        setWorkflowAtivo(false);
-        setSkillsAtivo(false);
-        setSkillEditor(null);
-      }}
-      onMudarModo={(chat) => {
-        if (settingsAberto) fecharSettings();
-        setInboxAtivo(false);
-        setWorkflowAtivo(false);
-        setSkillsAtivo(false);
-        setSkillEditor(null);
-        mudarModoChat(chat);
-      }}
-      onAbrirWorkflow={() => {
-        if (settingsAberto) fecharSettings();
-        setInboxAtivo(false);
-        setWorkflowAtivo(true);
-        setSkillsAtivo(false);
-        setSkillEditor(null);
-      }}
-      onAbrirSkills={() => {
-        if (settingsAberto) fecharSettings();
-        setInboxAtivo(false);
-        setWorkflowAtivo(false);
-        void abrirSkills();
-      }}
-      onConfiguracoes={() => {
-        if (settingsAberto) fecharSettings();
-        else abrirSettings();
-      }}
-      appVersion={appVersion}
-      updateVersion={updateVersion}
-      onOpenUpdate={() => setUpdateModalOpen(true)}
-    />
     <UpdateModal
       opened={updateModalOpen}
       onClose={() => setUpdateModalOpen(false)}
@@ -1505,7 +1582,7 @@ export default function App() {
       onCheckAgain={() => verificarAtualizacao()}
     />
     <AppShell
-      className="agork-shell-with-rail"
+      className="agork-shell"
       layout="alt"
       transitionDuration={240}
       transitionTimingFunction="cubic-bezier(0.22, 1, 0.36, 1)"
@@ -1514,25 +1591,36 @@ export default function App() {
         width: preferencias.sidebarWidth,
         breakpoint: 0,
         collapsed: {
-          desktop: skillsAtivo || workflowAtivo || !sidebarAberta || preferencias.sidebarSide !== "left",
-          mobile: skillsAtivo || workflowAtivo || !sidebarAberta || preferencias.sidebarSide !== "left",
+          desktop: !sidebarAberta || preferencias.sidebarSide !== "left",
+          mobile: !sidebarAberta || preferencias.sidebarSide !== "left",
         },
       }}
       aside={{
         width: preferencias.sidebarWidth,
         breakpoint: 0,
         collapsed: {
-          desktop: skillsAtivo || !sidebarAberta || preferencias.sidebarSide !== "right",
-          mobile: skillsAtivo || !sidebarAberta || preferencias.sidebarSide !== "right",
+          desktop: !sidebarAberta || preferencias.sidebarSide !== "right",
+          mobile: !sidebarAberta || preferencias.sidebarSide !== "right",
         },
       }}
       data-agork-theme={preferencias.theme}
-      style={{ fontFamily: "var(--agork-font-family)", fontSize: "var(--agork-font-size)" }}
+      style={{
+        fontFamily: "var(--agork-font-family)",
+        fontSize: "var(--agork-font-size)",
+        "--agork-titlebar-height": `${mostrarBarraJanela ? ALTURA_BARRA_JANELA : 0}px`,
+      } as CSSProperties}
     >
+      {mostrarBarraJanela && (
+        <BarraJanela
+          esquerda={colunaEsquerda && !settingsAberto ? preferencias.sidebarWidth : 0}
+          direita={colunaDireita && !settingsAberto ? preferencias.sidebarWidth : 0}
+          controles={linux && !(colunaDireita && !settingsAberto)}
+          onExpandirSidebar={!sidebarAberta && !settingsAberto ? alternarSidebar : undefined}
+        />
+      )}
       <AppShell.Header inert={!skillEditor}>
         <Cabecalho
-          sidebarAberta={sidebarAberta}
-          ocultarToggleSidebar={workflowAtivo || skillsAtivo}
+          sidebarAberta
           sidebarSide={preferencias.sidebarSide}
           onAlternarSidebar={alternarSidebar}
           podeVoltar={navIndex > 0}
@@ -1555,70 +1643,8 @@ export default function App() {
         />
       </AppShell.Header>
 
-      <AppShell.Navbar inert={skillsAtivo || workflowAtivo || !sidebarAberta || preferencias.sidebarSide !== "left"} pt="md" pb="md" pl={8} pr={4} bg="var(--agork-sidebar-bg)">
-        <BarraLateral
-          projetos={projetos}
-          chats={chats}
-          chatAtualId={chatAtualId}
-          projetoAtual={projetoAtual}
-          threadsPorProjeto={threadsPorProjeto}
-          showCompletedThreads={preferencias.showCompletedThreadsInSidebar}
-          threadStatusPorId={threadStatusPorId}
-          threadSelecionadaId={painelAberto === "thread" ? threadSelecionadaId : null}
-          busca=""
-          onMudarModo={mudarModoChat}
-          onAdicionar={adicionarItem}
-          modoChatAtivo={chatOnly}
-          skillsAtivo={skillEditor !== null}
-          skills={skillsLista}
-          skillSelecionadaPath={skillEditor?.path ?? null}
-          onAbrirSkills={() => void abrirSkills()}
-          onAbrirSkill={(skill) => {
-            if (skill.path) editarSkill({ path: skill.path, name: skill.name });
-          }}
-          inboxAtivo={inboxAtivo}
-          inboxItems={inboxItems}
-          inboxSelecionadoId={inboxSelecionadoId}
-          onSelecionarInboxItem={(item) => {
-            setInboxSelecionadoId(item.id);
-            setInboxAtivo(true);
-            setWorkflowAtivo(false);
-            setSkillsAtivo(false);
-            setSkillEditor(null);
-            if (!item.read) {
-              setInboxItems((atual) => atual.map((i) => (i.id === item.id ? { ...i, read: true } : i)));
-            }
-          }}
-          onLimparInboxLidas={() => {
-            setInboxItems((atual) => {
-              const restantes = atual.filter((i) => !i.read);
-              setInboxSelecionadoId((selecionado) =>
-                selecionado && restantes.some((i) => i.id === selecionado) ? selecionado : null,
-              );
-              return restantes;
-            });
-          }}
-          onAbrirProjeto={(projeto) => {
-            if (painelAberto === "thread") {
-              setPainelAberto(null);
-              setMaximizado(false);
-            }
-            setThreadSelecionadaId(null);
-            void abrir(projeto);
-          }}
-          onAbrirThread={(projeto, threadId) => void abrirThreadDoProjeto(projeto, threadId)}
-          onRenomearThread={renomearThread}
-          onAbrirChat={abrirChat}
-          onExcluirChat={excluirChat}
-          onExcluirProjeto={(projeto) => void excluirProjeto(projeto)}
-          onEditarProjeto={editarConfiguracaoProjeto}
-          onConfiguracoes={abrirSettings}
-          onMinimizarSidebar={alternarSidebar}
-          podeVoltar={navIndex > 0}
-          podeAvancar={navIndex < navHistory.length - 1}
-          onVoltar={voltarNavegacao}
-          onAvancar={avancarNavegacao}
-        />
+      <AppShell.Navbar inert={!sidebarAberta || preferencias.sidebarSide !== "left"} pt="md" pb="md" pl={8} pr={4} bg="var(--agork-sidebar-bg)">
+        <BarraLateral {...propsSidebar} controlesJanela={false} />
         {sidebarAberta && (
           <SidebarResizeHandle
             side="left"
@@ -1629,69 +1655,8 @@ export default function App() {
       </AppShell.Navbar>
 
       {preferencias.sidebarSide === "right" && (
-        <AppShell.Aside inert={skillsAtivo || !sidebarAberta} pt="md" pb="md" pl={4} pr={8} bg="var(--agork-sidebar-bg)">
-          <BarraLateral
-            projetos={projetos}
-            chats={chats}
-            chatAtualId={chatAtualId}
-            projetoAtual={projetoAtual}
-            threadsPorProjeto={threadsPorProjeto}
-          showCompletedThreads={preferencias.showCompletedThreadsInSidebar}
-            threadStatusPorId={threadStatusPorId}
-            threadSelecionadaId={painelAberto === "thread" ? threadSelecionadaId : null}
-            busca=""
-            onMudarModo={mudarModoChat}
-            onAdicionar={adicionarItem}
-            modoChatAtivo={chatOnly}
-          skillsAtivo={skillEditor !== null}
-          skills={skillsLista}
-          skillSelecionadaPath={skillEditor?.path ?? null}
-          onAbrirSkills={() => void abrirSkills()}
-          onAbrirSkill={(skill) => {
-            if (skill.path) editarSkill({ path: skill.path, name: skill.name });
-          }}
-          inboxAtivo={inboxAtivo}
-          inboxItems={inboxItems}
-          inboxSelecionadoId={inboxSelecionadoId}
-          onSelecionarInboxItem={(item) => {
-            setInboxSelecionadoId(item.id);
-            setInboxAtivo(true);
-            setWorkflowAtivo(false);
-            setSkillsAtivo(false);
-            setSkillEditor(null);
-            if (!item.read) {
-              setInboxItems((atual) => atual.map((i) => (i.id === item.id ? { ...i, read: true } : i)));
-            }
-          }}
-          onLimparInboxLidas={() => {
-            setInboxItems((atual) => {
-              const restantes = atual.filter((i) => !i.read);
-              setInboxSelecionadoId((selecionado) =>
-                selecionado && restantes.some((i) => i.id === selecionado) ? selecionado : null,
-              );
-              return restantes;
-            });
-          }}
-            onAbrirProjeto={(projeto) => {
-              if (painelAberto === "thread") {
-                setPainelAberto(null);
-                setMaximizado(false);
-              }
-              setThreadSelecionadaId(null);
-              void abrir(projeto);
-            }}
-            onAbrirThread={(projeto, threadId) => void abrirThreadDoProjeto(projeto, threadId)}
-          onRenomearThread={renomearThread}
-            onAbrirChat={abrirChat}
-            onExcluirChat={excluirChat}
-            onExcluirProjeto={(projeto) => void excluirProjeto(projeto)}
-            onConfiguracoes={abrirSettings}
-            onMinimizarSidebar={alternarSidebar}
-            podeVoltar={navIndex > 0}
-            podeAvancar={navIndex < navHistory.length - 1}
-            onVoltar={voltarNavegacao}
-            onAvancar={avancarNavegacao}
-          />
+        <AppShell.Aside inert={!sidebarAberta} pt="md" pb="md" pl={4} pr={8} bg="var(--agork-sidebar-bg)">
+          <BarraLateral {...propsSidebar} ladoDireito controlesJanela={linux && !settingsAberto} />
           <SidebarResizeHandle
             side="right"
             width={preferencias.sidebarWidth}
@@ -1700,7 +1665,7 @@ export default function App() {
         </AppShell.Aside>
       )}
 
-      <AppShell.Main pt={0} pb={0} style={{ position: "relative", height: "100dvh", minHeight: 0, overflow: "hidden" }}>
+      <AppShell.Main pt="var(--agork-titlebar-height)" pb={0} style={{ position: "relative", height: "100dvh", boxSizing: "border-box", minHeight: 0, overflow: "hidden" }}>
         <Suspense fallback={null}>
         <Box className={`app-content-frame${painelAberto && !skillEditor ? ` app-content-frame--panel-${ladoPainel}${maximizado ? " app-content-frame--maximized" : ""}${painelAberto === "terminal" || painelAberto === "thread" || painelAberto === "git" || painelAberto === "tasks" || painelAberto === "split" ? " app-content-frame--terminal" : ""}` : ""}`} style={{ position: "relative", width: "100%", height: "100%", minWidth: 0, minHeight: 0 }}>
           <Box className={`workspace-main${painelAberto && !skillEditor && !maximizado ? " workspace-main--split" : ""}`} style={{
@@ -1792,8 +1757,6 @@ export default function App() {
                   onAlternarSplit={() => alternarPainel("split")}
                   branchAtual={chatOnly ? null : branchAtual}
                   onAbrirGit={chatOnly ? undefined : () => alternarPainel("git")}
-                  sidebarAberta={sidebarAberta}
-                  onExpandirSidebar={alternarSidebar}
                 />
               </Box>
               {inboxAtivo || workflowAtivo ? null : skillsAtivo ? (
