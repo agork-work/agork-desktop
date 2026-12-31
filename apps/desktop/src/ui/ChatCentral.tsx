@@ -929,8 +929,10 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
       requestAnimationFrame(() => {
         viewport.scrollTop = viewport.scrollHeight;
       });
+    } else {
+      // scrollIntoView força layout síncrono; só é usado quando não há viewport.
+      fimDoHistorico.current?.scrollIntoView({ block: "end" });
     }
-    fimDoHistorico.current?.scrollIntoView({ block: "end" });
   }, [messages, running, atividadeExecucao, arquivosEmEdicao, pendingPlan, threadViewId]);
   useEffect(() => {
     const onInboxDecision = (event: Event) => {
@@ -1177,6 +1179,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
         : agruparThreads(messages),
     [disableThreads, messages],
   );
+  const indicePorMensagem = useMemo(() => new Map(messages.map((message, index) => [message, index])), [messages]);
   const threadAberta = useMemo(() => threads.find((thread) => thread.id === threadAbertaId), [threads, threadAbertaId]);
   const alteracoesRecentes = useMemo(
     () => [...messages].reverse().flatMap((message) => message.changes?.map((change) => ({ change, threadId: message.threadId ?? message.id })) ?? []),
@@ -3236,7 +3239,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                 ? messages
                     .map((message, index) => ({ thread: { id: message.threadId ?? message.id ?? `msg-${index}`, messages: [message] }, message, index }))
                     .filter(({ message }) => Boolean(message.contextBoundary || message.developmentBatch) || message.role !== "assistant" || Boolean(message.text.trim() || message.tools?.length || message.images?.length || message.changes?.length))
-                : threads.map((thread) => ({ thread, message: thread.messages[0], index: messages.indexOf(thread.messages[0]) }));
+                : threads.map((thread) => ({ thread, message: thread.messages[0], index: indicePorMensagem.get(thread.messages[0]) ?? -1 }));
               const hiddenCount = Math.max(0, allItems.length - visibleHistoryCount);
               const visibleItems = hiddenCount > 0 ? allItems.slice(-visibleHistoryCount) : allItems;
               return (

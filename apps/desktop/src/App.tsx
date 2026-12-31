@@ -1041,9 +1041,19 @@ export default function App() {
     </Box>
   );
 
+  // Arrastar o divisor muda a largura a cada pixel: a gravação fica agendada para não
+  // disparar IPC e escrita em localStorage em cada movimento do mouse.
   useEffect(() => {
-    localStorage.setItem("agork.preferences", JSON.stringify(preferencias));
-    void invoke("cache_editor_preferences", { preferences: preferencias }).catch(() => {});
+    const temporizador = window.setTimeout(() => {
+      localStorage.setItem("agork.preferences", JSON.stringify(preferencias));
+      void invoke("cache_editor_preferences", { preferences: preferencias }).catch(() => {});
+      window.dispatchEvent(new Event("agork:preferences-updated"));
+    }, 300);
+    return () => window.clearTimeout(temporizador);
+  }, [preferencias]);
+
+  // Tema e fontes são aplicados só quando mudam, não a cada ajuste de largura.
+  useEffect(() => {
     const theme = preferencias.theme as AppTheme;
     const colorScheme = theme === "default" ? "auto" : theme.endsWith("dark") || theme === "dark" || theme === "sublime-mariana" ? "dark" : "light";
     setColorScheme(colorScheme);
@@ -1057,8 +1067,7 @@ export default function App() {
     document.documentElement.style.setProperty("--mantine-font-size-lg", `${Math.round(baseSize * 1.15)}px`);
     document.documentElement.style.setProperty("--agork-terminal-font", `\"${preferencias.terminalFont}\", monospace`);
     document.documentElement.style.setProperty("--agork-terminal-font-size", `${preferencias.terminalFontSize}px`);
-    window.dispatchEvent(new Event("agork:preferences-updated"));
-  }, [preferencias, setColorScheme]);
+  }, [preferencias.theme, preferencias.appFont, preferencias.appFontSize, preferencias.terminalFont, preferencias.terminalFontSize, setColorScheme]);
 
   useEffect(() => {
     if (!chatOnly || !painelAberto || painelAberto === "thread") return;

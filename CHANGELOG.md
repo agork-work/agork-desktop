@@ -12,6 +12,7 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 - 76 ícones e 20 cores para representar o projeto (#118).
 
 ### Alterado
+- Menos travamentos ao redimensionar o divisor e durante o streaming do chat: preferências gravadas com atraso e rolagem sem layout síncrono (#126).
 - A barra de ícones deu lugar a uma coluna lateral única: Caixa de entrada, Workflow e Módulos no topo, seletor Chat/Código, e Configurações e versão no rodapé. A coluna continua visível em Workflow e Módulos.
 - Botões de janela separados da navegação: no Linux há minimizar, maximizar e fechar à direita; no macOS o espaço dos botões nativos acompanha a coluna.
 - macOS e Windows: recolher a coluna não cria mais uma faixa no topo; o botão de reabrir fica na linha do cabeçalho, alinhado aos botões nativos.
