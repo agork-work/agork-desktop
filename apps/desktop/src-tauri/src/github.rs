@@ -22,7 +22,7 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
-fn token_key_for_project(project_path: Option<&str>) -> String {
+pub(crate) fn token_key_for_project(project_path: Option<&str>) -> String {
     let Some(raw) = project_path else {
         return SECRET_TOKEN_KEY.to_string();
     };
@@ -335,6 +335,14 @@ fn resolve_repo_dir(
     else {
         return Ok(root);
     };
+    let contexto = bloquear(&state.project)?.as_ref().is_some_and(|projeto| {
+        std::path::Path::new(rel)
+            .canonicalize()
+            .is_ok_and(|caminho| caminho.is_absolute() && projeto.contains(&caminho))
+    });
+    if contexto && std::path::Path::new(rel).is_absolute() {
+        return Ok(rel.into());
+    }
     if rel.contains("..") || std::path::Path::new(rel).is_absolute() {
         return Err(ErroApp::new(
             "github",
@@ -470,12 +478,192 @@ fn scan_git_repos(
 }
 
 #[tauri::command]
-pub fn github_list_subrepos(state: State<'_, AppState>) -> Result<Vec<GitSubRepoDto>, ErroApp> {
+pub async fn github_list_subrepos(
+    state: State<'_, AppState>,
+) -> Result<Vec<GitSubRepoDto>, ErroApp> {
     let root = resolve_repo_dir(&state, None)?;
-    let mut repos = Vec::new();
-    scan_git_repos(&root, &root, 3, &mut repos);
-    repos.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(repos)
+    let directories = bloquear(&state.project)?
+        .as_ref()
+        .map(|projeto| projeto.directories.clone())
+        .unwrap_or_default();
+    // Um contexto com a org inteira roda o Git dezenas de vezes: fora da thread da janela.
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut repos = Vec::new();
+        scan_git_repos(&root, &root, 3, &mut repos);
+        repos.sort_by(|a, b| a.path.cmp(&b.path));
+        for directory in directories {
+            let mut extras = Vec::new();
+            scan_git_repos(&directory, &directory, 3, &mut extras);
+            for repo in &mut extras {
+                let path = if repo.path == "." {
+                    directory.clone()
+                } else {
+                    directory.join(&repo.path)
+                };
+                repo.path = path.display().to_string();
+            }
+            extras.sort_by(|a, b| a.path.cmp(&b.path));
+            repos.extend(extras);
+        }
+        repos
+    })
+    .await
+    .map_err(ErroApp::interno)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubOwnerDto {
+    pub login: String,
+    /// `"user"` ou `"organization"`.
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubOwnerRepoDto {
+    pub full_name: String,
+    pub private: bool,
+    pub archived: bool,
+    pub size_kb: u64,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GhOwnerRepo {
+    full_name: String,
+    #[serde(default)]
+    private: bool,
+    #[serde(default)]
+    archived: bool,
+    #[serde(default)]
+    size: u64,
+    description: Option<String>,
+}
+
+fn project_token(state: &AppState, project_path: Option<String>) -> Result<String, ErroApp> {
+    let path = resolve_project_path(state, project_path);
+    get_api_key(&token_key_for_project(path.as_deref()))
+        .ok()
+        .map(|token| token.trim().to_owned())
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| {
+            ErroApp::new(
+                "github.not_connected",
+                "Conecte uma conta do GitHub para ver os repositórios.",
+            )
+        })
+}
+
+const PER_PAGE: usize = 100;
+/// Trava contra laço infinito; 100 páginas são 10 mil repositórios.
+const MAX_PAGES: usize = 100;
+
+async fn fetch_pages<T: serde::de::DeserializeOwned>(
+    token: &str,
+    url: &str,
+    query: &[(&str, &str)],
+) -> Result<Vec<T>, ErroApp> {
+    let client = http_client()?;
+    let mut items = Vec::new();
+    for page in 1..=MAX_PAGES {
+        let resp = client
+            .get(url)
+            .query(query)
+            .query(&[("per_page", PER_PAGE), ("page", page)])
+            .header("Accept", "application/vnd.github+json")
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|e| ErroApp::interno(format!("erro de conexão com o GitHub: {e}")))?;
+        let status = resp.status();
+        if status.as_u16() == 403 {
+            return Err(ErroApp::new(
+                "github.forbidden",
+                "O GitHub recusou o acesso. A organização pode exigir que você autorize o Agork.",
+            ));
+        }
+        if !status.is_success() {
+            return Err(ErroApp::new(
+                "github.request_failed",
+                format!("O GitHub respondeu com erro (HTTP {}).", status.as_u16()),
+            )
+            .param("status", status.as_u16()));
+        }
+        let batch = resp
+            .json::<Vec<T>>()
+            .await
+            .map_err(|e| ErroApp::interno(format!("resposta inválida do GitHub: {e}")))?;
+        let last = batch.len() < PER_PAGE;
+        items.extend(batch);
+        if last {
+            break;
+        }
+    }
+    Ok(items)
+}
+
+/// A conta conectada e as organizações dela.
+#[tauri::command]
+pub async fn github_list_owners(
+    state: State<'_, AppState>,
+    project_path: Option<String>,
+) -> Result<Vec<GitHubOwnerDto>, ErroApp> {
+    let token = project_token(&state, project_path)?;
+    let user = fetch_user(&token).await?;
+    let orgs: Vec<GhSimpleUser> =
+        fetch_pages(&token, "https://api.github.com/user/orgs", &[]).await?;
+    let mut owners = vec![GitHubOwnerDto {
+        login: user.login,
+        kind: "user".to_owned(),
+    }];
+    owners.extend(orgs.into_iter().map(|org| GitHubOwnerDto {
+        login: org.login,
+        kind: "organization".to_owned(),
+    }));
+    Ok(owners)
+}
+
+/// Todos os repositórios de uma organização, ou os da própria conta.
+#[tauri::command]
+pub async fn github_list_owner_repos(
+    state: State<'_, AppState>,
+    project_path: Option<String>,
+    owner: String,
+    kind: String,
+) -> Result<Vec<GitHubOwnerRepoDto>, ErroApp> {
+    let token = project_token(&state, project_path)?;
+    let repos: Vec<GhOwnerRepo> = if kind == "organization" {
+        if !crate::project_setup::nome_github_valido(&owner) {
+            return Err(ErroApp::new(
+                "github.owner_invalid",
+                "organização do GitHub inválida",
+            ));
+        }
+        fetch_pages(
+            &token,
+            &format!("https://api.github.com/orgs/{owner}/repos"),
+            &[("type", "all"), ("sort", "full_name")],
+        )
+        .await?
+    } else {
+        fetch_pages(
+            &token,
+            "https://api.github.com/user/repos",
+            &[("affiliation", "owner,collaborator"), ("sort", "full_name")],
+        )
+        .await?
+    };
+    Ok(repos
+        .into_iter()
+        .map(|repo| GitHubOwnerRepoDto {
+            full_name: repo.full_name,
+            private: repo.private,
+            archived: repo.archived,
+            size_kb: repo.size,
+            description: repo.description,
+        })
+        .collect())
 }
 
 #[tauri::command]

@@ -12,6 +12,7 @@ pub mod files;
 pub mod github;
 pub mod local_sessions;
 pub mod os_notify;
+pub mod project_setup;
 pub mod run;
 pub mod skills_marketplace;
 pub mod skills_security;

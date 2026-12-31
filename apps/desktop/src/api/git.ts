@@ -34,6 +34,19 @@ export interface GitHubRepository {
   latestTag?: string | null;
 }
 
+export interface GitHubOwner {
+  login: string;
+  kind: "user" | "organization";
+}
+
+export interface GitHubOwnerRepo {
+  fullName: string;
+  private: boolean;
+  archived: boolean;
+  sizeKb: number;
+  description: string | null;
+}
+
 export interface GitHubAppStatus {
   connected: boolean;
   login: string | null;
@@ -164,6 +177,10 @@ export const carregarPainelGitHub = (subrepoPath?: string) =>
 export const listarSubRepositoriosGit = () => invoke<GitSubRepo[]>("github_list_subrepos");
 export const statusGitHubApp = (projectPath?: string | null) =>
   invoke<GitHubAppStatus>("github_app_status", { projectPath: projectPath?.trim() || null });
+export const listarDonosGitHub = (projectPath: string) =>
+  invoke<GitHubOwner[]>("github_list_owners", { projectPath });
+export const listarRepositoriosDoDono = (projectPath: string, owner: GitHubOwner) =>
+  invoke<GitHubOwnerRepo[]>("github_list_owner_repos", { projectPath, owner: owner.login, kind: owner.kind });
 export const salvarTokenGitHubApp = (token: string, projectPath?: string | null) =>
   invoke<GitHubAppStatus>("github_app_save_token", { token, projectPath: projectPath?.trim() || null });
 export const iniciarDeviceFlowGitHub = (clientId: string) => invoke<GitHubDeviceFlowStart>("github_app_start_device_flow", { clientId });

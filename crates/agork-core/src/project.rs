@@ -19,6 +19,11 @@ pub struct Project {
     pub git_config: Option<ProjectGitConfig>,
     /// Preferências visuais locais do projeto.
     pub appearance: Option<ProjectAppearance>,
+    /// O que o projeto é, nas palavras do usuário. Vai para o contexto dos agentes.
+    pub description: Option<String>,
+    /// Pastas do contexto fora da raiz (caminhos canônicos). Ficam no banco do app, nunca em
+    /// `.agork/`: um repositório clonado não pode dar aos agentes acesso a outras pastas.
+    pub directories: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
@@ -26,7 +31,6 @@ pub struct Project {
 pub struct ProjectAppearance {
     pub icon: String,
     pub color: String,
-    pub chat_theme: bool,
     #[serde(default)]
     pub display_name: Option<String>,
 }
@@ -98,6 +102,8 @@ impl Project {
             root,
             git_config,
             appearance,
+            description: None,
+            directories: Vec::new(),
         })
     }
 
@@ -121,6 +127,8 @@ impl Project {
             root,
             git_config,
             appearance,
+            description: None,
+            directories: Vec::new(),
         })
     }
 
@@ -175,21 +183,46 @@ impl Project {
     }
 
     /// Converte um caminho relativo ao projeto em caminho absoluto, recusando qualquer
-    /// caminho que saia da raiz.
+    /// caminho que saia da raiz. Caminhos absolutos só valem dentro de uma pasta do contexto.
     pub fn resolve(&self, relative: &str) -> Result<PathBuf, ProjectError> {
+        let outside = || ProjectError::OutsideProject(relative.to_string());
         let path = Path::new(relative);
-        let mut resolved = self.root.clone();
-        for component in path.components() {
+        let (base, rest) = match self
+            .directories
+            .iter()
+            .find_map(|directory| Some((directory, path.strip_prefix(directory).ok()?)))
+        {
+            Some((directory, rest)) => (directory, rest),
+            None => (&self.root, path),
+        };
+        let mut resolved = base.clone();
+        for component in rest.components() {
             match component {
                 Component::Normal(part) => resolved.push(part),
                 Component::CurDir => {}
-                _ => return Err(ProjectError::OutsideProject(relative.to_string())),
+                _ => return Err(outside()),
             }
         }
-        if resolved == self.root {
-            return Err(ProjectError::OutsideProject(relative.to_string()));
+        if &resolved == base {
+            return Err(outside());
         }
         Ok(resolved)
+    }
+
+    /// Pasta do contexto cujo caminho é exatamente `path`.
+    pub fn context_directory(&self, path: &str) -> Option<&PathBuf> {
+        self.directories
+            .iter()
+            .find(|directory| directory.as_path() == Path::new(path))
+    }
+
+    /// Diz se um caminho canônico está na raiz ou em uma pasta do contexto.
+    pub fn contains(&self, canonical: &Path) -> bool {
+        canonical.starts_with(&self.root)
+            || self
+                .directories
+                .iter()
+                .any(|directory| canonical.starts_with(directory))
     }
 
     /// Caminho exibido ao usuário, relativo ao projeto quando possível.
@@ -310,5 +343,41 @@ mod tests {
         }
 
         fs::remove_dir_all(&parent).ok();
+    }
+
+    #[test]
+    fn resolve_aceita_apenas_pastas_do_contexto_fora_da_raiz() {
+        let parent = temp_dir("contexto");
+        let mut project = Project::create(&parent, "app").expect("cria projeto");
+        let extra = fs::canonicalize(temp_dir("extra")).expect("canoniza");
+        project.directories = vec![extra.clone()];
+
+        let file = extra.join("src").join("a.rs");
+        assert_eq!(
+            project
+                .resolve(&file.to_string_lossy())
+                .expect("no contexto"),
+            file
+        );
+        assert!(project.contains(&file));
+        for path in [
+            extra.to_string_lossy().into_owned(),
+            extra.join("../fora").to_string_lossy().into_owned(),
+            format!("{}-vizinho/a.rs", extra.display()),
+            "/etc/passwd".to_owned(),
+        ] {
+            assert!(project.resolve(&path).is_err(), "deveria recusar: {path}");
+        }
+
+        fs::remove_dir_all(&parent).ok();
+        fs::remove_dir_all(&extra).ok();
+    }
+
+    #[test]
+    fn aparencia_antiga_com_tema_do_chat_continua_valida() {
+        let appearance: ProjectAppearance =
+            serde_json::from_str(r#"{"icon":"rocket","color":"blue","chatTheme":true}"#)
+                .expect("lê o formato antigo");
+        assert_eq!(appearance.icon, "rocket");
     }
 }

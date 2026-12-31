@@ -41,8 +41,12 @@ interface Agent {
 interface Role { name: string; skills: string[] } // nome único, sem diferenciar maiúsculas
 
 interface ProjectGitConfig { protocol: "ssh" | "https" | null; sshKeyPaths: string[]; sshHost: string | null }
-interface ProjectAppearance { icon: "folder" | "code" | "device" | "globe" | "database" | "palette" | "rocket" | "briefcase"; color: "blue" | "cyan" | "grape" | "green" | "orange" | "pink" | "red" | "teal" | "violet" | "yellow"; chatTheme: boolean }
-interface ProjectInfo { name: string; root: string; kind?: "local" | "google-drive"; gitConfig: ProjectGitConfig | null; appearance: ProjectAppearance | null }
+interface ProjectAppearance { icon: string; color: string; displayName?: string | null } // ids em ui/project-appearance.ts
+interface ProjectInfo { name: string; root: string; kind?: "local" | "google-drive"; gitConfig: ProjectGitConfig | null; appearance: ProjectAppearance | null; description?: string | null; directories?: string[] } // directories: pastas do contexto fora da raiz
+interface ProjectSetupInput { root: string | null; name: string; description: string; icon: string; color: string; gitConfig: ProjectGitConfig | null; baseDir: string; directories: string[]; repositories: string[] }
+interface ProjectSetupResult { project: ProjectInfo; failures: { repository: string; message: string }[] }
+interface GitHubOwner { login: string; kind: "user" | "organization" }
+interface GitHubOwnerRepo { fullName: string; private: boolean; archived: boolean; sizeKb: number; description: string | null }
 interface McpServerConfig { id: string; name: string; transport: "stdio" | "http"; command: string | null; args: string[]; env: Record<string, string>; headers: Record<string, string>; url: string | null; enabledGlobally: boolean; projectRoots: string[] }
 interface FileEntry { name: string; path: string; isDir: boolean } // path relativo à raiz do projeto
 interface ToolStatus { tool: Tool; installed: boolean }
@@ -130,8 +134,8 @@ type RunEvent =
 | `git_auth_config` | — | `GitAuthConfig` | lê protocolo e caminho SSH salvos pelo Agork, além de aliases e opções do `~/.ssh/config` (sem abrir chaves) |
 | `save_git_auth_config` | `config: GitAuthConfig` | `GitAuthConfig` | valida e salva protocolos e caminho da chave; nunca lê nem copia o conteúdo da chave |
 | `pick_ssh_private_key` | — | `string[] | null` | abre seletor múltiplo e devolve caminhos sem copiar as chaves |
-| `save_project_git_config` | `config: ProjectGitConfig | null` | `ProjectInfo` | grava/remove `.agork/git.json` do projeto atual; null remove a configuração; agentes e terminal herdam protocolo e identidades selecionadas |
-| `save_project_appearance` | `appearance: ProjectAppearance \| null` | `ProjectInfo` | grava/remove `.agork/appearance.json` com ícone, cor e preferência de tema do chat |
+| `github_list_owners` | `projectPath: string \| null` | `GitHubOwner[]` | conta conectada ao projeto e as organizações dela |
+| `github_list_owner_repos` | `projectPath: string \| null; owner: string; kind: string` | `GitHubOwnerRepo[]` | todos os repositórios da organização ou da própria conta |
 | `list_mcp_servers` | — | `McpServerConfig[]` | lista servidores MCP e recupera credenciais do cofre do sistema |
 | `save_mcp_servers` | `servers: McpServerConfig[]` | `McpServerConfig[]` | valida e grava configurações e escopos; variáveis e cabeçalhos secretos ficam no cofre do sistema |
 | `github_dashboard` | — | `GitHubDashboard` | lista issues e execuções recentes do repositório do projeto aberto; exige `gh` autenticado |
@@ -156,7 +160,9 @@ type RunEvent =
 | `install_skills_from_repo` | `repoUrl: string` | `SkillFile[]` | clona e instala skills válidas em `~/.agork/skills/`, sem sobrescrever |
 | `current_project` | — | `ProjectInfo \| null` | |
 | `open_project` | `path: string` | `ProjectInfo` | |
-| `create_project` | `parent: string; name: string` | `ProjectInfo` | |
+| `default_projects_dir` | — | `string` | `~/Agork`, sugestão para os projetos criados pelo app |
+| `save_project_setup` | `input: ProjectSetupInput` | `ProjectSetupResult` | cria (`root` null) ou edita um projeto e clona `repositories` em `<baseDir>/<nome>`; emite `project-setup-progress` (`{ done, total }`). Raiz ao criar: a primeira pasta, senão o único repositório, senão `<baseDir>/<nome>`. Descrição e pastas extras ficam no banco do app, nunca em `.agork/` |
+| `cancel_project_setup` | — | `void` | interrompe os clones; o que foi criado na operação é apagado |
 | `google_docs_status` | — | `GoogleDocsStatus` | status do plugin, conta e Client ID configurado; não inclui tokens |
 | `google_docs_set_enabled` | `enabled: boolean` | `GoogleDocsStatus` | ativa/desativa o plugin; desativado, oculta projetos Drive e bloqueia chamadas de leitura |
 | `google_docs_set_client_id` | `clientId: string` | `GoogleDocsStatus` | grava o Client ID público do app no banco local |
@@ -224,6 +230,9 @@ novo no backend exige a chave nos três idiomas.
 | `project.none_open` | — | comando que exige projeto aberto |
 | `project.not_a_directory` · `project.already_exists` · `project.outside` | `path` | abrir, criar ou resolver caminho |
 | `project.invalid_name` | `name` | nome de projeto inválido |
+| `project.repository_invalid` · `project.clone_failed` | `name` (e `detail` no segundo) | repositório recusado; nenhum repositório pôde ser clonado |
+| `project.description_too_long` · `project.appearance_invalid` · `project.setup_cancelled` | `max` no primeiro | dados do projeto recusados; clonagem cancelada |
+| `github.not_connected` · `github.forbidden` · `github.request_failed` · `github.owner_invalid` | `status` no terceiro | listagem de organizações e repositórios |
 | `project.io` · `files.io` · `skill.io` | `detail` | erro de arquivo |
 | `files.not_a_directory` | `path` | `list_dir` em algo que não é pasta |
 | `skill.missing_frontmatter` · `skill.unterminated_frontmatter` · `skill.none_found` | — | SKILL.md inválido; repositório sem skills |

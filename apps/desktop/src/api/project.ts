@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { FileChange, FileEntry, ProjectAppearance, ProjectGitConfig, ProjectInfo } from "./types";
+import type { FileChange, FileEntry, ProjectGitConfig, ProjectInfo } from "./types";
 
 // Projetos recentes que ainda existem no disco, do mais recente para o mais antigo.
 export const listarProjetos = () => invoke<ProjectInfo[]>("list_projects");
@@ -11,14 +11,32 @@ export const projetoAtual = () => invoke<ProjectInfo | null>("current_project");
 export const abrirProjetoPorCaminho = (path: string) =>
   invoke<ProjectInfo>("open_project", { path });
 
-export const criarProjetoEm = (parent: string, name: string) =>
-  invoke<ProjectInfo>("create_project", { parent, name });
+export interface ProjectSetupInput {
+  /** Raiz do projeto em edição; null ao criar. */
+  root: string | null;
+  name: string;
+  description: string;
+  icon: string;
+  color: string;
+  gitConfig: ProjectGitConfig | null;
+  baseDir: string;
+  /** Ao criar, a primeira pasta é a raiz do projeto. */
+  directories: string[];
+  repositories: string[];
+}
 
-export const salvarConfiguracaoGitProjeto = (config: ProjectGitConfig | null) =>
-  invoke<ProjectInfo>("save_project_git_config", { config });
+export interface ProjectSetupResult {
+  project: ProjectInfo;
+  failures: { repository: string; message: string }[];
+}
 
-export const salvarAparenciaProjeto = (appearance: ProjectAppearance | null) =>
-  invoke<ProjectInfo>("save_project_appearance", { appearance });
+/** Caminho fictício que guarda a conexão do GitHub até o projeto ter uma raiz. */
+export const PROJETO_RASCUNHO = "agork:new-project";
+
+export const pastaPadraoDosProjetos = () => invoke<string>("default_projects_dir");
+export const salvarProjeto = (input: ProjectSetupInput) =>
+  invoke<ProjectSetupResult>("save_project_setup", { input });
+export const cancelarClonagem = () => invoke<void>("cancel_project_setup");
 
 // Abre o seletor nativo de pasta; null se o usuário cancelar.
 export const escolherPasta = () => invoke<string | null>("pick_folder");

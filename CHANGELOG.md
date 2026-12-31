@@ -4,6 +4,16 @@ Todas as alterações relevantes do **Agork Desktop** são registradas neste arq
 
 O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill/agork-workflow/SKILL.md`).
 
+## [Não lançado]
+
+### Adicionado
+- Novo setup de projetos em três passos: **Projeto** (nome, descrição, ícone e cor), **Conexão** (perfil do Git, transporte e GitHub) e **Contexto** (pastas e repositórios) (#118, #75).
+- Contexto com várias pastas e com repositórios do GitHub: um, vários ou a organização inteira, clonados com progresso e cancelamento (#118).
+- 76 ícones e 20 cores para representar o projeto (#118).
+
+### Removido
+- Opção de importar projeto (basta adicionar a pasta ao contexto) e **Assumir tema do chat** (#118, #74).
+
 ## [v0.5.7-beta.1] - 2026-12-28
 
 ### Adicionado

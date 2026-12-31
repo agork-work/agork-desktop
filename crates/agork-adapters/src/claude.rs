@@ -109,6 +109,10 @@ pub fn build_args(request: &RunRequest) -> Vec<String> {
     // Declara explicitamente o workspace como diretório acessível pela ferramenta de arquivos.
     args.push(String::from("--add-dir"));
     args.push(request.working_dir.display().to_string());
+    for diretorio in crate::process::context_dirs(request) {
+        args.push(String::from("--add-dir"));
+        args.push(diretorio);
+    }
     for marcador in [
         "Pasta temporária dos anexos:",
         "Pasta temporária para resultados de imagem:",
@@ -784,5 +788,20 @@ mod tests {
             modo_de_permissao(PermissionMode::AcceptEdits),
             "acceptEdits"
         );
+    }
+
+    #[test]
+    fn pastas_do_contexto_sao_liberadas() {
+        let mut request = pedido(PermissionMode::Auto);
+        let pasta = std::env::temp_dir().join("api").display().to_string();
+        request.env_vars.insert(
+            crate::process::ENV_CONTEXT_DIRS.to_owned(),
+            serde_json::json!([pasta, "relativa"]).to_string(),
+        );
+        let args = build_args(&request);
+        assert!(args
+            .windows(2)
+            .any(|par| par == ["--add-dir", pasta.as_str()]));
+        assert!(!args.iter().any(|arg| arg == "relativa"));
     }
 }

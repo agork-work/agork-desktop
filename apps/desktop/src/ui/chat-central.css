@@ -67,7 +67,7 @@
 .chat-formatted ol { list-style-type: decimal; }
 .chat-formatted ol ol, .chat-formatted ul ol, .chat-formatted ol ul { margin: 0.15em 0 0.2em; }
 .chat-formatted li + li { margin-top: 0.12em; }
-.chat-formatted blockquote { margin: 0.4em 0; padding: 0.25em 0.75em; border-left: 3px solid var(--agork-project-accent, var(--mantine-color-blue-5)); border-radius: 0 6px 6px 0; background: light-dark(rgb(0 0 0 / 3%), rgb(255 255 255 / 3%)); color: var(--mantine-color-dimmed); }
+.chat-formatted blockquote { margin: 0.4em 0; padding: 0.25em 0.75em; border-left: 3px solid var(--mantine-color-blue-5); border-radius: 0 6px 6px 0; background: light-dark(rgb(0 0 0 / 3%), rgb(255 255 255 / 3%)); color: var(--mantine-color-dimmed); }
 .chat-formatted pre { max-width: 100%; overflow-x: auto; margin: 0.45em 0; padding: 0.6em 0.8em; border: 1px solid var(--agork-chat-border, light-dark(#e0e3e8, #30343a)); border-radius: var(--mantine-radius-md); background: light-dark(#f3f4f6, #17191d); font-family: var(--mantine-font-family-monospace); font-size: 0.85em; line-height: 1.45; }
 .chat-formatted code { padding: 0.1em 0.32em; border-radius: 4px; background: light-dark(#eceef1, #292c31); font-family: var(--mantine-font-family-monospace); font-size: 0.88em; }
 .chat-formatted pre code { padding: 0; background: transparent; font-size: inherit; }
@@ -174,12 +174,6 @@
 .chat-message--user .chat-message__bubble .chat-message-agent-pill {
   color: #a5d8ff;
   background: rgb(51 154 240 / 24%);
-}
-
-.chat-central--project-theme :where(.mantine-Button-root[data-variant="filled"], .mantine-Button-root[data-variant="light"], .mantine-ActionIcon-root[data-variant="filled"], .mantine-ActionIcon-root[data-variant="light"]) {
-  --button-bg: var(--agork-project-accent);
-  --button-hover: color-mix(in srgb, var(--agork-project-accent) 84%, black);
-  --button-color: white;
 }
 
 .chat-thread-actions {

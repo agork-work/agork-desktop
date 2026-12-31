@@ -27,7 +27,8 @@ fn caminho_e_imagem(caminho: &str) -> bool {
         })
 }
 
-/// Lista uma pasta do projeto. `""` é a raiz. Pastas vêm primeiro, depois ordem alfabética.
+/// Lista uma pasta do projeto. `""` é a raiz, que também mostra as outras pastas do contexto
+/// (com caminho absoluto). Pastas vêm primeiro, depois ordem alfabética.
 pub fn listar_pasta(projeto: &Project, caminho: &str) -> Result<Vec<FileEntryDto>, ErroApp> {
     let pasta = resolver(projeto, caminho)?;
     if !pasta.is_dir() {
@@ -57,6 +58,18 @@ pub fn listar_pasta(projeto: &Project, caminho: &str) -> Result<Vec<FileEntryDto
             path,
             is_dir,
         });
+    }
+    if caminho.is_empty() {
+        for diretorio in projeto.directories.iter().filter(|dir| dir.is_dir()) {
+            entradas.push(FileEntryDto {
+                name: diretorio
+                    .file_name()
+                    .map(|nome| nome.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| diretorio.display().to_string()),
+                path: diretorio.display().to_string(),
+                is_dir: true,
+            });
+        }
     }
 
     entradas.sort_by(|a, b| {
@@ -384,7 +397,7 @@ pub fn criar_arquivo(projeto: &Project, pasta: &str, nome: &str) -> Result<Strin
     }
     let pasta_absoluta = resolver(projeto, pasta)?;
     let pasta_canonica = pasta_absoluta.canonicalize().map_err(erro_de_arquivo)?;
-    if !pasta_canonica.starts_with(&projeto.root) || !pasta_canonica.is_dir() {
+    if !projeto.contains(&pasta_canonica) || !pasta_canonica.is_dir() {
         return Err(ErroApp::new(
             "files.invalid_path",
             "a pasta de destino não é válida",
@@ -407,7 +420,7 @@ pub fn excluir_item(projeto: &Project, caminho: &str) -> Result<(), ErroApp> {
         .parent()
         .ok_or_else(|| ErroApp::new("files.invalid_path", "caminho inválido"))?;
     let pai_canonico = pai.canonicalize().map_err(erro_de_arquivo)?;
-    if !pai_canonico.starts_with(&projeto.root) {
+    if !projeto.contains(&pai_canonico) {
         return Err(ErroApp::new(
             "files.invalid_path",
             "o caminho sai da pasta do projeto",
@@ -438,8 +451,8 @@ pub fn transferir_item(
     }
     let origem_canonica = origem_absoluta.canonicalize().map_err(erro_de_arquivo)?;
     let destino_canonico = destino_absoluto.canonicalize().map_err(erro_de_arquivo)?;
-    if !origem_canonica.starts_with(&projeto.root)
-        || !destino_canonico.starts_with(&projeto.root)
+    if !projeto.contains(&origem_canonica)
+        || !projeto.contains(&destino_canonico)
         || !destino_canonico.is_dir()
     {
         return Err(ErroApp::new(
@@ -511,6 +524,9 @@ pub fn gravar_plano(projeto: &Project, conteudo: &str) -> Result<String, ErroApp
 fn resolver(projeto: &Project, caminho: &str) -> Result<PathBuf, ErroApp> {
     if caminho.is_empty() {
         return Ok(projeto.root.clone());
+    }
+    if let Some(diretorio) = projeto.context_directory(caminho) {
+        return Ok(diretorio.clone());
     }
     projeto.resolve(caminho).map_err(erro_texto_projeto)
 }
@@ -606,6 +622,30 @@ mod tests {
         assert_eq!(
             ler_arquivo(&projeto, "src/main.rs").expect("lê de novo"),
             "fn main() { }"
+        );
+
+        fs::remove_dir_all(&pai).ok();
+    }
+
+    #[test]
+    fn pastas_do_contexto_aparecem_na_raiz_e_podem_ser_lidas() {
+        let (pai, mut projeto) = projeto_temporario("contexto");
+        let extra = pai.canonicalize().expect("canoniza").join("api");
+        fs::create_dir(&extra).expect("cria pasta");
+        fs::write(extra.join("a.txt"), "oi").expect("grava");
+        projeto.directories = vec![extra.clone()];
+
+        let entrada = listar_pasta(&projeto, "")
+            .expect("lista a raiz")
+            .into_iter()
+            .find(|entrada| entrada.name == "api")
+            .expect("mostra a pasta do contexto");
+        let filhos = listar_pasta(&projeto, &entrada.path).expect("lista o contexto");
+        assert_eq!(filhos.len(), 1);
+        assert_eq!(ler_arquivo(&projeto, &filhos[0].path).expect("lê"), "oi");
+        assert!(
+            excluir_item(&projeto, &entrada.path).is_err(),
+            "a pasta do contexto em si não pode ser apagada"
         );
 
         fs::remove_dir_all(&pai).ok();

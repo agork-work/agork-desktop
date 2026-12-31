@@ -1213,7 +1213,7 @@ fn git_auth_config_with_ssh_profiles(mut config: GitAuthConfigDto) -> GitAuthCon
 /// Lê apenas as diretivas de configuração do OpenSSH. `IdentityFile` é um caminho;
 /// nenhum arquivo de chave privada é aberto ou incluído na resposta.
 fn carregar_perfis_ssh() -> Vec<SshProfileDto> {
-    let Ok(home) = std::env::var("HOME") else {
+    let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) else {
         return Vec::new();
     };
     let path = PathBuf::from(&home).join(".ssh/config");
@@ -2691,122 +2691,71 @@ fn agentes_do_pedido_com_ordem(store: &Store, ordem: &[String]) -> Result<Vec<Ag
 // Projeto
 // ---------------------------------------------------------------------------------------------
 
-fn info_do_projeto(projeto: &Project) -> ProjectInfoDto {
+pub(crate) fn info_do_projeto(projeto: &Project) -> ProjectInfoDto {
     ProjectInfoDto {
         name: projeto.name.clone(),
         root: projeto.root.display().to_string(),
         kind: "local".to_owned(),
         git_config: projeto.git_config.clone(),
         appearance: projeto.appearance.clone(),
+        description: projeto.description.clone(),
+        directories: projeto
+            .directories
+            .iter()
+            .map(|diretorio| diretorio.display().to_string())
+            .collect(),
     }
 }
 
-#[tauri::command]
-pub fn save_project_appearance(
-    state: State<'_, AppState>,
-    appearance: Option<agork_core::ProjectAppearance>,
-) -> Result<ProjectInfoDto, ErroApp> {
-    let info = {
-        let mut project = bloquear(&state.project)?;
-        let project = project
-            .as_mut()
-            .ok_or_else(|| ErroApp::new("project.none_open", "abra um projeto primeiro"))?;
-        if let Some(appearance) = appearance.as_ref() {
-            if ![
-                "folder",
-                "code",
-                "device",
-                "globe",
-                "database",
-                "palette",
-                "rocket",
-                "briefcase",
-            ]
-            .contains(&appearance.icon.as_str())
-            {
-                return Err(ErroApp::new(
-                    "project.appearance_icon_invalid",
-                    "ícone de projeto inválido",
-                ));
-            }
-            if ![
-                "blue", "cyan", "grape", "green", "orange", "pink", "red", "teal", "violet",
-                "yellow",
-            ]
-            .contains(&appearance.color.as_str())
-            {
-                return Err(ErroApp::new(
-                    "project.appearance_color_invalid",
-                    "cor de projeto inválida",
-                ));
-            }
-        }
-        project.save_appearance(appearance).map_err(ErroApp::from)?;
-        info_do_projeto(project)
-    };
-    registrar_recente(&state, &info)?;
-    Ok(info)
-}
-
-#[tauri::command]
-pub fn save_project_git_config(
-    state: State<'_, AppState>,
-    mut config: Option<ProjectGitConfig>,
-) -> Result<ProjectInfoDto, ErroApp> {
-    let mut project = bloquear(&state.project)?;
-    let project = project
-        .as_mut()
-        .ok_or_else(|| ErroApp::new("project.none_open", "abra um projeto primeiro"))?;
-    if let Some(config) = config.as_mut() {
-        if config
-            .protocol
-            .as_deref()
-            .is_some_and(|protocol| !matches!(protocol, "ssh" | "https"))
+/// Valida protocolo, perfil e chaves, e troca os caminhos das chaves pelos canônicos.
+pub(crate) fn validar_configuracao_git(config: &mut ProjectGitConfig) -> Result<(), ErroApp> {
+    if config
+        .protocol
+        .as_deref()
+        .is_some_and(|protocol| !matches!(protocol, "ssh" | "https"))
+    {
+        return Err(ErroApp::new(
+            "git.auth_protocol_invalid",
+            "o protocolo de autenticação deve ser SSH ou HTTPS",
+        ));
+    }
+    if config.ssh_host.as_ref().is_some_and(|host| {
+        host.is_empty()
+            || host.starts_with('-')
+            || host
+                .chars()
+                .any(|character| !(character.is_ascii_alphanumeric() || ".-_".contains(character)))
+            || !carregar_perfis_ssh()
+                .iter()
+                .any(|profile| profile.host.as_str() == host)
+    }) {
+        return Err(ErroApp::new(
+            "git.ssh_profile_invalid",
+            "selecione um perfil SSH válido de ~/.ssh/config",
+        ));
+    }
+    for key in &mut config.ssh_key_paths {
+        let path = expandir_caminho_home(key);
+        if !path.is_absolute()
+            || !path.is_file()
+            || path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("pub"))
+            || key.chars().any(char::is_control)
         {
             return Err(ErroApp::new(
-                "git.auth_protocol_invalid",
-                "o protocolo de autenticação deve ser SSH ou HTTPS",
+                "git.ssh_key_invalid",
+                "selecione arquivos de chave SSH privada existentes",
             ));
         }
-        if config.ssh_host.as_ref().is_some_and(|host| {
-            host.is_empty()
-                || host.starts_with('-')
-                || host.chars().any(|character| {
-                    !(character.is_ascii_alphanumeric() || ".-_".contains(character))
-                })
-                || !carregar_perfis_ssh()
-                    .iter()
-                    .any(|profile| profile.host.as_str() == host)
-        }) {
-            return Err(ErroApp::new(
-                "git.ssh_profile_invalid",
-                "selecione um perfil SSH válido de ~/.ssh/config",
-            ));
-        }
-        for key in &mut config.ssh_key_paths {
-            let path = expandir_caminho_home(key);
-            if !path.is_absolute()
-                || !path.is_file()
-                || path
-                    .extension()
-                    .and_then(|extension| extension.to_str())
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("pub"))
-                || key.chars().any(char::is_control)
-            {
-                return Err(ErroApp::new(
-                    "git.ssh_key_invalid",
-                    "selecione arquivos de chave SSH privada existentes",
-                ));
-            }
-            *key = path
-                .canonicalize()
-                .map_err(erro_interno)?
-                .display()
-                .to_string();
-        }
+        *key = path
+            .canonicalize()
+            .map_err(erro_interno)?
+            .display()
+            .to_string();
     }
-    project.save_git_config(config).map_err(ErroApp::from)?;
-    Ok(info_do_projeto(project))
+    Ok(())
 }
 
 /// Executa `acao` com o projeto aberto. Erro claro se nenhum projeto estiver aberto.
@@ -3100,35 +3049,23 @@ pub async fn open_project(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<ProjectInfoDto, ErroApp> {
-    let projeto = tauri::async_runtime::spawn_blocking(move || {
+    let mut projeto = tauri::async_runtime::spawn_blocking(move || {
         Project::open(Path::new(&path)).map_err(ErroApp::from)
     })
     .await
     .map_err(erro_interno)??;
-    let info = info_do_projeto(&projeto);
-    registrar_recente(&state, &info)?;
-    let terminais = preparar_troca_de_projeto(&state, &projeto)?;
-    *bloquear(&state.project)? = Some(projeto);
-    if !terminais.is_empty() {
-        tauri::async_runtime::spawn_blocking(move || {
-            for terminal in terminais {
-                terminal.encerrar();
-            }
-        });
-    }
-    Ok(info)
+    crate::project_setup::carregar_contexto(&*bloquear(&state.store)?, &mut projeto)?;
+    ativar_projeto(&state, projeto)
 }
 
-#[tauri::command]
-pub fn create_project(
-    state: State<'_, AppState>,
-    parent: String,
-    name: String,
+/// Registra o projeto nos recentes e o torna o projeto aberto.
+pub(crate) fn ativar_projeto(
+    state: &AppState,
+    projeto: Project,
 ) -> Result<ProjectInfoDto, ErroApp> {
-    let projeto = Project::create(Path::new(&parent), &name).map_err(ErroApp::from)?;
     let info = info_do_projeto(&projeto);
-    registrar_recente(&state, &info)?;
-    let terminais = preparar_troca_de_projeto(&state, &projeto)?;
+    registrar_recente(state, &info)?;
+    let terminais = preparar_troca_de_projeto(state, &projeto)?;
     *bloquear(&state.project)? = Some(projeto);
     if !terminais.is_empty() {
         tauri::async_runtime::spawn_blocking(move || {
@@ -4496,6 +4433,27 @@ pub fn start_run(
             resolved_env.env_vars.insert(
                 agork_adapters::antigravity::ENV_ANTIGRAVITY_ALLOW.to_owned(),
                 agy_allows.join(","),
+            );
+        }
+    }
+    let contexto_do_projeto = bloquear(&state.project)?
+        .as_ref()
+        .filter(|projeto| projeto.root == raiz)
+        .map(crate::project_setup::contexto_para_agentes);
+    if let Some((texto, diretorios)) = contexto_do_projeto {
+        if !texto.is_empty() {
+            resolved_env.environment_context =
+                Some(match resolved_env.environment_context.take() {
+                    Some(existente) if !existente.trim().is_empty() => {
+                        format!("{texto}\n\n{existente}")
+                    }
+                    _ => texto,
+                });
+        }
+        if !diretorios.is_empty() {
+            resolved_env.env_vars.insert(
+                agork_adapters::process::ENV_CONTEXT_DIRS.to_owned(),
+                serde_json::to_string(&diretorios).map_err(erro_interno)?,
             );
         }
     }
