@@ -21,7 +21,15 @@ impl AgentRunner for OpenCodeRunner {
         on_event: &mut dyn FnMut(AgentEvent),
     ) -> Result<RunOutcome, RunError> {
         let (program, args) = command_for_agent("opencode", &build_args(request), Tool::OpenCode)?;
-        let permissions = permission_config(request.permission);
+        let mut permissions = permission_config(request.permission);
+        let contexto = crate::process::context_dirs(request);
+        if request.permission != PermissionMode::Auto && !contexto.is_empty() {
+            permissions["external_directory"] = contexto
+                .iter()
+                .map(|dir| (format!("{dir}/**"), json!("allow")))
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+        }
         let permission_json = permissions.to_string();
         let mut env = vec![("OPENCODE_PERMISSION", permission_json.as_str())];
         let mcp_config =

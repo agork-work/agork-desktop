@@ -7,37 +7,31 @@ import {
   Checkbox,
   ColorSwatch,
   Group,
+  Input,
   Modal,
   Paper,
-  Radio,
+  Progress,
+  ScrollArea,
   SegmentedControl,
   Select,
-  SimpleGrid,
   Stack,
   Stepper,
-  Switch,
   Text,
+  Textarea,
   TextInput,
   ThemeIcon,
   Tooltip,
 } from "@mantine/core";
+import { IconCheck, IconFolder, IconFolderPlus, IconX } from "@tabler/icons-react";
+import { listen } from "@tauri-apps/api/event";
 import {
-  IconBriefcase,
-  IconCode,
-  IconDatabase,
-  IconDeviceDesktop,
-  IconFolder,
-  IconFolderOpen,
-  IconPalette,
-  IconRocket,
-  IconWorld,
-} from "@tabler/icons-react";
-import {
-  abrirProjetoPorCaminho,
-  criarProjetoEm,
+  cancelarClonagem,
   escolherPasta,
-  salvarAparenciaProjeto,
-  salvarConfiguracaoGitProjeto,
+  pastaPadraoDosProjetos,
+  PROJETO_RASCUNHO,
+  salvarProjeto,
+  type ProjectSetupInput,
+  type ProjectSetupResult,
 } from "../api/project";
 import {
   desconectarGitHubApp,
@@ -45,12 +39,15 @@ import {
   lerConfiguracaoGit,
   statusGitHubApp,
   type GitHubAppStatus,
+  type GitHubOwnerRepo,
   type SshProfile,
 } from "../api/git";
 import { GitHubConnectModal } from "./GitHubConnectModal";
-import type { ProjectAppearance, ProjectGitConfig, ProjectInfo } from "../api/types";
+import { SeletorRepositorios } from "./SeletorRepositorios";
+import type { ProjectGitConfig, ProjectInfo } from "../api/types";
 import { useT, useTextoDoErro } from "./i18n";
 import { useConfirmar } from "./Confirmacao";
+import { CORES_PROJETO, corDoProjeto, ICONES_PROJETO, iconeDoProjeto } from "./project-appearance";
 
 interface Props {
   aberto: boolean;
@@ -59,212 +56,159 @@ interface Props {
   projetoParaEditar?: ProjectInfo | null;
 }
 
-const ICONES_PROJETO = [
-  ["folder", IconFolder],
-  ["code", IconCode],
-  ["device", IconDeviceDesktop],
-  ["globe", IconWorld],
-  ["database", IconDatabase],
-  ["palette", IconPalette],
-  ["rocket", IconRocket],
-  ["briefcase", IconBriefcase],
-] as const;
+const GIT_PADRAO: ProjectGitConfig = { protocol: null, sshKeyPaths: [], sshHost: null };
+const ULTIMO_PASSO = 2;
 
-const CORES_PROJETO = [
-  ["blue", "#228be6"],
-  ["cyan", "#15aabf"],
-  ["grape", "#be4bdb"],
-  ["green", "#40c057"],
-  ["orange", "#fd7e14"],
-  ["pink", "#e64980"],
-  ["red", "#fa5252"],
-  ["teal", "#12b886"],
-  ["violet", "#7950f2"],
-  ["yellow", "#fab005"],
-] as const;
+const nomeDaPasta = (caminho: string) => caminho.split(/[/\\]/).filter(Boolean).pop() ?? caminho;
 
-// Wizard de 3 passos para criar/importar um projeto ou editar aparência e autenticação.
-export function NovoProjetoModal({
-  aberto,
-  onFechar,
-  onCriado,
-  projetoParaEditar = null,
-}: Props) {
+// Mesma regra de `nome_de_pasta` no backend: o usuário vê onde os clones vão ficar.
+const pastaDoNome = (nome: string) =>
+  nome.split(/[^\p{L}\p{N}\-_.]+/u).filter(Boolean).join("-").replace(/^\.+|\.+$/g, "") || "projeto";
+
+const ehHostGit = (perfil: SshProfile) =>
+  perfil.user === "git" || /git|bitbucket|azure/i.test(`${perfil.host} ${perfil.hostname ?? ""}`);
+
+// Três passos, nesta ordem: projeto, conexão e contexto. A conexão vem antes porque o contexto
+// lista os repositórios da conta conectada. O mesmo formulário edita um projeto existente.
+export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar = null }: Props) {
   const t = useT();
   const confirmar = useConfirmar();
   const textoDoErro = useTextoDoErro();
+  const editando = projetoParaEditar !== null;
+  const conexao = projetoParaEditar?.root ?? PROJETO_RASCUNHO;
+
   const [passo, setPasso] = useState(0);
-  const [modo, setModo] = useState<"criar" | "importar">("criar");
   const [nome, setNome] = useState("");
-  const [pastaPai, setPastaPai] = useState<string | null>(null);
+  const [descricao, setDescricao] = useState("");
+  const [icone, setIcone] = useState("folder");
+  const [cor, setCor] = useState("blue");
+  const [gitConfig, setGitConfig] = useState<ProjectGitConfig>(GIT_PADRAO);
+  const [perfisSsh, setPerfisSsh] = useState<SshProfile[]>([]);
+  const [chavesDisponiveis, setChavesDisponiveis] = useState<string[]>([]);
+  const [github, setGithub] = useState<GitHubAppStatus | null>(null);
+  const [githubModalAberto, setGithubModalAberto] = useState(false);
+  // Ao criar, a primeira pasta é a principal. Ao editar, a principal é fixa e fica fora da lista.
+  const [pastas, setPastas] = useState<string[]>([]);
+  const [repositorios, setRepositorios] = useState<GitHubOwnerRepo[]>([]);
+  const [pastaBase, setPastaBase] = useState("");
+  const [erroNome, setErroNome] = useState<string | null>(null);
   const [erro, setErro] = useState<string | null>(null);
   const [ocupado, setOcupado] = useState(false);
-  const [githubStatus, setGithubStatus] = useState<GitHubAppStatus | null>(null);
-  const [githubModalAberto, setGithubModalAberto] = useState(false);
-
-  useEffect(() => {
-    if (!aberto || !projetoParaEditar?.root) {
-      setGithubStatus(null);
-      return;
-    }
-    let ativo = true;
-    void statusGitHubApp(projetoParaEditar.root)
-      .then((status) => {
-        if (ativo) setGithubStatus(status);
-      })
-      .catch(() => {
-        if (ativo) setGithubStatus(null);
-      });
-    return () => {
-      ativo = false;
-    };
-  }, [aberto, projetoParaEditar?.root]);
-  const [gitConfig, setGitConfig] = useState<ProjectGitConfig>({
-    protocol: null,
-    sshKeyPaths: [],
-    sshHost: null,
-  });
-  const [gitConfigAlterada, setGitConfigAlterada] = useState(false);
-  const [appearance, setAppearance] = useState<ProjectAppearance>({
-    icon: "folder",
-    color: "blue",
-    chatTheme: false,
-  });
-  const [appearanceAlterada, setAppearanceAlterada] = useState(false);
-  const [chavesDisponiveis, setChavesDisponiveis] = useState<string[]>([]);
-  const [perfisSsh, setPerfisSsh] = useState<SshProfile[]>([]);
-  const editando = projetoParaEditar !== null;
+  const [cancelando, setCancelando] = useState(false);
+  const [progresso, setProgresso] = useState<{ done: number; total: number } | null>(null);
+  const [resultado, setResultado] = useState<ProjectSetupResult | null>(null);
 
   useEffect(() => {
     if (!aberto) return;
+    let ativo = true;
     setPasso(0);
-    setErro(null);
     setNome(projetoParaEditar?.appearance?.displayName || projetoParaEditar?.name || "");
-    setGitConfig(
-      projetoParaEditar?.gitConfig ?? { protocol: null, sshKeyPaths: [], sshHost: null },
-    );
-    setGitConfigAlterada(false);
-    setAppearance(
-      projetoParaEditar?.appearance ?? { icon: "folder", color: "blue", chatTheme: false },
-    );
-    setAppearanceAlterada(false);
+    setDescricao(projetoParaEditar?.description ?? "");
+    setIcone(projetoParaEditar?.appearance?.icon ?? "folder");
+    setCor(projetoParaEditar?.appearance?.color ?? "blue");
+    setGitConfig(projetoParaEditar?.gitConfig ?? GIT_PADRAO);
+    setPastas(projetoParaEditar?.directories ?? []);
+    setRepositorios([]);
+    setErro(null);
+    setErroNome(null);
+    setResultado(null);
+    setGithub(null);
+    void statusGitHubApp(conexao)
+      .then((status) => { if (ativo) setGithub(status); })
+      .catch(() => {});
+    void pastaPadraoDosProjetos()
+      .then((pasta) => { if (ativo) setPastaBase(pasta); })
+      .catch((e) => { if (ativo) setErro(textoDoErro(e)); });
     void lerConfiguracaoGit()
       .then((config) => {
+        if (!ativo) return;
         setPerfisSsh(config.sshProfiles);
         setChavesDisponiveis([
-          ...new Set([
-            ...config.sshProfiles
-              .map((profile) => profile.identityFile)
-              .filter((path): path is string => Boolean(path)),
-            ...(config.sshKeyPath ? [config.sshKeyPath] : []),
-          ]),
+          ...new Set(
+            [...config.sshProfiles.map((perfil) => perfil.identityFile), config.sshKeyPath].filter(
+              (path): path is string => Boolean(path),
+            ),
+          ),
         ]);
       })
       .catch(() => {
-        setChavesDisponiveis([]);
+        if (!ativo) return;
         setPerfisSsh([]);
+        setChavesDisponiveis([]);
       });
-  }, [aberto, projetoParaEditar]);
+    return () => { ativo = false; };
+  }, [aberto, conexao, projetoParaEditar, textoDoErro]);
 
-  const escolher = async () => {
-    try {
-      const pasta = await escolherPasta();
-      if (pasta) {
-        setPastaPai(pasta);
-        setErro(null);
-      }
-    } catch (e) {
-      setErro(textoDoErro(e));
-    }
+  useEffect(() => {
+    if (!ocupado) return;
+    let parar: (() => void) | undefined;
+    let encerrado = false;
+    void listen<{ done: number; total: number }>("project-setup-progress", (event) => setProgresso(event.payload))
+      .then((unlisten) => { if (encerrado) unlisten(); else parar = unlisten; })
+      .catch(() => {});
+    return () => {
+      encerrado = true;
+      parar?.();
+    };
+  }, [ocupado]);
+
+  const fechar = () => {
+    if (ocupado) return;
+    // A conexão feita aqui só vale se o projeto for criado.
+    if (!editando && !resultado && github?.connected) void desconectarGitHubApp(PROJETO_RASCUNHO).catch(() => {});
+    onFechar();
   };
 
-  const selecionarChavesSsh = async () => {
-    try {
-      const paths = await escolherChaveSsh();
-      if (paths?.length) {
-        setGitConfigAlterada(true);
-        setChavesDisponiveis((current) => [...new Set([...current, ...paths])]);
-        setGitConfig((current) => ({
-          ...current,
-          sshKeyPaths: [...new Set([...current.sshKeyPaths, ...paths])],
-        }));
-      }
-    } catch (e) {
-      setErro(textoDoErro(e));
-    }
-  };
-
-  const validarPassoOrigem = () => {
-    if (editando) return true;
-    if (!nome.trim()) {
-      setErro(t("Digite o apelido do projeto"));
-      return false;
-    }
-    if (!pastaPai) {
-      setErro(
-        t(
-          modo === "criar"
-            ? "Escolha a pasta onde o projeto será criado"
-            : "Escolha a pasta do projeto para importar",
-        ),
-      );
-      return false;
-    }
-    setErro(null);
-    return true;
-  };
-
-  const avancar = () => {
-    if (!editando && passo === 0 && !validarPassoOrigem()) return;
-    setErro(null);
-    const ultimoPasso = editando ? 1 : 2;
-    setPasso((atual) => Math.min(atual + 1, ultimoPasso));
-  };
-
-  const voltar = () => {
-    setErro(null);
-    setPasso((atual) => Math.max(atual - 1, 0));
-  };
-
-  const concluir = async () => {
-    if (!validarPassoOrigem()) return;
-    setOcupado(true);
-    setErro(null);
-    try {
-      const projeto = editando
-        ? await abrirProjetoPorCaminho(projetoParaEditar.root)
-        : modo === "criar"
-          ? await criarProjetoEm(pastaPai!, nome.trim())
-          : await abrirProjetoPorCaminho(pastaPai!);
-      const config =
-        gitConfig.protocol === "ssh" ||
-        gitConfig.protocol === "https" ||
-        gitConfig.sshKeyPaths.length ||
-        gitConfig.sshHost
-          ? { ...gitConfig, protocol: gitConfig.protocol ?? ("ssh" as const) }
-          : null;
-      const podePularConfig = modo === "importar" && !editando && !gitConfigAlterada;
-      const comGit = podePularConfig ? projeto : await salvarConfiguracaoGitProjeto(config);
-      const nomeExibicao = nome.trim();
-      const displayName = nomeExibicao && nomeExibicao !== comGit.name ? nomeExibicao : null;
-      const appearanceComNome = { ...appearance, displayName };
-      const podePularAparencia = modo === "importar" && !editando && !appearanceAlterada && !displayName;
-      const atualizado = podePularAparencia
-        ? comGit
-        : await salvarAparenciaProjeto(
-            appearanceComNome.icon === "folder" &&
-              appearanceComNome.color === "blue" &&
-              !appearanceComNome.chatTheme &&
-              !appearanceComNome.displayName
-              ? null
-              : appearanceComNome,
-          );
-      onCriado(atualizado);
-      setNome("");
-      setPastaPai(null);
-      setModo("criar");
+  const irPara = (proximo: number) => {
+    if (ocupado) return;
+    if (proximo > passo && !nome.trim()) {
+      setErroNome(t("Informe o nome do projeto."));
       setPasso(0);
-      onFechar();
+      return;
+    }
+    setErro(null);
+    setPasso(proximo);
+  };
+
+  const tentar = async (acao: () => Promise<void>) => {
+    try {
+      setErro(null);
+      await acao();
+    } catch (e) {
+      setErro(textoDoErro(e));
+    }
+  };
+
+  const adicionarPasta = () =>
+    tentar(async () => {
+      const pasta = await escolherPasta();
+      if (pasta && pasta !== projetoParaEditar?.root) setPastas((atuais) => (atuais.includes(pasta) ? atuais : [...atuais, pasta]));
+    });
+
+  const mudarLocal = () =>
+    tentar(async () => {
+      const pasta = await escolherPasta();
+      if (pasta) setPastaBase(pasta);
+    });
+
+  const adicionarChaves = () =>
+    tentar(async () => {
+      const paths = await escolherChaveSsh();
+      if (!paths?.length) return;
+      setChavesDisponiveis((atuais) => [...new Set([...atuais, ...paths])]);
+      setGitConfig((atual) => ({ ...atual, sshKeyPaths: [...new Set([...atual.sshKeyPaths, ...paths])] }));
+    });
+
+  const enviar = async (input: ProjectSetupInput) => {
+    setOcupado(true);
+    setCancelando(false);
+    setProgresso(null);
+    setErro(null);
+    try {
+      const salvo = await salvarProjeto(input);
+      onCriado(salvo.project);
+      if (salvo.failures.length > 0) setResultado(salvo);
+      else onFechar();
     } catch (e) {
       setErro(textoDoErro(e));
     } finally {
@@ -272,377 +216,431 @@ export function NovoProjetoModal({
     }
   };
 
-  const IconeSelecionado =
-    ICONES_PROJETO.find(([id]) => id === appearance.icon)?.[1] ?? IconFolder;
-  const nomePrevia = editando
-    ? projetoParaEditar.name
-    : modo === "criar"
-      ? nome.trim() || t("meu-projeto")
-      : pastaPai?.split(/[/\\]/).filter(Boolean).pop() || t("Importar projeto existente");
+  const dadosDoProjeto = {
+    name: nome.trim(),
+    description: descricao.trim(),
+    icon: icone,
+    color: cor,
+    gitConfig: gitConfig.protocol ? gitConfig : null,
+    baseDir: pastaBase,
+  };
 
-  const conteudoOrigem = (
+  const concluir = () => {
+    if (!nome.trim()) {
+      irPara(passo + 1);
+      return;
+    }
+    void enviar({
+      ...dadosDoProjeto,
+      root: projetoParaEditar?.root ?? null,
+      directories: pastas,
+      repositories: repositorios.map((repo) => repo.fullName),
+    });
+  };
+
+  const tentarClonarDeNovo = () => {
+    if (!resultado) return;
+    void enviar({
+      ...dadosDoProjeto,
+      root: resultado.project.root,
+      // Uma pasta que já tinha configuração Git a manteve na criação.
+      gitConfig: resultado.project.gitConfig,
+      directories: resultado.project.directories ?? [],
+      repositories: resultado.failures.map((falha) => falha.repository),
+    });
+  };
+
+  const Icone = iconeDoProjeto(icone);
+  const hex = corDoProjeto(cor);
+
+  const conteudoProjeto = (
     <Stack gap="md">
-      <SegmentedControl
-        value={modo}
-        onChange={(value) => {
-          setModo(value as "criar" | "importar");
-          setPastaPai(null);
-          setErro(null);
-        }}
-        data={[
-          { label: t("Criar pasta nova"), value: "criar" },
-          { label: t("Importar projeto existente"), value: "importar" },
-        ]}
-      />
-      <Stack gap="xs">
+      <Group align="flex-end" gap="sm" wrap="nowrap">
+        <ThemeIcon size={36} radius="md" variant="light" color={hex}>
+          <Icone size={20} />
+        </ThemeIcon>
         <TextInput
-          label={t("Apelido do projeto")}
-          placeholder={t("meu-projeto")}
+          flex={1}
+          label={t("Nome do projeto")}
+          placeholder={t("ex.: Loja virtual")}
           value={nome}
-          onChange={(e) => setNome(e.currentTarget.value)}
+          onChange={(e) => {
+            setNome(e.currentTarget.value);
+            setErroNome(null);
+          }}
+          maxLength={80}
           required
           data-autofocus
         />
-        {!editando && modo === "importar" && (
-          <Text size="sm" c="dimmed">
-            {t("A pasta será aberta como projeto sem copiar ou alterar os arquivos.")}
-          </Text>
-        )}
-      </Stack>
-      <Paper withBorder p="xs" radius="md">
-        <Group justify="space-between" wrap="nowrap">
-          <Text size="sm" c={pastaPai ? undefined : "dimmed"} truncate>
-            {pastaPai ?? t("Nenhuma pasta escolhida")}
-          </Text>
-          <Tooltip
-            label={t(modo === "criar" ? "Escolher pasta" : "Escolher pasta do projeto")}
-          >
-            <ActionIcon
-              variant="default"
-              size="lg"
-              onClick={escolher}
-              aria-label={t(modo === "criar" ? "Escolher pasta" : "Escolher pasta do projeto")}
-            >
-              <IconFolderOpen size={18} stroke={1.6} />
-            </ActionIcon>
-          </Tooltip>
-        </Group>
-      </Paper>
-    </Stack>
-  );
-
-  const conteudoAparencia = (
-    <Stack gap="sm">
-      <TextInput
-        label={t("Apelido do projeto")}
-        description={t("Nome exibido na barra lateral, no cabeçalho e na seleção de ambientes.")}
-        placeholder={projetoParaEditar?.name || t("meu-projeto")}
-        value={nome}
-        onChange={(e) => {
-          setAppearanceAlterada(true);
-          setNome(e.currentTarget.value);
-        }}
-        required
-      />
-      <Paper withBorder p="sm" radius="md">
-        <Group gap="sm" wrap="nowrap">
-          <ThemeIcon size={38} radius="md" variant="light" color={appearance.color}>
-            <IconeSelecionado size={20} />
-          </ThemeIcon>
-          <Stack gap={2} style={{ minWidth: 0 }}>
-            <Text size="sm" fw={600} truncate>
-              {nomePrevia}
-            </Text>
-            <Text size="xs" c="dimmed">
-              {t("Choose a preset icon and color for this project.")}
-            </Text>
-          </Stack>
-        </Group>
-      </Paper>
-      <SimpleGrid cols={4} spacing="xs">
-        {ICONES_PROJETO.map(([icon, Icon]) => (
-          <Button
-            key={icon}
-            variant={appearance.icon === icon ? "light" : "default"}
-            color={appearance.color}
-            leftSection={<Icon size={16} />}
-            onClick={() => {
-              setAppearanceAlterada(true);
-              setAppearance((current) => ({ ...current, icon }));
-            }}
-          >
-            {t(icon)}
-          </Button>
-        ))}
-      </SimpleGrid>
-      <Group gap="xs">
-        {CORES_PROJETO.map(([color, hex]) => (
-          <Tooltip key={color} label={t(color)}>
-            <ActionIcon
-              variant={appearance.color === color ? "light" : "subtle"}
-              color={color}
-              aria-label={t(color)}
-              onClick={() => {
-                setAppearanceAlterada(true);
-                setAppearance((current) => ({ ...current, color }));
-              }}
-            >
-              <ColorSwatch color={hex} size={18} />
-            </ActionIcon>
-          </Tooltip>
-        ))}
       </Group>
-      <Switch
-        checked={appearance.chatTheme}
-        label={t("Assumir tema do chat")}
-        description={t("Use this project color for chat buttons and message markers.")}
-        onChange={(event) => {
-          setAppearanceAlterada(true);
-          setAppearance((current) => ({ ...current, chatTheme: event.currentTarget.checked }));
-        }}
+      {erroNome && <Input.Error role="alert">{erroNome}</Input.Error>}
+      <Textarea
+        label={t("Descrição")}
+        description={t("O que é este projeto? Os agentes recebem este texto.")}
+        value={descricao}
+        onChange={(e) => setDescricao(e.currentTarget.value)}
+        maxLength={2000}
+        autosize
+        minRows={2}
+        maxRows={5}
       />
+      <Input.Wrapper label={t("Ícone")} labelElement="div">
+        <ScrollArea.Autosize mah={168} type="auto" mt={4}>
+          <Group gap={4} role="group" aria-label={t("Ícone")}>
+            {ICONES_PROJETO.map(([id, Opcao]) => (
+              <Tooltip key={id} label={t(`icone.${id}`)}>
+                <ActionIcon
+                  size={36}
+                  variant={icone === id ? "light" : "subtle"}
+                  color={icone === id ? hex : "gray"}
+                  aria-label={t(`icone.${id}`)}
+                  aria-pressed={icone === id}
+                  onClick={() => setIcone(id)}
+                >
+                  <Opcao size={20} stroke={1.6} />
+                </ActionIcon>
+              </Tooltip>
+            ))}
+          </Group>
+        </ScrollArea.Autosize>
+      </Input.Wrapper>
+      <Input.Wrapper label={t("Cor")} labelElement="div">
+        <Group gap={8} mt={4} role="group" aria-label={t("Cor")}>
+          {CORES_PROJETO.map(([id, valor]) => (
+            <Tooltip key={id} label={t(`cor.${id}`)}>
+              <ColorSwatch
+                component="button"
+                type="button"
+                color={valor}
+                size={26}
+                aria-label={t(`cor.${id}`)}
+                aria-pressed={cor === id}
+                onClick={() => setCor(id)}
+                style={{ cursor: "pointer", color: "white" }}
+              >
+                {cor === id && <IconCheck size={15} stroke={3} />}
+              </ColorSwatch>
+            </Tooltip>
+          ))}
+        </Group>
+      </Input.Wrapper>
     </Stack>
   );
 
-  const conteudoAutenticacao = (
-    <Stack gap="sm">
-      <Text size="xs" c="dimmed">
-        {t(
-          "These settings belong only to this project and do not change the repository files or global Git configuration.",
-        )}
-      </Text>
-      <Radio.Group
-        value={gitConfig.protocol ?? "inherit"}
-        onChange={(value) => {
-          setGitConfigAlterada(true);
-          setGitConfig((current) => {
-            const protocol = value === "inherit" ? null : (value as "ssh" | "https");
-            return {
-              ...current,
-              protocol,
-              sshKeyPaths: protocol === "ssh" ? current.sshKeyPaths : [],
-              sshHost: protocol === "ssh" ? current.sshHost : null,
-            };
-          });
-        }}
-        label={t("Git transport protocol")}
-      >
-        <Group mt="xs">
-          <Radio value="inherit" label={t("Use global Git settings")} />
-          <Radio value="ssh" label="SSH" />
-          <Radio value="https" label="HTTPS" />
-        </Group>
-      </Radio.Group>
-      {gitConfig.protocol === "ssh" && (
-        <>
-          {perfisSsh.length > 0 && (
-            <Select
-              label={t("SSH host profile")}
-              placeholder={t("Select a profile from ~/.ssh/config")}
-              clearable
-              data={perfisSsh.map((profile) => ({
-                value: profile.host,
-                label: `${profile.host}${profile.hostname ? ` → ${profile.hostname}` : ""}`,
-              }))}
-              value={gitConfig.sshHost}
-              onChange={(sshHost) => {
-                setGitConfigAlterada(true);
-                setGitConfig((current) => ({ ...current, sshHost }));
-              }}
-            />
-          )}
-          <Text size="sm" fw={500}>
-            {t("SSH keys for this project")}
+  const opcaoDoPerfil = (perfil: SshProfile) => ({
+    value: perfil.host,
+    label: perfil.hostname && perfil.hostname !== perfil.host ? `${perfil.host} (${perfil.hostname})` : perfil.host,
+  });
+  const cartaoGitHub = (texto: string) => (
+    <Paper p="sm" radius="md" withBorder>
+      <Group justify="space-between" wrap="nowrap" gap="sm">
+        <Stack gap={2} style={{ minWidth: 0 }}>
+          <Group gap="xs">
+            <Text size="sm" fw={500}>GitHub</Text>
+            {github?.connected && <Badge size="xs" variant="light" color="green">{t("Conectado")}</Badge>}
+          </Group>
+          <Text size="xs" c="dimmed">
+            {github?.connected ? `@${github.login}${github.name ? ` · ${github.name}` : ""}` : texto}
           </Text>
-          {chavesDisponiveis.length > 0 && (
-            <Checkbox.Group
-              value={gitConfig.sshKeyPaths}
-              onChange={(paths) => {
-                setGitConfigAlterada(true);
-                setGitConfig((current) => ({ ...current, sshKeyPaths: paths }));
-              }}
+        </Stack>
+        <Group gap="xs" wrap="nowrap">
+          {github?.connected && (
+            <Button
+              size="xs"
+              variant="subtle"
+              color="red"
+              onClick={() => void tentar(async () => {
+                if (editando && !(await confirmar({ titulo: t("Desconectar GitHub?"), texto: t("O Agork deixa de ver pull requests, issues e pipelines até você conectar de novo."), acao: t("Desconectar") }))) return;
+                await desconectarGitHubApp(conexao);
+                setGithub(null);
+                setRepositorios([]);
+              })}
             >
-              <Stack gap="xs">
-                {chavesDisponiveis.map((path) => (
-                  <Checkbox key={path} value={path} label={path} />
-                ))}
-              </Stack>
-            </Checkbox.Group>
+              {t("Desconectar")}
+            </Button>
           )}
-          <Button size="xs" variant="default" onClick={() => void selecionarChavesSsh()}>
+          <Button size="xs" variant="light" onClick={() => setGithubModalAberto(true)}>
+            {t(github?.connected ? "Trocar conta" : "Conectar")}
+          </Button>
+        </Group>
+      </Group>
+    </Paper>
+  );
+
+  const conteudoConexao = (
+    <Stack gap="md">
+      {perfisSsh.length > 0 ? (
+        <Select
+          label={t("Perfil do Git")}
+          description={t("Hosts encontrados em ~/.ssh/config. Escolher um perfil usa SSH.")}
+          placeholder={t("Configuração padrão do Git")}
+          clearable
+          data={[
+            { group: t("Hosts do Git"), items: perfisSsh.filter(ehHostGit).map(opcaoDoPerfil) },
+            { group: t("Outros hosts"), items: perfisSsh.filter((perfil) => !ehHostGit(perfil)).map(opcaoDoPerfil) },
+          ].filter((grupo) => grupo.items.length > 0)}
+          value={gitConfig.sshHost}
+          onChange={(sshHost) =>
+            setGitConfig((atual) => ({ ...atual, sshHost, protocol: sshHost ? "ssh" : atual.protocol }))
+          }
+        />
+      ) : (
+        <Text size="sm" c="dimmed">
+          {t("Nenhum perfil encontrado em ~/.ssh/config. O projeto usa a configuração padrão do Git.")}
+        </Text>
+      )}
+      <Input.Wrapper
+        label={t("Transporte")}
+        description={t("Como o Git baixa e envia código neste projeto.")}
+        labelElement="div"
+      >
+        <SegmentedControl
+          mt={6}
+          fullWidth
+          aria-label={t("Transporte")}
+          value={gitConfig.protocol ?? "padrao"}
+          onChange={(valor) =>
+            setGitConfig((atual) =>
+              valor === "ssh" ? { ...atual, protocol: "ssh" } : { ...GIT_PADRAO, protocol: valor === "https" ? "https" : null },
+            )
+          }
+          data={[
+            { value: "padrao", label: t("Padrão") },
+            { value: "ssh", label: "SSH" },
+            { value: "https", label: "HTTPS" },
+          ]}
+        />
+      </Input.Wrapper>
+      {gitConfig.protocol === "ssh" && (
+        <Stack gap="xs">
+          <Checkbox.Group
+            label={t("SSH keys for this project")}
+            value={gitConfig.sshKeyPaths}
+            onChange={(sshKeyPaths) => setGitConfig((atual) => ({ ...atual, sshKeyPaths }))}
+          >
+            <Stack gap="xs" mt="xs">
+              {[...new Set([...chavesDisponiveis, ...gitConfig.sshKeyPaths])].map((path) => (
+                <Checkbox key={path} value={path} label={path} />
+              ))}
+            </Stack>
+          </Checkbox.Group>
+          <Button size="xs" variant="default" style={{ alignSelf: "flex-start" }} onClick={() => void adicionarChaves()}>
             {t("Choose SSH keys")}
           </Button>
-          {gitConfig.sshKeyPaths.map(
-            (path) =>
-              !chavesDisponiveis.includes(path) && (
-                <Group key={path} justify="space-between">
-                  <Text size="xs" truncate>
-                    {path}
-                  </Text>
-                  <ActionIcon
-                    size="sm"
-                    variant="subtle"
-                    color="red"
-                    aria-label={t("Remove SSH key")}
-                    onClick={() => {
-                      setGitConfigAlterada(true);
-                      setGitConfig((current) => ({
-                        ...current,
-                        sshKeyPaths: current.sshKeyPaths.filter((item) => item !== path),
-                      }));
-                    }}
-                  >
-                    ×
-                  </ActionIcon>
-                </Group>
-              ),
-          )}
-          {chavesDisponiveis.length === 0 && gitConfig.sshKeyPaths.length === 0 && (
-            <Text size="xs" c="dimmed">
-              {t("No SSH keys selected.")}
-            </Text>
-          )}
-        </>
+        </Stack>
       )}
-      {(gitConfig.protocol !== null ||
-        gitConfig.sshKeyPaths.length > 0 ||
-        gitConfig.sshHost !== null) && (
-        <Button
-          size="compact-xs"
-          variant="subtle"
-          color="red"
-          onClick={() => {
-            setGitConfigAlterada(true);
-            setGitConfig({ protocol: null, sshKeyPaths: [], sshHost: null });
-          }}
-        >
-          {t("Remove project Git settings")}
-        </Button>
-      )}
-      {editando && projetoParaEditar && (
-        <Paper p="sm" radius="md" withBorder mt="xs">
-          <Group justify="space-between" align="center" wrap="nowrap" gap="sm">
-            <Stack gap={2} style={{ minWidth: 0 }}>
-              <Group gap="xs">
-                <Text size="sm" fw={550}>{t("GitHub (Conta do projeto)")}</Text>
-                <Badge size="xs" variant="light" color={githubStatus?.connected ? "green" : "gray"}>
-                  {githubStatus?.connected ? t("Conectado") : t("Não conectado")}
-                </Badge>
-              </Group>
-              <Text size="xs" c="dimmed" truncate="end">
-                {githubStatus?.connected
-                  ? `@${githubStatus.login}${githubStatus.name ? ` · ${githubStatus.name}` : ""}`
-                  : t("Conecte uma conta GitHub específica para este projeto.")}
-              </Text>
-            </Stack>
-            <Group gap="xs" wrap="nowrap">
-              {githubStatus?.connected && (
+      {cartaoGitHub(t("Conecte para escolher repositórios no próximo passo. Projetos só com pastas locais não precisam."))}
+    </Stack>
+  );
+
+  const linhaDaPasta = (pasta: string, principal: boolean, acoes?: React.ReactNode) => (
+    <Paper key={pasta} withBorder p="xs" radius="md">
+      <Group justify="space-between" wrap="nowrap" gap="xs">
+        <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
+          <IconFolder size={18} stroke={1.6} style={{ flexShrink: 0 }} />
+          <Stack gap={0} style={{ minWidth: 0 }}>
+            <Group gap={6} wrap="nowrap">
+              <Text size="sm" fw={500} truncate>{nomeDaPasta(pasta)}</Text>
+              {principal && <Badge size="xs" variant="light">{t("Principal")}</Badge>}
+            </Group>
+            <Text size="xs" c="dimmed" truncate title={pasta}>{pasta}</Text>
+          </Stack>
+        </Group>
+        {acoes}
+      </Group>
+    </Paper>
+  );
+
+  const usaPastaDoAgork = repositorios.length > 0 || (!editando && pastas.length === 0);
+  const separador = pastaBase.includes("\\") ? "\\" : "/";
+
+  const conteudoContexto = (
+    <Stack gap="md">
+      <Stack gap="xs">
+        <Group justify="space-between">
+          <Text size="sm" fw={500}>{t("Pastas")}</Text>
+          <Button size="xs" variant="default" leftSection={<IconFolderPlus size={15} />} onClick={() => void adicionarPasta()}>
+            {t("Adicionar pasta")}
+          </Button>
+        </Group>
+        {projetoParaEditar && linhaDaPasta(projetoParaEditar.root, true)}
+        {pastas.map((pasta, indice) =>
+          linhaDaPasta(
+            pasta,
+            !editando && indice === 0,
+            <Group gap={4} wrap="nowrap">
+              {!editando && indice > 0 && (
                 <Button
-                  size="xs"
+                  size="compact-xs"
                   variant="subtle"
-                  color="red"
-                  onClick={async () => {
-                    if (!(await confirmar({ titulo: t("Desconectar GitHub?"), texto: t("O Agork deixa de ver pull requests, issues e pipelines até você conectar de novo."), acao: t("Desconectar") }))) return;
-                    await desconectarGitHubApp(projetoParaEditar.root);
-                    setGithubStatus(await statusGitHubApp(projetoParaEditar.root).catch(() => null));
-                  }}
+                  onClick={() => setPastas((atuais) => [pasta, ...atuais.filter((item) => item !== pasta)])}
                 >
-                  {t("Desconectar")}
+                  {t("Tornar principal")}
                 </Button>
               )}
-              <Button size="xs" variant="light" onClick={() => setGithubModalAberto(true)}>
-                {githubStatus?.connected ? t("Trocar conta") : t("Conectar")}
-              </Button>
-            </Group>
-          </Group>
-        </Paper>
+              <ActionIcon
+                variant="subtle"
+                color="gray"
+                aria-label={t("Remover {nome} do contexto", { nome: nomeDaPasta(pasta) })}
+                onClick={() => setPastas((atuais) => atuais.filter((item) => item !== pasta))}
+              >
+                <IconX size={16} />
+              </ActionIcon>
+            </Group>,
+          ),
+        )}
+        <Text size="xs" c="dimmed">
+          {!editando && pastas.length === 0
+            ? t("Nenhuma pasta adicionada.")
+            : t("Os agentes trabalham na pasta principal e também podem usar as outras.")}
+        </Text>
+      </Stack>
+
+      <Stack gap="xs">
+        <Text size="sm" fw={500}>{t("Repositórios do GitHub")}</Text>
+        {github?.connected ? (
+          <SeletorRepositorios
+            key={`${conexao}:${github.login}`}
+            projectPath={conexao}
+            selecionados={repositorios}
+            onChange={setRepositorios}
+          />
+        ) : (
+          cartaoGitHub(t("Conecte sua conta para adicionar um repositório, vários ou uma organização inteira."))
+        )}
+      </Stack>
+
+      {usaPastaDoAgork && pastaBase && (
+        <Group justify="space-between" wrap="nowrap" gap="xs">
+          <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+            {repositorios.length > 0
+              ? t("Os repositórios serão clonados em")
+              : t("Sem pastas nem repositórios, o projeto começa em uma pasta vazia")}
+            {": "}
+            <Text span inherit c="var(--mantine-color-text)">
+              {pastaBase.replace(/[/\\]$/, "")}{separador}{pastaDoNome(nome)}
+            </Text>
+          </Text>
+          <Button size="compact-xs" variant="subtle" style={{ flexShrink: 0 }} onClick={() => void mudarLocal()}>
+            {t("Mudar local")}
+          </Button>
+        </Group>
       )}
     </Stack>
   );
 
-  const ultimoPasso = editando ? 1 : 2;
+  const clonando = ocupado && progresso !== null && progresso.total > 0;
 
   return (
     <Modal
       opened={aberto}
-      onClose={onFechar}
+      onClose={fechar}
+      closeOnClickOutside={false}
       title={t(editando ? "Edit project settings" : "Novo projeto")}
       size="lg"
       centered
     >
       <Stack gap="md">
-        {editando ? (
-          <Stepper active={passo} onStepClick={setPasso} size="sm">
-            <Stepper.Step label={t("Appearance")}>{conteudoAparencia}</Stepper.Step>
-            <Stepper.Step label={t("Authentication")}>{conteudoAutenticacao}</Stepper.Step>
-          </Stepper>
+        {resultado ? (
+          <Alert color="yellow" variant="light" title={t("O projeto foi salvo, mas alguns repositórios não foram clonados")}>
+            <ScrollArea.Autosize mah={260} type="auto">
+              <Stack gap="xs">
+                {resultado.failures.map((falha) => (
+                  <div key={falha.repository}>
+                    <Text size="sm" fw={500}>{falha.repository}</Text>
+                    <Text size="xs" style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>{falha.message}</Text>
+                  </div>
+                ))}
+              </Stack>
+            </ScrollArea.Autosize>
+          </Alert>
         ) : (
-          <Stepper
-            active={passo}
-            onStepClick={(proximo) => {
-              if (proximo < passo) {
-                setErro(null);
-                setPasso(proximo);
-              } else if (proximo > passo && validarPassoOrigem()) {
-                setPasso(proximo);
-              }
-            }}
-            size="sm"
-          >
-            <Stepper.Step label={t("Project & folder")}>{conteudoOrigem}</Stepper.Step>
-            <Stepper.Step label={t("Appearance")}>
-              {conteudoAparencia}
-            </Stepper.Step>
-            <Stepper.Step label={t("Authentication")}>
-              {conteudoAutenticacao}
-            </Stepper.Step>
-          </Stepper>
+          // Durante a clonagem só o progresso interessa; o formulário volta se algo falhar.
+          <fieldset disabled={ocupado} style={{ border: 0, padding: 0, margin: 0, minWidth: 0, display: clonando ? "none" : undefined }}>
+            <Stepper active={passo} onStepClick={irPara} size="sm">
+              <Stepper.Step label={t("Projeto")}>{conteudoProjeto}</Stepper.Step>
+              <Stepper.Step label={t("Conexão")}>{conteudoConexao}</Stepper.Step>
+              <Stepper.Step label={t("Contexto")}>{conteudoContexto}</Stepper.Step>
+            </Stepper>
+          </fieldset>
+        )}
+
+        {clonando && (
+          <Stack gap={6}>
+            <Text size="sm" role="status">
+              {cancelando ? t("Cancelando…") : t("Clonando repositórios: {done} de {total}", progresso)}
+            </Text>
+            <Progress value={(progresso.done / progresso.total) * 100} animated aria-label={t("Repositórios do GitHub")} />
+          </Stack>
         )}
 
         {erro && (
-          <Alert color="red" variant="light">
+          <Alert color="red" variant="light" style={{ overflowWrap: "anywhere" }}>
             {erro}
           </Alert>
         )}
 
-        <Group justify="space-between">
-          <Button variant="subtle" onClick={onFechar}>
-            {t("Cancelar")}
-          </Button>
-          <Group gap="xs">
-            {passo > 0 && (
-              <Button variant="default" onClick={voltar} disabled={ocupado}>
-                {t("Back")}
-              </Button>
-            )}
-            {passo < ultimoPasso && (
-              <Button variant={editando ? "default" : "filled"} onClick={avancar} disabled={ocupado}>
-                {t("Next")}
-              </Button>
-            )}
-            {(editando || passo >= ultimoPasso) && (
-              <Button onClick={concluir} loading={ocupado}>
-                {t(
-                  editando
-                    ? "Save project"
-                    : modo === "criar"
-                      ? "Criar projeto"
-                      : "Importar projeto",
-                )}
-              </Button>
-            )}
-          </Group>
+        <Group
+          justify="space-between"
+          pt="xs"
+          pb="md"
+          mb="calc(var(--mantine-spacing-md) * -1)"
+          style={{ position: "sticky", bottom: 0, zIndex: 1, background: "var(--mantine-color-body)" }}
+        >
+          {clonando ? (
+            <Button
+              variant="subtle"
+              disabled={cancelando}
+              onClick={() => {
+                setCancelando(true);
+                void cancelarClonagem().catch(() => setCancelando(false));
+              }}
+            >
+              {t("Cancelar clonagem")}
+            </Button>
+          ) : resultado ? (
+            <span />
+          ) : (
+            <Button variant="subtle" onClick={fechar} disabled={ocupado}>
+              {t("Cancelar")}
+            </Button>
+          )}
+          {resultado ? (
+            <Group gap="xs">
+              <Button variant="default" onClick={tentarClonarDeNovo} loading={ocupado}>{t("Tentar de novo")}</Button>
+              <Button onClick={fechar} disabled={ocupado}>{t("Concluir")}</Button>
+            </Group>
+          ) : (
+            <Group gap="xs">
+              {passo > 0 && (
+                <Button variant="default" onClick={() => irPara(passo - 1)} disabled={ocupado}>
+                  {t("Back")}
+                </Button>
+              )}
+              {passo < ULTIMO_PASSO && (
+                <Button variant={editando ? "default" : "filled"} onClick={() => irPara(passo + 1)} disabled={ocupado}>
+                  {t("Next")}
+                </Button>
+              )}
+              {(editando || passo === ULTIMO_PASSO) && (
+                <Button onClick={concluir} loading={ocupado} disabled={usaPastaDoAgork && !pastaBase}>
+                  {t(editando ? "Save project" : "Criar projeto")}
+                </Button>
+              )}
+            </Group>
+          )}
         </Group>
       </Stack>
-      {projetoParaEditar && (
-        <GitHubConnectModal
-          opened={githubModalAberto}
-          onClose={() => setGithubModalAberto(false)}
-          projectPath={projetoParaEditar.root}
-          projectName={projetoParaEditar.name}
-          onConnected={(status) => setGithubStatus(status)}
-        />
-      )}
+      <GitHubConnectModal
+        opened={githubModalAberto}
+        onClose={() => setGithubModalAberto(false)}
+        projectPath={conexao}
+        projectName={nome.trim() || null}
+        onConnected={(status) => {
+          setRepositorios([]);
+          setGithub(status);
+        }}
+      />
     </Modal>
   );
 }

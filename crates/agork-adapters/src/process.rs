@@ -155,18 +155,31 @@ impl Drop for ScopedAntigravityMcpConfig {
     }
 }
 
+/// Pastas do contexto fora da raiz do projeto, em uma lista JSON de caminhos absolutos.
+pub const ENV_CONTEXT_DIRS: &str = "AGORK_CONTEXT_DIRS";
+
+/// Pastas do contexto liberadas para esta execução, além de `working_dir`.
+pub fn context_dirs(request: &agork_core::RunRequest) -> Vec<String> {
+    request
+        .env_vars
+        .get(ENV_CONTEXT_DIRS)
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|dir| Path::new(dir).is_absolute())
+        .collect()
+}
+
 /// SSH command for a project with project-scoped identities. Git inherits this for every
 /// configured harness without changing the user's global SSH or Git configuration.
-pub fn project_git_ssh_command(cwd: &Path) -> Option<String> {
-    let config: agork_core::ProjectGitConfig =
-        serde_json::from_slice(&std::fs::read(cwd.join(".agork/git.json")).ok()?).ok()?;
+fn git_ssh_command(config: &agork_core::ProjectGitConfig) -> Option<String> {
     if config.protocol.as_deref() != Some("ssh") || config.ssh_key_paths.is_empty() {
         return None;
     }
     let mut command = String::from("ssh");
-    for key in config.ssh_key_paths {
+    for key in &config.ssh_key_paths {
         command.push_str(" -i ");
-        command.push_str(&shell_quote(&key));
+        command.push_str(&shell_quote(key));
     }
     command.push_str(" -o IdentitiesOnly=yes");
     Some(command)
@@ -180,11 +193,22 @@ pub fn project_git_environment(cwd: &Path) -> Vec<(String, String)> {
     let Ok(config) = serde_json::from_slice::<agork_core::ProjectGitConfig>(&contents) else {
         return Vec::new();
     };
+    git_environment(Some(&config), &[])
+}
+
+/// Ambiente do Git para uma configuração ainda não gravada em disco (ex.: clone feito durante a
+/// criação do projeto). `extra` acrescenta pares de configuração que valem só neste processo.
+pub fn git_environment(
+    config: Option<&agork_core::ProjectGitConfig>,
+    extra: &[(String, String)],
+) -> Vec<(String, String)> {
     let mut env = Vec::new();
     let mut rewrites: Vec<(String, String)> = Vec::new();
-    match config.protocol.as_deref() {
+    match config.and_then(|config| config.protocol.as_deref()) {
         Some("ssh") => {
-            let host = config.ssh_host.as_deref().unwrap_or("github.com");
+            let host = config
+                .and_then(|config| config.ssh_host.as_deref())
+                .unwrap_or("github.com");
             for prefix in [
                 "https://github.com/",
                 "git@github.com:",
@@ -203,6 +227,7 @@ pub fn project_git_environment(cwd: &Path) -> Vec<(String, String)> {
         }
         _ => {}
     }
+    rewrites.extend_from_slice(extra);
     if !rewrites.is_empty() {
         env.push(("GIT_CONFIG_COUNT".into(), rewrites.len().to_string()));
         for (index, (key, value)) in rewrites.into_iter().enumerate() {
@@ -210,7 +235,7 @@ pub fn project_git_environment(cwd: &Path) -> Vec<(String, String)> {
             env.push((format!("GIT_CONFIG_VALUE_{index}"), value));
         }
     }
-    if let Some(ssh_command) = project_git_ssh_command(cwd) {
+    if let Some(ssh_command) = config.and_then(git_ssh_command) {
         env.push(("GIT_SSH_COMMAND".into(), ssh_command));
     }
     env

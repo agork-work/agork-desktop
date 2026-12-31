@@ -90,7 +90,6 @@ import { ImportLocalSessionModal } from "./ImportLocalSessionModal";
 import { detectarDevChecks, executarDevChecks, type TaskWorktreeInfo } from "../api/dev_harness";
 import { getProjectEnvironments, setActiveEnvironment, type ProjectEnvironments } from "../api/vault";
 import type { ReactNode } from "react";
-import type { CSSProperties } from "react";
 import { avatarGuardavel, type ChatMessage } from "./chat-types";
 
 interface Props {
@@ -1257,7 +1256,8 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
         vistos.add(pasta);
         const atuais = await listarDiretorio(pasta);
         entradas.push(...atuais);
-        pendentes.push(...atuais.filter((entry) => entry.isDir).map((entry) => entry.path));
+        // Dependências e builds não são citados com @ e travariam contextos com muitos repositórios.
+        pendentes.push(...atuais.filter((entry) => entry.isDir && entry.name !== "node_modules" && entry.name !== "target").map((entry) => entry.path));
       }
       return entradas;
     };
@@ -2939,10 +2939,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
 
   return (
     <Box
-      className={`${compact ? "chat-central chat-central--embedded" : "chat-central"}${projetoAtual?.appearance?.chatTheme ? " chat-central--project-theme" : ""}`}
-      style={projetoAtual?.appearance?.chatTheme ? {
-        "--agork-project-accent": ({ blue: "#228be6", cyan: "#15aabf", grape: "#be4bdb", green: "#40c057", orange: "#fd7e14", pink: "#e64980", red: "#fa5252", teal: "#12b886", violet: "#7950f2", yellow: "#fab005" } as const)[projetoAtual.appearance.color],
-      } as CSSProperties : undefined}
+      className={compact ? "chat-central chat-central--embedded" : "chat-central"}
     >
       <Modal opened={atividadeAberta} onClose={() => setAtividadeAberta(false)} title={t("Alterações recentes nas threads")} size="lg" centered>
         <Stack gap="lg">
