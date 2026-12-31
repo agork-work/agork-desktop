@@ -4,6 +4,13 @@ Todas as alterações relevantes do **Agork Desktop** são registradas neste arq
 
 O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill/agork-workflow/SKILL.md`).
 
+## [Não lançado]
+
+### Alterado
+- A barra de ícones deu lugar a uma coluna lateral única: Caixa de entrada, Workflow e Módulos no topo, seletor Chat/Código, e Configurações e versão no rodapé. A coluna continua visível em Workflow e Módulos.
+- Botões de janela separados da navegação: no Linux há minimizar, maximizar e fechar à direita; no macOS o espaço dos botões nativos acompanha a coluna.
+- Novo atalho Ctrl/⌘+B para recolher e abrir a coluna (no terminal, Ctrl+B continua indo para o shell).
+
 ## [v0.5.7-beta.1] - 2026-12-28
 
 ### Adicionado

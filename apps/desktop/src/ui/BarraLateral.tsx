@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ActionIcon, Badge, Box, Button, Divider, Group, Loader, Menu, NavLink, ScrollArea, SegmentedControl, Stack, Text, Tooltip } from "@mantine/core";
+import { ActionIcon, Badge, Box, Button, Divider, Group, Indicator, Loader, Menu, NavLink, ScrollArea, SegmentedControl, Stack, Text, Tooltip, UnstyledButton } from "@mantine/core";
 import { spotlight } from "@mantine/spotlight";
 import {
   IconAlertCircle,
@@ -12,12 +12,15 @@ import {
   IconDeviceDesktop,
   IconDots,
   IconFolder,
+  IconInbox,
+  IconMessage,
   IconLayoutSidebarLeftCollapse,
   IconPalette,
   IconPin,
   IconPinnedFilled,
   IconPlus,
   IconRocket,
+  IconRoute,
   IconSearch,
   IconSettings,
   IconPuzzle,
@@ -30,6 +33,8 @@ import { useT } from "./i18n";
 import { useConfirmar } from "./Confirmacao";
 import type { ChatSession } from "./chat-types";
 import type { InboxItem } from "./inbox-types";
+import { ControlesJanela } from "./BarraJanela";
+import { plataforma } from "./plataforma";
 
 const projectIcon = {
   folder: IconFolder,
@@ -66,6 +71,18 @@ interface Props {
   skillSelecionadaPath?: string | null;
   onAbrirSkills?: () => void;
   onAbrirSkill?: (skill: SkillInfo) => void;
+  modulesAtivo?: boolean;
+  workflowAtivo?: boolean;
+  onAbrirWorkflow?: () => void;
+  inboxNaoLidas?: number;
+  onAbrirInbox?: () => void;
+  settingsAtivo?: boolean;
+  appVersion?: string | null;
+  updateVersion?: string | null;
+  onOpenUpdate?: () => void;
+  /** No Linux, com a coluna à direita, os botões da janela ficam no cabeçalho dela. */
+  controlesJanela?: boolean;
+  ladoDireito?: boolean;
   inboxAtivo?: boolean;
   inboxItems?: InboxItem[];
   inboxSelecionadoId?: string | null;
@@ -88,8 +105,8 @@ interface Props {
   onAvancar?: () => void;
 }
 
-// Conteúdo da sidebar: novo projeto/chat, lista de projetos com suas threads como subitens
-// e o ícone de configurações no rodapé.
+// Coluna lateral única: destinos, seletor Chat/Código, lista de projetos com suas threads como
+// subitens e, no rodapé, configurações e versão.
 export function BarraLateral({
   projetos,
   chats,
@@ -100,14 +117,25 @@ export function BarraLateral({
   threadSelecionadaId,
   showCompletedThreads = false,
   busca,
-  onMudarModo: _onMudarModo,
+  onMudarModo,
   onAdicionar,
   modoChatAtivo,
   skillsAtivo = false,
   skills = [],
   skillSelecionadaPath = null,
-  onAbrirSkills: _onAbrirSkills,
+  onAbrirSkills,
   onAbrirSkill,
+  modulesAtivo = false,
+  workflowAtivo = false,
+  onAbrirWorkflow,
+  inboxNaoLidas = 0,
+  onAbrirInbox,
+  settingsAtivo = false,
+  appVersion = null,
+  updateVersion = null,
+  onOpenUpdate,
+  controlesJanela = false,
+  ladoDireito = false,
   inboxAtivo = false,
   inboxItems = [],
   inboxSelecionadoId = null,
@@ -122,7 +150,7 @@ export function BarraLateral({
   onExcluirChat,
   onExcluirProjeto,
   onEditarProjeto,
-  onConfiguracoes: _onConfiguracoes,
+  onConfiguracoes,
   onMinimizarSidebar,
   podeVoltar = false,
   podeAvancar = false,
@@ -179,6 +207,17 @@ export function BarraLateral({
       )
     : skills;
 
+  // Workflow, Módulos, inbox e configurações ocupam a tela; nelas nenhum modo fica marcado.
+  const emOutraTela = settingsAtivo || inboxAtivo || workflowAtivo || modulesAtivo;
+  const destinos = [
+    { label: t("Caixa de entrada"), icone: IconInbox, ativo: !settingsAtivo && inboxAtivo, abrir: onAbrirInbox, contador: inboxNaoLidas },
+    { label: t("Workflow"), icone: IconRoute, ativo: !settingsAtivo && workflowAtivo, abrir: onAbrirWorkflow, contador: 0 },
+    { label: t("Modules"), icone: IconPuzzle, ativo: !settingsAtivo && modulesAtivo, abrir: onAbrirSkills, contador: 0 },
+  ];
+  const rotuloVersao = updateVersion
+    ? t("Atualização disponível: v{version}", { version: updateVersion })
+    : t("Agork v{version} · Verificar atualizações", { version: appVersion ?? "" });
+
   return (
     <Stack h="100%" gap="sm">
       <Group
@@ -191,7 +230,8 @@ export function BarraLateral({
         style={{
           flexShrink: 0,
           margin: "-16px -8px 0 -8px",
-          padding: "0 8px 0 12px",
+          // Os botões nativos do macOS ficam sobre o canto superior esquerdo da janela.
+          padding: ladoDireito || plataforma() !== "macos" ? "0 8px 0 12px" : "0 8px 0 88px",
         }}
       >
         {onMinimizarSidebar && (
@@ -216,7 +256,42 @@ export function BarraLateral({
             <IconSearch size={16} />
           </ActionIcon>
         </Tooltip>
+        {controlesJanela && (
+          <Group justify="flex-end" style={{ flex: 1 }} data-tauri-drag-region>
+            <ControlesJanela />
+          </Group>
+        )}
       </Group>
+
+      <Stack component="nav" aria-label={t("Modo de trabalho")} gap={1} style={{ flexShrink: 0 }}>
+        {destinos.map((destino) => (
+          <NavLink
+            key={destino.label}
+            component="button"
+            type="button"
+            className="sidebar-list-item"
+            leftSection={<destino.icone size={17} stroke={1.6} />}
+            rightSection={destino.contador > 0 ? <Badge size="sm" color="blue" variant="filled">{destino.contador > 99 ? "99+" : destino.contador}</Badge> : undefined}
+            label={destino.label}
+            active={destino.ativo}
+            aria-current={destino.ativo ? "page" : undefined}
+            onClick={() => destino.abrir?.()}
+          />
+        ))}
+      </Stack>
+
+      <SegmentedControl
+        fullWidth
+        size="xs"
+        style={{ flexShrink: 0 }}
+        aria-label={t("Modo de trabalho")}
+        value={emOutraTela ? "" : modoChatAtivo ? "chat" : "code"}
+        onChange={(valor) => onMudarModo(valor === "chat")}
+        data={[
+          { value: "chat", label: <Group gap={6} justify="center" wrap="nowrap"><IconMessage size={14} />{t("Chat")}</Group> },
+          { value: "code", label: <Group gap={6} justify="center" wrap="nowrap"><IconCode size={14} />{t("Código")}</Group> },
+        ]}
+      />
 
       <ScrollArea flex={1} mih={0} type="auto">
         <Stack gap={1}>
@@ -686,6 +761,41 @@ export function BarraLateral({
             )}
         </Stack>
       </ScrollArea>
+
+      <Group gap={4} wrap="nowrap" pt={6} style={{ flexShrink: 0, borderTop: "1px solid var(--mantine-color-default-border)" }}>
+        <NavLink
+          component="button"
+          type="button"
+          className="sidebar-list-item"
+          style={{ flex: 1, minWidth: 0 }}
+          leftSection={<IconSettings size={17} stroke={1.6} />}
+          label={t("Configurações")}
+          active={settingsAtivo}
+          aria-current={settingsAtivo ? "page" : undefined}
+          onClick={onConfiguracoes}
+        />
+        {appVersion ? (
+          <Tooltip label={rotuloVersao} position="top" withArrow>
+            <Indicator inline size={8} offset={2} color="blue" processing disabled={!updateVersion}>
+              <UnstyledButton
+                onClick={onOpenUpdate}
+                aria-label={rotuloVersao}
+                style={{
+                  padding: "3px 8px",
+                  borderRadius: 999,
+                  fontSize: "calc(var(--agork-font-size, 13px) * 0.78)",
+                  whiteSpace: "nowrap",
+                  fontWeight: updateVersion ? 600 : 500,
+                  color: updateVersion ? "var(--mantine-color-blue-filled)" : "var(--mantine-color-dimmed)",
+                  background: updateVersion ? "var(--mantine-color-blue-light)" : "transparent",
+                }}
+              >
+                v{appVersion}
+              </UnstyledButton>
+            </Indicator>
+          </Tooltip>
+        ) : null}
+      </Group>
     </Stack>
   );
 }

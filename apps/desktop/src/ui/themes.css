@@ -11,7 +11,6 @@
   --agork-user-message: color-mix(in srgb, var(--mantine-primary-color-filled) 11%, var(--mantine-color-body));
   --agork-user-border: color-mix(in srgb, var(--mantine-primary-color-filled) 24%, var(--mantine-color-default-border));
   --agork-sidebar-bg: color-mix(in srgb, var(--mantine-color-body) 90%, black);
-  --agork-rail-bg: color-mix(in srgb, var(--agork-sidebar-bg) 94%, black);
   --agork-window-radius: 0px;
   --agork-frame-inset: 0px;
   --agork-frame-radius: 0px;
@@ -284,7 +283,6 @@
 :root[data-agork-theme="sublime-mariana"] {
   --agork-chat-bg: color-mix(in srgb, var(--mantine-color-body) 93%, white);
   --agork-sidebar-bg: color-mix(in srgb, var(--mantine-color-body) 84%, black);
-  --agork-rail-bg: color-mix(in srgb, var(--mantine-color-body) 72%, black);
 }
 
 :root[data-mantine-color-scheme="light"],
@@ -293,7 +291,6 @@
 :root[data-agork-theme="codex-light"] {
   --agork-chat-bg: color-mix(in srgb, var(--mantine-color-body) 50%, white);
   --agork-sidebar-bg: color-mix(in srgb, var(--mantine-color-body) 93%, black);
-  --agork-rail-bg: color-mix(in srgb, var(--mantine-color-body) 87%, black);
 }
 
 :root[data-agork-theme="light"] { color-scheme: light; }
@@ -321,34 +318,35 @@ body {
   bottom: 0;
 }
 
-.agork-shell-with-rail {
-  --agork-rail-width: 92px;
-}
-
-.agork-shell-with-rail .mantine-AppShell-header,
-.agork-shell-with-rail .mantine-AppShell-navbar,
-.agork-shell-with-rail .mantine-AppShell-main {
+.agork-shell .mantine-AppShell-header,
+.agork-shell .mantine-AppShell-navbar,
+.agork-shell .mantine-AppShell-main {
   background-color: var(--agork-sidebar-bg);
 }
 
-.agork-shell-with-rail .mantine-AppShell-header {
-  left: var(--agork-rail-width);
+.agork-shell .mantine-AppShell-header {
+  top: var(--agork-titlebar-height, 0px);
   border-bottom: 1px solid var(--mantine-color-default-border);
 }
 
-.agork-shell-with-rail .mantine-AppShell-navbar {
-  left: var(--agork-rail-width);
+.agork-shell .mantine-AppShell-navbar {
   border-right: 0;
   transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
 }
 
-.agork-shell-with-rail .mantine-AppShell-aside {
+.agork-shell .mantine-AppShell-aside {
   border-left: 0;
 }
 
-.agork-shell-with-rail .mantine-AppShell-main {
-  padding-left: calc(var(--agork-rail-width) + var(--app-shell-navbar-offset, 0px));
-  transition: padding-left 240ms cubic-bezier(0.22, 1, 0.36, 1);
+.agork-window-bar {
+  position: fixed;
+  top: 0;
+  z-index: 160;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 8px;
+  background: var(--agork-sidebar-bg);
 }
 
 /* O chat fica sempre em primeiro plano; painéis e threads ocupam a coluna ao lado. */
