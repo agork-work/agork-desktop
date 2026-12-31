@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Alert, Anchor, Badge, Button, Checkbox, Group, Loader, Paper, ScrollArea, Select, Stack, Text, TextInput } from "@mantine/core";
+import { Alert, Anchor, Badge, Button, Checkbox, Group, Loader, Paper, Select, Stack, Text, TextInput } from "@mantine/core";
 import { IconSearch } from "@tabler/icons-react";
 import { invoke } from "@tauri-apps/api/core";
 import { listarDonosGitHub, listarRepositoriosDoDono, type GitHubOwner, type GitHubOwnerRepo } from "../api/git";
@@ -107,6 +107,30 @@ export function SeletorRepositorios({ projectPath, selecionados, onChange }: Pro
         />
       </Group>
 
+      <Group justify="space-between" gap="xs">
+        {selecionados.length > 0 ? (
+          <Group gap="xs">
+            <Text size="sm" fw={500}>
+              {t(
+                selecionados.length === 1
+                  ? "1 repositório selecionado ({tamanho})"
+                  : "{count} repositórios selecionados ({tamanho})",
+                { count: selecionados.length, tamanho },
+              )}
+            </Text>
+            <Button size="compact-xs" variant="subtle" onClick={() => onChange([])}>{t("Limpar seleção")}</Button>
+          </Group>
+        ) : <span />}
+        <Anchor
+          component="button"
+          type="button"
+          size="xs"
+          onClick={() => void invoke("open_external_url", { url: URL_AUTORIZAR_ORGANIZACAO })}
+        >
+          {t("Não vê sua organização? Autorize o Agork no GitHub")}
+        </Anchor>
+      </Group>
+
       {erro ? (
         <Alert color="red" variant="light">{erro}</Alert>
       ) : repositorios === null ? (
@@ -132,7 +156,6 @@ export function SeletorRepositorios({ projectPath, selecionados, onChange }: Pro
               description={ativos.length < repositorios.length ? t("Arquivados ficam de fora.") : undefined}
             />
           )}
-          <ScrollArea.Autosize mah={200} type="auto">
             <Stack gap="xs" p="xs">
               {visiveis.map((repo) => (
                 <Checkbox
@@ -153,33 +176,8 @@ export function SeletorRepositorios({ projectPath, selecionados, onChange }: Pro
               ))}
               {visiveis.length === 0 && <Text size="sm" c="dimmed">{t("Nenhum repositório encontrado.")}</Text>}
             </Stack>
-          </ScrollArea.Autosize>
         </Paper>
       )}
-
-      <Group justify="space-between" gap="xs">
-        {selecionados.length > 0 ? (
-          <Group gap="xs">
-            <Text size="sm" fw={500}>
-              {t(
-                selecionados.length === 1
-                  ? "1 repositório selecionado ({tamanho})"
-                  : "{count} repositórios selecionados ({tamanho})",
-                { count: selecionados.length, tamanho },
-              )}
-            </Text>
-            <Button size="compact-xs" variant="subtle" onClick={() => onChange([])}>{t("Limpar seleção")}</Button>
-          </Group>
-        ) : <span />}
-        <Anchor
-          component="button"
-          type="button"
-          size="xs"
-          onClick={() => void invoke("open_external_url", { url: URL_AUTORIZAR_ORGANIZACAO })}
-        >
-          {t("Não vê sua organização? Autorize o Agork no GitHub")}
-        </Anchor>
-      </Group>
     </Stack>
   );
 }
