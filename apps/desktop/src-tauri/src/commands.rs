@@ -1604,7 +1604,7 @@ fn carregar_painel_github(root: &Path) -> Result<GitHubDashboardDto, ErroApp> {
     })
 }
 
-fn carregar_historico_git(root: &Path) -> Result<GitHistoryDto, ErroApp> {
+fn carregar_historico_git(root: &RepositorioGit) -> Result<GitHistoryDto, ErroApp> {
     let branches_output = executar_git(
         root,
         &[
@@ -1688,7 +1688,7 @@ fn carregar_historico_git(root: &Path) -> Result<GitHistoryDto, ErroApp> {
     })
 }
 
-fn carregar_commits(root: &Path, args: &[&str]) -> Result<Vec<GitCommitDto>, ErroApp> {
+fn carregar_commits(root: &RepositorioGit, args: &[&str]) -> Result<Vec<GitCommitDto>, ErroApp> {
     let output = executar_git(root, args)?;
     if !output.status.success() {
         return Err(erro_git(&output));
@@ -1714,32 +1714,32 @@ fn carregar_commits(root: &Path, args: &[&str]) -> Result<Vec<GitCommitDto>, Err
         .collect())
 }
 
-fn raiz_git_do_projeto(state: &AppState) -> Result<PathBuf, ErroApp> {
-    let root = bloquear(&state.project)?
+/// Repositório em que um comando Git atua: a pasta escolhida e a raiz do projeto, de onde vem a
+/// configuração de autenticação que vale para todos os repositórios dele.
+struct RepositorioGit {
+    projeto: PathBuf,
+    pasta: PathBuf,
+}
+
+/// Sem `repo_path`, é a raiz do projeto; com ele, um repositório listado por `github_list_subrepos`.
+fn repositorio_git(state: &AppState, repo_path: Option<&str>) -> Result<RepositorioGit, ErroApp> {
+    let projeto = bloquear(&state.project)?
         .as_ref()
         .map(|project| project.root.clone())
         .ok_or_else(|| ErroApp::new("git.no_project", "abra um projeto primeiro"))?;
-    let git = find_executable("git", Tool::Codex)
-        .map_err(|_| ErroApp::new("git.not_installed", "git não está instalado"))?;
-    let output = Command::new(git)
-        .current_dir(&root)
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .map_err(erro_interno)?;
-    if !output.status.success() {
-        return Err(ErroApp::new(
-            "git.not_repository",
-            "o projeto aberto não é um repositório Git",
-        ));
-    }
-    Ok(root)
+    let repo = RepositorioGit {
+        pasta: crate::github::resolve_repo_dir(state, repo_path)?,
+        projeto,
+    };
+    executar_git(&repo, &["rev-parse", "--show-toplevel"])?;
+    Ok(repo)
 }
 
-fn executar_git(project_root: &Path, args: &[&str]) -> Result<std::process::Output, ErroApp> {
+fn executar_git(repo: &RepositorioGit, args: &[&str]) -> Result<std::process::Output, ErroApp> {
     let git = find_executable("git", Tool::Codex)
         .map_err(|_| ErroApp::new("git.not_installed", "git não está instalado"))?;
     let repository = Command::new(&git)
-        .current_dir(project_root)
+        .current_dir(&repo.pasta)
         .args(["rev-parse", "--show-toplevel"])
         .output()
         .map_err(erro_interno)?;
@@ -1752,13 +1752,13 @@ fn executar_git(project_root: &Path, args: &[&str]) -> Result<std::process::Outp
     let repository_root = PathBuf::from(String::from_utf8_lossy(&repository.stdout).trim());
     let mut command = Command::new(git);
     command.current_dir(repository_root).args(args);
-    for (key, value) in agork_adapters::process::project_git_environment(project_root) {
+    for (key, value) in agork_adapters::process::project_git_environment(&repo.projeto) {
         command.env(key, value);
     }
     command.output().map_err(erro_interno)
 }
 
-fn git_status_no_bloqueante(root: &Path) -> Result<GitRepositoryStatusDto, ErroApp> {
+fn git_status_no_bloqueante(root: &RepositorioGit) -> Result<GitRepositoryStatusDto, ErroApp> {
     let branch_output = executar_git(root, &["branch", "--show-current"])?;
     if !branch_output.status.success() {
         return Err(erro_git(&branch_output));
@@ -1874,16 +1874,20 @@ fn erro_git(output: &std::process::Output) -> ErroApp {
 #[tauri::command]
 pub async fn git_repository_status(
     state: State<'_, AppState>,
+    repo_path: Option<String>,
 ) -> Result<GitRepositoryStatusDto, ErroApp> {
-    let root = raiz_git_do_projeto(&state)?;
+    let root = repositorio_git(&state, repo_path.as_deref())?;
     tauri::async_runtime::spawn_blocking(move || git_status_no_bloqueante(&root))
         .await
         .map_err(erro_interno)?
 }
 
 #[tauri::command]
-pub async fn git_repository_history(state: State<'_, AppState>) -> Result<GitHistoryDto, ErroApp> {
-    let root = raiz_git_do_projeto(&state)?;
+pub async fn git_repository_history(
+    state: State<'_, AppState>,
+    repo_path: Option<String>,
+) -> Result<GitHistoryDto, ErroApp> {
+    let root = repositorio_git(&state, repo_path.as_deref())?;
     tauri::async_runtime::spawn_blocking(move || carregar_historico_git(&root))
         .await
         .map_err(erro_interno)?
@@ -1893,8 +1897,9 @@ pub async fn git_repository_history(state: State<'_, AppState>) -> Result<GitHis
 pub async fn git_create_branch(
     state: State<'_, AppState>,
     name: String,
+    repo_path: Option<String>,
 ) -> Result<GitActionResultDto, ErroApp> {
-    let root = raiz_git_do_projeto(&state)?;
+    let root = repositorio_git(&state, repo_path.as_deref())?;
     tauri::async_runtime::spawn_blocking(move || {
         let name = name.trim();
         if name.is_empty() {
@@ -1927,8 +1932,9 @@ pub async fn git_create_branch(
 pub async fn git_commit_changes(
     state: State<'_, AppState>,
     message: String,
+    repo_path: Option<String>,
 ) -> Result<GitActionResultDto, ErroApp> {
-    let root = raiz_git_do_projeto(&state)?;
+    let root = repositorio_git(&state, repo_path.as_deref())?;
     tauri::async_runtime::spawn_blocking(move || {
         let message = message.trim();
         if message.is_empty() {
@@ -1962,8 +1968,11 @@ pub async fn git_commit_changes(
 }
 
 #[tauri::command]
-pub async fn git_push(state: State<'_, AppState>) -> Result<GitActionResultDto, ErroApp> {
-    let root = raiz_git_do_projeto(&state)?;
+pub async fn git_push(
+    state: State<'_, AppState>,
+    repo_path: Option<String>,
+) -> Result<GitActionResultDto, ErroApp> {
+    let root = repositorio_git(&state, repo_path.as_deref())?;
     tauri::async_runtime::spawn_blocking(move || {
         let status = git_status_no_bloqueante(&root)?;
         if status.branch.is_empty() {
@@ -5401,6 +5410,41 @@ mod tests {
             model: "gpt-5-codex".into(),
             ..dto_novo(nome)
         }
+    }
+
+    #[test]
+    fn git_atua_no_repositorio_escolhido_com_a_configuracao_do_projeto() {
+        let projeto = std::env::temp_dir().join(format!("agork-git-{}", std::process::id()));
+        let pasta = projeto.join("servico");
+        let _ = std::fs::remove_dir_all(&projeto);
+        std::fs::create_dir_all(projeto.join(".agork")).unwrap();
+        std::fs::create_dir_all(&pasta).unwrap();
+        std::fs::write(
+            projeto.join(".agork/git.json"),
+            r#"{"protocol":"ssh","sshKeyPaths":[]}"#,
+        )
+        .unwrap();
+        for (dir, branch) in [(&projeto, "principal"), (&pasta, "do-servico")] {
+            let init = Command::new("git")
+                .current_dir(dir)
+                .args(["init", "-q", "-b", branch])
+                .status()
+                .unwrap();
+            assert!(init.success());
+        }
+        let repo = RepositorioGit {
+            projeto: projeto.clone(),
+            pasta,
+        };
+
+        assert_eq!(
+            git_status_no_bloqueante(&repo).unwrap().branch,
+            "do-servico"
+        );
+        let reescrita = executar_git(&repo, &["config", "--get-regexp", "^url\\."]).unwrap();
+        assert!(String::from_utf8_lossy(&reescrita.stdout).contains("insteadof"));
+
+        let _ = std::fs::remove_dir_all(&projeto);
     }
 
     #[test]

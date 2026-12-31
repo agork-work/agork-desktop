@@ -318,7 +318,7 @@ fn parse_github_owner_repo(remote_url: &str) -> Option<(String, String)> {
     None
 }
 
-fn resolve_repo_dir(
+pub(crate) fn resolve_repo_dir(
     state: &AppState,
     subrepo_path: Option<&str>,
 ) -> Result<std::path::PathBuf, ErroApp> {

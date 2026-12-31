@@ -190,8 +190,14 @@ export const desconectarGitHubApp = (projectPath?: string | null) =>
   invoke<void>("github_app_disconnect", { projectPath: projectPath?.trim() || null });
 export const criarGitHubAppNoNavegador = () =>
   invoke<{ clientId: string; appUrl: string | null }>("github_app_create_via_manifest");
-export const carregarStatusDoRepositorio = () => invoke<GitRepositoryStatus>("git_repository_status");
-export const carregarHistoricoRepositorio = () => invoke<GitHistory>("git_repository_history");
-export const criarBranchGit = (name: string) => invoke<GitActionResult>("git_create_branch", { name });
-export const commitarAlteracoesGit = (message: string) => invoke<GitActionResult>("git_commit_changes", { message });
-export const enviarPushGit = () => invoke<GitActionResult>("git_push");
+// Sem `repo`, os comandos atuam na raiz do projeto.
+const repoPath = (repo?: string) => (repo && repo !== "." ? repo : null);
+export const carregarStatusDoRepositorio = (repo?: string) =>
+  invoke<GitRepositoryStatus>("git_repository_status", { repoPath: repoPath(repo) });
+export const carregarHistoricoRepositorio = (repo?: string) =>
+  invoke<GitHistory>("git_repository_history", { repoPath: repoPath(repo) });
+export const criarBranchGit = (name: string, repo?: string) =>
+  invoke<GitActionResult>("git_create_branch", { name, repoPath: repoPath(repo) });
+export const commitarAlteracoesGit = (message: string, repo?: string) =>
+  invoke<GitActionResult>("git_commit_changes", { message, repoPath: repoPath(repo) });
+export const enviarPushGit = (repo?: string) => invoke<GitActionResult>("git_push", { repoPath: repoPath(repo) });
