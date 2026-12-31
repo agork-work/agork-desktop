@@ -175,6 +175,15 @@ export const escolherChaveSsh = () => invoke<string[] | null>("pick_ssh_private_
 export const carregarPainelGitHub = (subrepoPath?: string) =>
   invoke<GitHubDashboard>("github_app_dashboard", { subrepoPath: subrepoPath && subrepoPath !== "." ? subrepoPath : null });
 export const listarSubRepositoriosGit = () => invoke<GitSubRepo[]>("github_list_subrepos");
+export interface GitRepoStatus {
+  path: string;
+  pipelineBroken: boolean;
+  branchPr: number | null;
+  openPrs: number;
+}
+
+export const carregarStatusDosRepositorios = (paths: string[]) =>
+  invoke<GitRepoStatus[]>("github_repos_status", { paths });
 export const statusGitHubApp = (projectPath?: string | null) =>
   invoke<GitHubAppStatus>("github_app_status", { projectPath: projectPath?.trim() || null });
 export const listarDonosGitHub = (projectPath: string) =>

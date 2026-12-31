@@ -102,6 +102,7 @@ fn main() {
             agork_desktop::github::github_app_disconnect,
             agork_desktop::github::github_app_create_via_manifest,
             agork_desktop::github::github_list_subrepos,
+            agork_desktop::github::github_repos_status,
             agork_desktop::github::github_app_dashboard,
             agork_desktop::github::github_list_owners,
             agork_desktop::github::github_list_owner_repos,
