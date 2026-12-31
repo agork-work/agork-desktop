@@ -130,7 +130,7 @@ export function SkillEditorWorkspace({ initialSkill, onClose }: Props) {
   return (
     <Box className="chat-central" style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "hidden", border: 0, borderRadius: 0 }}>
       <Stack gap={0} mih={0} style={{ flex: 1, minWidth: 0, overflow: "hidden" }}>
-        <Group justify="space-between" wrap="nowrap" px="md" py="xs" style={{ borderBottom: "1px solid var(--mantine-color-default-border)" }}>
+        <Group className="agork-top-header" data-tauri-drag-region justify="space-between" wrap="nowrap" px="md" py="xs" style={{ borderBottom: "1px solid var(--mantine-color-default-border)" }}>
           <Box miw={0}>
             <Text size="xs" c="dimmed">{t("Markdown skill editor")}</Text>
             <Group gap="xs" wrap="nowrap">

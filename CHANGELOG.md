@@ -14,6 +14,7 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 ### Alterado
 - A barra de ícones deu lugar a uma coluna lateral única: Caixa de entrada, Workflow e Módulos no topo, seletor Chat/Código, e Configurações e versão no rodapé. A coluna continua visível em Workflow e Módulos.
 - Botões de janela separados da navegação: no Linux há minimizar, maximizar e fechar à direita; no macOS o espaço dos botões nativos acompanha a coluna.
+- macOS e Windows: recolher a coluna não cria mais uma faixa no topo; o botão de reabrir fica na linha do cabeçalho, alinhado aos botões nativos.
 - Novo atalho Ctrl/⌘+B para recolher e abrir a coluna (no terminal, Ctrl+B continua indo para o shell).
 
 ### Removido

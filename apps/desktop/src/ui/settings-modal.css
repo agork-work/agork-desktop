@@ -26,6 +26,8 @@
   background: var(--mantine-color-default);
 }
 
+:root[data-agork-platform="macos"] .settings-sidebar { padding-top: 56px; }
+
 .settings-nav-item {
   border-radius: var(--mantine-radius-md);
   padding: 4px 8px;
