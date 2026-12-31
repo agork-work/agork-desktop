@@ -74,6 +74,7 @@ impl LoopGuard {
             | AgentEvent::Text(_)
             | AgentEvent::TextDelta(_)
             | AgentEvent::Usage(_)
+            | AgentEvent::ContextWindow { .. }
             | AgentEvent::Limit { .. } => return None,
         };
 

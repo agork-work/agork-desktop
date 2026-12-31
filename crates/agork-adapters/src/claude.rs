@@ -360,9 +360,28 @@ fn analisar_assistente(valor: &Value, eventos: &mut Vec<AgentEvent>) {
             }
         }
     }
-    if let Some(uso) = mensagem.get("usage").and_then(ler_uso) {
-        eventos.push(AgentEvent::Usage(uso));
+    // Ocupação da janela na chamada atual (#140): ignora mensagens de subagentes (`parent_tool_use_id`)
+    // e não usa `output_tokens` parcial (provisório); o consumo total sai apenas no `result`.
+    let eh_subagente = valor
+        .get("parent_tool_use_id")
+        .is_some_and(|v| !v.is_null());
+    if !eh_subagente {
+        if let Some(uso) = mensagem.get("usage").and_then(ler_uso) {
+            if uso.input_tokens > 0 {
+                eventos.push(AgentEvent::ContextWindow {
+                    used_tokens: uso.input_tokens,
+                    limit_tokens: None,
+                });
+            }
+        }
     }
+}
+
+fn extrair_context_window(valor: &Value) -> Option<u64> {
+    let mapa = valor.get("modelUsage")?.as_object()?;
+    mapa.values()
+        .filter_map(|info| info.get("contextWindow").and_then(Value::as_u64))
+        .find(|&cw| cw > 0)
 }
 
 fn analisar_resultado(valor: &Value, analise: &mut Analise) {
@@ -370,6 +389,12 @@ fn analisar_resultado(valor: &Value, analise: &mut Analise) {
     let uso = valor.get("usage").and_then(ler_uso);
     if let Some(uso) = uso {
         analise.eventos.push(AgentEvent::Usage(uso));
+    }
+    if let Some(limit) = extrair_context_window(valor) {
+        analise.eventos.push(AgentEvent::ContextWindow {
+            used_tokens: 0,
+            limit_tokens: Some(limit),
+        });
     }
 
     let subtipo = valor.get("subtype").and_then(Value::as_str).unwrap_or("");
@@ -501,15 +526,15 @@ mod tests {
     }
 
     #[test]
-    fn texto_do_assistente_vira_text_e_usage() {
+    fn texto_do_assistente_vira_text_e_context_window() {
         assert_eq!(
             parse_line(LINHA_TEXTO),
             vec![
                 AgentEvent::Text("Vou rodar os testes.".into()),
-                AgentEvent::Usage(Usage {
-                    input_tokens: 120,
-                    output_tokens: 14
-                }),
+                AgentEvent::ContextWindow {
+                    used_tokens: 120,
+                    limit_tokens: None,
+                },
             ]
         );
     }
@@ -710,12 +735,36 @@ mod tests {
             acumulador.receber(LINHA_TEXTO),
             vec![
                 AgentEvent::Text("Vou rodar os testes.".into()),
-                AgentEvent::Usage(Usage {
-                    input_tokens: 120,
-                    output_tokens: 14
-                }),
+                AgentEvent::ContextWindow {
+                    used_tokens: 120,
+                    limit_tokens: None,
+                },
             ]
         );
+    }
+
+    #[test]
+    fn subagente_nao_altera_context_window_e_result_traz_limite() {
+        let sub_line = r#"{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"content":[{"type":"text","text":"sub"}],"usage":{"input_tokens":9999,"output_tokens":5}}}"#;
+        let sub_events = parse_line(sub_line);
+        assert!(
+            !sub_events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::ContextWindow { .. })),
+            "subagente não deve emitir ContextWindow"
+        );
+
+        let res_line = r#"{"type":"result","subtype":"success","result":"ok","session_id":"s1","usage":{"input_tokens":210000,"output_tokens":500},"modelUsage":{"claude-opus-5-5":{"contextWindow":1000000}}}"#;
+        let mut acc = Acumulador::default();
+        let res_events = acc.receber(res_line);
+        assert!(res_events.contains(&AgentEvent::Usage(Usage {
+            input_tokens: 210000,
+            output_tokens: 500,
+        })));
+        assert!(res_events.contains(&AgentEvent::ContextWindow {
+            used_tokens: 0,
+            limit_tokens: Some(1_000_000),
+        }));
     }
 
     #[test]

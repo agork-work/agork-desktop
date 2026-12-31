@@ -1529,13 +1529,11 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
           if (idx < 0 || current[idx]?.role !== "assistant") return current;
           const alvo = current[idx];
           const anterior = alvo.usage ?? { inputTokens: 0, outputTokens: 0 };
-          // `inputTokens` representa o tamanho da janela de contexto no passo atual (não soma cumulativa
-          // de múltiplos tool calls). Quando o resumo final (`total`) chega após deltas por turno,
-          // preservamos o último snapshot de contexto para evitar somatório inflado de sub-turnos.
+          // `usage` acumula o consumo total da resposta (#140); a ocupação da janela chega em `context-window`.
           const nextInputTokens =
             event.mode === "delta"
-              ? (event.inputTokens > 0 ? event.inputTokens : anterior.inputTokens)
-              : (anterior.inputTokens > 0 ? anterior.inputTokens : event.inputTokens);
+              ? anterior.inputTokens + event.inputTokens
+              : Math.max(anterior.inputTokens, event.inputTokens);
           const nextOutputTokens =
             event.mode === "delta"
               ? anterior.outputTokens + event.outputTokens
@@ -1547,6 +1545,29 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
               outputTokens: nextOutputTokens,
             },
           } : item);
+        });
+      } else if (event.kind === "context-window") {
+        flushDeltas();
+        atualizarMensagensDaExecucao((current) => {
+          const alvoId = mensagemAgenteAtual.current;
+          let idx = alvoId ? current.findIndex((item) => item.id === alvoId) : -1;
+          if (idx < 0) {
+            for (let i = current.length - 1; i >= 0; i -= 1) {
+              const item = current[i];
+              if (item.role === "assistant" && (!threadEmExecucao.current || item.threadId === threadEmExecucao.current)) {
+                idx = i;
+                break;
+              }
+            }
+          }
+          if (idx < 0 || current[idx]?.role !== "assistant") return current;
+          const alvo = current[idx];
+          const prev = alvo.contextWindow;
+          const usedTokens = event.usedTokens > 0 ? event.usedTokens : (prev?.usedTokens ?? 0);
+          const limitTokens = event.limitTokens ?? prev?.limitTokens ?? null;
+          return current.map((item, i) =>
+            i === idx ? { ...item, contextWindow: { usedTokens, limitTokens } } : item,
+          );
         });
       } else if (event.kind === "approval") {
         flushDeltas(event.runId);

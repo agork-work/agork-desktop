@@ -435,7 +435,9 @@ impl Acumulador {
             }
             AgentEvent::Error(mensagem) => self.erro = Some(mensagem.clone()),
             AgentEvent::Limit { message } => self.erro = Some(message.clone()),
-            AgentEvent::ToolUse { .. } | AgentEvent::ToolActivity { .. } => {}
+            AgentEvent::ToolUse { .. }
+            | AgentEvent::ToolActivity { .. }
+            | AgentEvent::ContextWindow { .. } => {}
         }
         true
     }

@@ -201,6 +201,10 @@ fn parse_line(line: &str) -> Vec<AgentEvent> {
                     input_tokens: tokens.get("input").and_then(Value::as_u64).unwrap_or(0),
                     output_tokens: tokens.get("output").and_then(Value::as_u64).unwrap_or(0),
                 };
+                events.push(AgentEvent::ContextWindow {
+                    used_tokens: usage.input_tokens.saturating_add(usage.output_tokens),
+                    limit_tokens: None,
+                });
                 events.push(AgentEvent::Usage(usage));
             }
         }
@@ -231,11 +235,17 @@ impl StreamResult {
         match event {
             AgentEvent::SessionStarted(id) => self.session_id = Some(id.clone()),
             AgentEvent::Text(text) => self.final_text.push_str(text),
-            AgentEvent::Usage(usage) => self.usage = *usage,
+            AgentEvent::Usage(usage) => {
+                self.usage.input_tokens =
+                    self.usage.input_tokens.saturating_add(usage.input_tokens);
+                self.usage.output_tokens =
+                    self.usage.output_tokens.saturating_add(usage.output_tokens);
+            }
             AgentEvent::Error(message) => self.error = Some(message.clone()),
             AgentEvent::TextDelta(_)
             | AgentEvent::ToolUse { .. }
             | AgentEvent::ToolActivity { .. }
+            | AgentEvent::ContextWindow { .. }
             | AgentEvent::Limit { .. } => {}
         }
     }

@@ -91,8 +91,9 @@ interface Props {
   onAvancar?: () => void;
 }
 
-// Coluna lateral única: destinos, seletor Chat/Código, lista de projetos com suas threads como
-// subitens e, no rodapé, configurações e versão.
+// Coluna lateral única (#135): zona global no topo (destinos, seletor Chat/Código e pendências),
+// separada por divisor do seletor de projeto e seus itens (Report Artifact, Chat e Conversas),
+// e no rodapé configurações e versão.
 export function BarraLateral({
   projetos,
   chats,
@@ -239,21 +240,7 @@ export function BarraLateral({
         )}
       </Group>
 
-      {comSeletor && (
-        <SeletorProjeto
-          projetos={projetos}
-          projetoAtual={projetoAtual}
-          fixados={pinnedRoots}
-          avisos={avisos}
-          onSelecionar={onAbrirProjeto}
-          onNovo={onAdicionar}
-          onAlternarPin={alternarPin}
-          onEditar={onEditarProjeto}
-          onExcluir={onExcluirProjeto}
-        />
-      )}
-
-      <Stack component="nav" aria-label={t("Modo de trabalho")} gap={1} style={{ flexShrink: 0 }}>
+      <Stack component="nav" aria-label={t("Navegação")} gap={1} style={{ flexShrink: 0 }}>
         {destinos.map((destino) => (
           <NavLink
             key={destino.label}
@@ -282,6 +269,82 @@ export function BarraLateral({
           { value: "code", label: <Group gap={6} justify="center" wrap="nowrap"><IconCode size={14} />{t("Código")}</Group> },
         ]}
       />
+
+      {comSeletor && !inboxAtivo && (() => {
+        const pendentes = inboxItems.filter((item) => item.status === "pending");
+        const visiveis = pendentes.slice(0, 3);
+        return (
+          <>
+            {pendentes.length > 0 && (
+              <Stack gap={1} style={{ flexShrink: 0 }}>
+                <Group justify="space-between" px={8} py={2}>
+                  <Group gap={6}>
+                    <IconAlertCircle size={13} color="var(--mantine-color-orange-6)" />
+                    <Text size="xs" fw={600} c="orange">
+                      {t("Precisa de atenção")}
+                    </Text>
+                  </Group>
+                  <Badge size="xs" color="orange" variant="light" circle>
+                    {pendentes.length}
+                  </Badge>
+                </Group>
+                {visiveis.map((item) => {
+                  const projetoAlvo = projetos.find((p) => p.root === item.projectRoot);
+                  return (
+                    <NavLink
+                      key={`attention-${item.id}`}
+                      className="sidebar-list-item"
+                      leftSection={<IconAlertCircle size={14} color="var(--mantine-color-orange-6)" />}
+                      label={
+                        <Text size="xs" fw={600} truncate="end" title={item.title}>
+                          {item.title}
+                        </Text>
+                      }
+                      description={
+                        <Text size="xs" c="dimmed" truncate="end">
+                          {item.projectName} · {item.kind === "workflow-approval" ? t("Aprovação") : t("Plano")}
+                        </Text>
+                      }
+                      onClick={() => {
+                        if (onSelecionarInboxItem) {
+                          onSelecionarInboxItem(item);
+                        } else if (projetoAlvo && item.threadId) {
+                          onAbrirThread(projetoAlvo, item.threadId);
+                        }
+                      }}
+                    />
+                  );
+                })}
+                {pendentes.length > 3 && onAbrirInbox && (
+                  <NavLink
+                    component="button"
+                    type="button"
+                    className="sidebar-list-item"
+                    label={
+                      <Text size="xs" c="orange" fw={500}>
+                        {t("Ver todas ({count})", { count: pendentes.length })}
+                      </Text>
+                    }
+                    onClick={() => onAbrirInbox()}
+                  />
+                )}
+              </Stack>
+            )}
+            <Divider my={2} opacity={0.4} />
+            <SeletorProjeto
+              projetos={projetos}
+              projetoAtual={projetoAtual}
+              fixados={pinnedRoots}
+              avisos={avisos}
+              onSelecionar={onAbrirProjeto}
+              onNovo={onAdicionar}
+              onAlternarPin={alternarPin}
+              onEditar={onEditarProjeto}
+              onExcluir={onExcluirProjeto}
+            />
+          </>
+        );
+      })()}
 
       <ScrollArea flex={1} mih={0} type="auto">
         <Stack gap={1}>
@@ -500,64 +563,8 @@ export function BarraLateral({
               })
             : (
               <>
-                {(() => {
-                  const pendentes = inboxItems.filter((item) => item.status === "pending");
-                  if (pendentes.length === 0) return null;
-                  return (
-                    <Stack gap={2} mb={6}>
-                      <Group justify="space-between" px={8} py={2}>
-                        <Group gap={6}>
-                          <IconAlertCircle size={13} color="var(--mantine-color-orange-6)" />
-                          <Text size="xs" fw={600} c="orange">
-                            {t("Precisa de atenção")}
-                          </Text>
-                        </Group>
-                        <Badge size="xs" color="orange" variant="light" circle>
-                          {pendentes.length}
-                        </Badge>
-                      </Group>
-                      {pendentes.map((item) => {
-                        const projetoAlvo = projetos.find((p) => p.root === item.projectRoot);
-                        return (
-                          <NavLink
-                            key={`attention-${item.id}`}
-                            className="sidebar-list-item"
-                            leftSection={<IconAlertCircle size={14} color="var(--mantine-color-orange-6)" />}
-                            label={
-                              <Text size="xs" fw={600} truncate="end" title={item.title}>
-                                {item.title}
-                              </Text>
-                            }
-                            description={
-                              <Text size="xs" c="dimmed" truncate="end">
-                                {item.projectName} · {item.kind === "workflow-approval" ? t("Aprovação") : t("Plano")}
-                              </Text>
-                            }
-                            onClick={() => {
-                              if (onSelecionarInboxItem) {
-                                onSelecionarInboxItem(item);
-                              } else if (projetoAlvo && item.threadId) {
-                                onAbrirThread(projetoAlvo, item.threadId);
-                              }
-                            }}
-                          />
-                        );
-                      })}
-                      <Divider my={4} opacity={0.4} />
-                    </Stack>
-                  );
-                })()}
                 {projetoAtual && (
                   <>
-                    <NavLink
-                      className="sidebar-list-item"
-                      component="button"
-                      type="button"
-                      leftSection={<IconMessage size={16} stroke={1.6} />}
-                      label={t("Chat do projeto")}
-                      active={!emOutraTela && !threadSelecionadaId && reportArtifactProjectRoot !== projetoAtual.root}
-                      onClick={() => onAbrirProjeto(projetoAtual)}
-                    />
                     {onAbrirReportArtifact && projetoAtual.kind !== "google-drive" && (
                       <NavLink
                         className="sidebar-list-item"
@@ -569,6 +576,15 @@ export function BarraLateral({
                         onClick={() => onAbrirReportArtifact(projetoAtual)}
                       />
                     )}
+                    <NavLink
+                      className="sidebar-list-item"
+                      component="button"
+                      type="button"
+                      leftSection={<IconMessage size={16} stroke={1.6} />}
+                      label={t("Chat do projeto")}
+                      active={!emOutraTela && !threadSelecionadaId && reportArtifactProjectRoot !== projetoAtual.root}
+                      onClick={() => onAbrirProjeto(projetoAtual)}
+                    />
                     <Text size="xs" fw={600} c="dimmed" px={8} pt={8}>{t("Conversas")}</Text>
                     {threadsDoProjeto.length === 0 && (
                       <Text size="xs" c="dimmed" px={8}>{t("Nenhuma conversa ainda")}</Text>

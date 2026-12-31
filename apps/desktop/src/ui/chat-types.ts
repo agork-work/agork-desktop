@@ -27,6 +27,8 @@ export interface ChatMessage {
   threadTitle?: string;
   threadStatus?: "in_progress" | "done";
   usage?: { inputTokens: number; outputTokens: number };
+  /** Ocupação da janela na última chamada ao modelo (#140). */
+  contextWindow?: { usedTokens: number; limitTokens?: number | null };
   images?: { root: string; path: string }[];
   /** Arquivos anexados pelo usuário, preservados para respostas futuras na mesma thread. */
   attachments?: string[];

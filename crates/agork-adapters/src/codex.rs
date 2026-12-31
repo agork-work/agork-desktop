@@ -409,6 +409,7 @@ impl Accumulator {
             AgentEvent::TextDelta(_)
             | AgentEvent::ToolUse { .. }
             | AgentEvent::ToolActivity { .. }
+            | AgentEvent::ContextWindow { .. }
             | AgentEvent::Limit { .. } => {}
         }
     }

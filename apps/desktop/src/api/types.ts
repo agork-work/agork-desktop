@@ -177,6 +177,7 @@ export type RunEvent = (
       output?: string;
     }
   | { kind: "usage"; inputTokens: number; outputTokens: number; tool: Tool; mode: "delta" | "snapshot" }
+  | { kind: "context-window"; usedTokens: number; limitTokens: number | null }
   | { kind: "approval"; plan: string; approvalId: string; nodeId: string; stepApproval: boolean }
   | { kind: "tasks-awaiting-release"; approvalId: string }
   | { kind: "task-update"; batchId: string; threadId: string; taskId: string; title: string; description: string; context: string; agentId: string; agentName: string; status: WorkflowTask["status"]; progress: number; closingLog: string | null }

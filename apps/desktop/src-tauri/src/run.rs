@@ -82,6 +82,13 @@ pub enum RunEvent {
         tool: Tool,
         mode: &'static str,
     },
+    #[serde(rename = "context-window")]
+    ContextWindow {
+        #[serde(rename = "usedTokens")]
+        used_tokens: u64,
+        #[serde(rename = "limitTokens")]
+        limit_tokens: Option<u64>,
+    },
     Approval {
         plan: String,
         #[serde(rename = "approvalId")]
@@ -778,6 +785,17 @@ impl AgorkSubagentDelegate {
                 self.event_context
                     .emitir(&self.app, RunEvent::Log { text }, None)
             }
+            AgentEvent::ContextWindow {
+                used_tokens,
+                limit_tokens,
+            } => self.event_context.emitir(
+                &self.app,
+                RunEvent::ContextWindow {
+                    used_tokens,
+                    limit_tokens,
+                },
+                None,
+            ),
             AgentEvent::Usage(uso) => self.event_context.emitir(
                 &self.app,
                 RunEvent::Usage {
@@ -1415,6 +1433,17 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
                 EngineEvent::Agent(AgentEvent::TextDelta(text)) => {
                     event_context.emitir(&app, RunEvent::TextDelta { text: text.clone() }, None)
                 }
+                EngineEvent::Agent(AgentEvent::ContextWindow {
+                    used_tokens,
+                    limit_tokens,
+                }) => event_context.emitir(
+                    &app,
+                    RunEvent::ContextWindow {
+                        used_tokens: *used_tokens,
+                        limit_tokens: *limit_tokens,
+                    },
+                    None,
+                ),
                 EngineEvent::Usage { tool, usage: uso } => {
                     // Apenas contadores numéricos são guardados para o envio ao agork-server (#117).
                     uso_execucao.record(

@@ -26,6 +26,7 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 - Geração automática do contrato TypeScript de comandos Tauri (`src/generated/tauri-commands.ts`) com verificação `check:contract` (#113).
 
 ### Alterado
+- Seletor de projeto movido para abaixo da navegação global na coluna lateral (com `Precisa de atenção` limitado a 3 itens + `Ver todas` na zona global e ocultação do seletor na Caixa de entrada) (#135).
 - A coluna lateral mostra um projeto por vez: um seletor no topo (com busca, fixar, propriedades e remover) e, abaixo, o chat e as conversas do projeto (#130).
 - Menos travamentos ao redimensionar o divisor e durante o streaming do chat: preferências gravadas com atraso e rolagem sem layout síncrono (#126).
 - `commands.rs` dividido em 10 módulos por assunto em `src-tauri/src/commands/` e remoção de comandos/wrappers sem uso (#110, #113).
@@ -37,6 +38,7 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 - A barra de ícones deu lugar a uma coluna lateral única; no macOS e Windows, recolher a coluna não cria mais uma faixa no topo e o botão de reabrir fica na linha do cabeçalho, alinhado aos botões nativos (#120).
 
 ### Corrigido
+- Barra de contexto agora separa **Contexto** (ocupação da janela na última chamada ao modelo via `ContextWindow`, com `contextWindow` real da CLI do Claude Code e marcação `≈` para estimativas) de **Consumo da conversa** (soma total de tokens), eliminando falsos alertas de 100% em conversas curtas (#140).
 - Removido ouvinte duplicado de `agork:inbox-decision` que executava o passo 1 duas vezes ao aprovar plano por passos na Caixa de entrada (#85).
 - Evento `done` agora filtra aprovações pendentes e execuções por `runId`, evitando apagar a aprovação de outra execução ativa (#86).
 - Botão **Parar** em `ChatCentral` e `PainelWorkflow` agora envia `runId` ao `cancel_run`, evitando cancelar execuções de outras conversas/projetos (#87).

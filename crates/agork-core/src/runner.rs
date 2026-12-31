@@ -106,8 +106,13 @@ pub enum AgentEvent {
         input: Option<String>,
         output: Option<String>,
     },
-    /// Uso de tokens parcial ou final.
+    /// Uso de tokens parcial ou final (consumo).
     Usage(Usage),
+    /// Ocupação da janela na chamada mais recente ao modelo (#140).
+    ContextWindow {
+        used_tokens: u64,
+        limit_tokens: Option<u64>,
+    },
     /// Aviso de limite ou expiração de token, para notificar o usuário.
     Limit { message: String },
     /// Erro reportado pela ferramenta durante a execução.

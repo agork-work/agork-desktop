@@ -732,11 +732,17 @@ impl AgentRunner for OpenAiCompatibleRunner {
             };
 
             if let Some(usage) = turn_usage {
-                // Em loops de tool-calling, prompt_tokens de cada rodada já inclui o histórico
-                // acumulado; somar prompt_tokens entre rodadas infla artificialmente o medidor de contexto.
-                total_usage.input_tokens = usage.input_tokens;
-                total_usage.output_tokens = usage.output_tokens;
+                // Consumo soma todas as chamadas da resposta; ocupação da janela usa apenas a última (#140).
+                total_usage.input_tokens =
+                    total_usage.input_tokens.saturating_add(usage.input_tokens);
+                total_usage.output_tokens = total_usage
+                    .output_tokens
+                    .saturating_add(usage.output_tokens);
                 on_event(AgentEvent::Usage(total_usage));
+                on_event(AgentEvent::ContextWindow {
+                    used_tokens: usage.input_tokens.saturating_add(usage.output_tokens),
+                    limit_tokens: None,
+                });
             }
 
             if tool_calls.is_empty() {
@@ -997,9 +1003,18 @@ impl AgentRunner for OpenAiCompatibleRunner {
                             read_sse_stream(BufReader::new(resp), &request.cancel, on_event)
                         {
                             if let Some(usage) = turn.usage {
-                                total_usage.input_tokens = usage.input_tokens;
-                                total_usage.output_tokens = usage.output_tokens;
+                                total_usage.input_tokens =
+                                    total_usage.input_tokens.saturating_add(usage.input_tokens);
+                                total_usage.output_tokens = total_usage
+                                    .output_tokens
+                                    .saturating_add(usage.output_tokens);
                                 on_event(AgentEvent::Usage(total_usage));
+                                on_event(AgentEvent::ContextWindow {
+                                    used_tokens: usage
+                                        .input_tokens
+                                        .saturating_add(usage.output_tokens),
+                                    limit_tokens: None,
+                                });
                             }
                             if !turn.content.is_empty() {
                                 final_text = turn.content;
@@ -1012,9 +1027,18 @@ impl AgentRunner for OpenAiCompatibleRunner {
                     } else if let Ok(text_body) = resp.text() {
                         if let Ok(parsed) = serde_json::from_str::<Value>(&text_body) {
                             if let Some(usage) = parse_usage(&parsed) {
-                                total_usage.input_tokens = usage.input_tokens;
-                                total_usage.output_tokens = usage.output_tokens;
+                                total_usage.input_tokens =
+                                    total_usage.input_tokens.saturating_add(usage.input_tokens);
+                                total_usage.output_tokens = total_usage
+                                    .output_tokens
+                                    .saturating_add(usage.output_tokens);
                                 on_event(AgentEvent::Usage(total_usage));
+                                on_event(AgentEvent::ContextWindow {
+                                    used_tokens: usage
+                                        .input_tokens
+                                        .saturating_add(usage.output_tokens),
+                                    limit_tokens: None,
+                                });
                             }
                             if let Some(msg) = parsed.pointer("/choices/0/message") {
                                 let text = extract_message_text(msg);
