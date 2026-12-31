@@ -271,6 +271,7 @@ export function SkillsMarketplaceWorkspace({
   return (
     <Box className="chat-central" style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
       <Box
+        className="agork-top-header" data-tauri-drag-region
         px="lg"
         py="md"
         style={{

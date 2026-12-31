@@ -2973,6 +2973,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
       {(() => {
         return (
           <Group
+            className="agork-top-header" data-tauri-drag-region
             h={44}
             justify="space-between"
             align="center"

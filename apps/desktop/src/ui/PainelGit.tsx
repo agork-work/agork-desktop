@@ -158,7 +158,7 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
   return (
     <Stack h="100%" gap={0} style={{ minHeight: 0, background: "var(--mantine-color-body)" }}>
       {/* Topo: ícone + org/repo à esquerda | atualizar + fechar à direita */}
-      <Box p="md" pb="sm">
+      <Box className="agork-top-header" data-tauri-drag-region p="md" pb="sm">
         <Group justify="space-between" align="center" wrap="nowrap" gap="xs">
           <Group gap={8} align="center" wrap="nowrap" miw={0}>
             <IconBook size={17} stroke={1.8} style={{ flexShrink: 0 }} />

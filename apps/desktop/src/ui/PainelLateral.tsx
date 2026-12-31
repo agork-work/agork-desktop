@@ -32,7 +32,7 @@ export function PainelLateral({ titulo, ocultarCabecalho = false, onFechar, maxi
         height: "100%",
       }}
     >
-      {!ocultarCabecalho && <Group h={40} px="sm" justify="space-between" wrap="nowrap">
+      {!ocultarCabecalho && <Group className="agork-top-header" data-tauri-drag-region h={40} px="sm" justify="space-between" wrap="nowrap">
         <Text size="sm" fw={600}>{t(titulo)}</Text>
         <Group gap={4} wrap="nowrap">
           <Tooltip label={maximizado ? t("Restaurar drawer") : t("Maximizar drawer")}>

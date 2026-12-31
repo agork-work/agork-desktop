@@ -2,7 +2,6 @@ import { ActionIcon, Box, Tooltip } from "@mantine/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { IconLayoutSidebarLeftExpand, IconMinus, IconSquare, IconX } from "@tabler/icons-react";
 import { useT } from "./i18n";
-import { plataforma } from "./plataforma";
 
 export const ALTURA_BARRA_JANELA = 40;
 
@@ -27,6 +26,20 @@ export function ControlesJanela() {
   );
 }
 
+// macOS e Windows: fica sobre o primeiro cabeçalho, na linha dos botões nativos do macOS.
+export function BotaoReabrirColuna({ onClick }: { onClick: () => void }) {
+  const t = useT();
+  return (
+    <Box className="agork-reopen-sidebar">
+      <Tooltip label={t("Expandir sidebar")} position="bottom">
+        <ActionIcon variant="subtle" color="gray" size="sm" onClick={onClick} aria-label={t("Expandir sidebar")}>
+          <IconLayoutSidebarLeftExpand size={16} stroke={1.7} />
+        </ActionIcon>
+      </Tooltip>
+    </Box>
+  );
+}
+
 interface Props {
   /** Espaço ocupado pelas colunas laterais, que têm cabeçalho próprio. */
   esquerda: number;
@@ -35,8 +48,7 @@ interface Props {
   onExpandirSidebar?: () => void;
 }
 
-// Faixa acima do conteúdo: área de arraste, botões da janela no Linux e, com a coluna da
-// esquerda fora da tela, o espaço dos botões nativos do macOS e o botão de reabrir.
+// Linux: faixa acima do conteúdo, com área de arraste, botões da janela e o de reabrir a coluna.
 export function BarraJanela({ esquerda, direita, controles, onExpandirSidebar }: Props) {
   const t = useT();
   return (
@@ -47,7 +59,6 @@ export function BarraJanela({ esquerda, direita, controles, onExpandirSidebar }:
         left: esquerda,
         right: direita,
         height: ALTURA_BARRA_JANELA,
-        paddingLeft: esquerda === 0 && plataforma() === "macos" ? 88 : 8,
       }}
     >
       {onExpandirSidebar && (

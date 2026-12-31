@@ -345,8 +345,40 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding-right: 8px;
+  padding: 0 8px;
   background: var(--agork-sidebar-bg);
+}
+
+/* Os botões nativos do macOS ficam centrados a 26px do topo: o de reabrir segue a mesma linha. */
+.agork-reopen-sidebar {
+  position: fixed;
+  top: 14px;
+  left: 8px;
+  z-index: 160;
+}
+:root[data-agork-platform="macos"] .agork-reopen-sidebar {
+  left: 88px;
+}
+
+/* Coluna da esquerda fora da tela: o cabeçalho no canto abre espaço, sem faixa extra. */
+.agork-shell .agork-top-header {
+  transition: padding-left 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.agork-shell[data-top-inset] :is(.agork-top-header, .terminal-tabs-bar, .split-chrome-tabs-bar) {
+  min-height: 52px;
+}
+.agork-shell[data-top-inset] .mantine-AppShell-header .agork-top-header,
+.agork-shell[data-top-inset]:not([data-skill-header]) .workspace-main .agork-top-header,
+.agork-shell[data-top-inset] .agork-top-alert,
+.agork-shell[data-top-inset] :is(.app-content-frame--panel-left, .app-content-frame--maximized) .workspace-side-panel :is(.agork-top-header, .terminal-tabs-bar, .split-chrome-tabs-bar) {
+  padding-left: var(--agork-top-inset) !important;
+}
+.agork-shell[data-top-inset] .split-chrome-tabs-bar {
+  align-items: flex-end;
+}
+/* Com o painel à esquerda, quem está no canto é ele. */
+.agork-shell[data-top-inset] .app-content-frame--panel-left .workspace-main .agork-top-header {
+  padding-left: var(--mantine-spacing-md) !important;
 }
 
 /* O chat fica sempre em primeiro plano; painéis e threads ocupam a coluna ao lado. */

@@ -254,6 +254,7 @@ export function InboxWorkspace({
     >
       {/* Cabeçalho do item no estilo e-mail */}
       <Group
+        className="agork-top-header" data-tauri-drag-region
         justify="space-between"
         align="center"
         px="md"

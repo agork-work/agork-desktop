@@ -19,7 +19,7 @@ import { sincronizarSkillsPadrao } from "./api/defaultSkills";
 import type { Profile, ProjectInfo, RunEvent, WorkflowTask } from "./api/types";
 import { BarraLateral, type ProjectThreadItem } from "./ui/BarraLateral";
 import { Cabecalho, type PainelId } from "./ui/Cabecalho";
-import { ALTURA_BARRA_JANELA, BarraJanela } from "./ui/BarraJanela";
+import { ALTURA_BARRA_JANELA, BarraJanela, BotaoReabrirColuna } from "./ui/BarraJanela";
 import { plataforma } from "./ui/plataforma";
 import { SplitWorkspaceView } from "./ui/SplitWorkspaceView";
 import { PainelLateral } from "./ui/PainelLateral";
@@ -1465,8 +1465,15 @@ export default function App() {
   const linux = plataforma() === "linux";
   const colunaEsquerda = sidebarAberta && preferencias.sidebarSide === "left";
   const colunaDireita = sidebarAberta && preferencias.sidebarSide === "right";
-  // A faixa só aparece quando nenhum cabeçalho de coluna dá conta da janela.
-  const mostrarBarraJanela = linux || !colunaEsquerda || (settingsAberto && plataforma() === "macos");
+  // Só o Linux tem faixa própria, para os botões da janela. No macOS e no Windows o primeiro
+  // cabeçalho do conteúdo abre espaço para os botões nativos e para o de reabrir a coluna.
+  const mostrarBarraJanela = linux;
+  const mostrarReabrir = !linux && !sidebarAberta && !settingsAberto;
+  const recuoDoTopo = linux || settingsAberto
+    ? 0
+    : plataforma() === "macos"
+      ? colunaEsquerda ? 0 : sidebarAberta ? 88 : 120
+      : sidebarAberta ? 0 : 44;
   const propsSidebar = {
     projetos,
     chats,
@@ -1604,12 +1611,16 @@ export default function App() {
         },
       }}
       data-agork-theme={preferencias.theme}
+      data-top-inset={recuoDoTopo > 0 || undefined}
+      data-skill-header={skillEditor ? true : undefined}
       style={{
         fontFamily: "var(--agork-font-family)",
         fontSize: "var(--agork-font-size)",
         "--agork-titlebar-height": `${mostrarBarraJanela ? ALTURA_BARRA_JANELA : 0}px`,
+        "--agork-top-inset": `${recuoDoTopo}px`,
       } as CSSProperties}
     >
+      {mostrarReabrir && <BotaoReabrirColuna onClick={alternarSidebar} />}
       {mostrarBarraJanela && (
         <BarraJanela
           esquerda={colunaEsquerda && !settingsAberto ? preferencias.sidebarWidth : 0}
@@ -1677,7 +1688,7 @@ export default function App() {
             padding: "var(--app-shell-header-offset, 52px) 0 0",
           }}>
               {erro !== null && (
-                <Alert color="red" variant="light" withCloseButton onClose={() => setErro(null)} mb="sm">
+                <Alert className="agork-top-alert" color="red" variant="light" withCloseButton onClose={() => setErro(null)} mb="sm">
                   <TextoDoErro erro={erro} />
                 </Alert>
               )}

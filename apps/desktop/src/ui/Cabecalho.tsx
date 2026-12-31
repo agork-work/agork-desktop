@@ -211,6 +211,7 @@ export function Cabecalho({
       wrap="nowrap"
       justify="space-between"
       data-tauri-drag-region
+      className="agork-top-header"
     >
       <Group gap="sm" wrap="nowrap" data-tauri-drag-region>
         {(!sidebarAberta || ocultarToggleSidebar) && (

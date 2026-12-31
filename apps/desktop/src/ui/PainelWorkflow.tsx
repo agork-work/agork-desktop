@@ -779,6 +779,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
   return (
     <Stack className="workflow-painel" h="100%" gap={0} style={{ minHeight: 0, position: "relative" }}>
       <Group
+        className="agork-top-header" data-tauri-drag-region
         justify="space-between"
         px="md"
         py="xs"
