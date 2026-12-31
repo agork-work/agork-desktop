@@ -103,6 +103,9 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
       }
       if (subReposResult.status === "fulfilled") {
         setSubRepos(subReposResult.value);
+        // Raiz que só agrupa repositórios: mostra o primeiro em vez de um erro sobre a raiz.
+        const encontrados = subReposResult.value;
+        if (encontrados.length > 0 && !encontrados.some((repo) => repo.path === targetPath)) setSelectedSubRepo(encontrados[0].path);
       }
     } finally {
       setLoading(false);

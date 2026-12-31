@@ -5,17 +5,12 @@ import {
   IconAlertCircle,
   IconArrowLeft,
   IconArrowRight,
-  IconBriefcase,
   IconCircleCheck,
-  IconCode,
-  IconDatabase,
-  IconDeviceDesktop,
   IconDots,
-  IconFolder,
+  IconCode,
   IconInbox,
   IconMessage,
   IconLayoutSidebarLeftCollapse,
-  IconPalette,
   IconPin,
   IconPinnedFilled,
   IconPlus,
@@ -25,9 +20,9 @@ import {
   IconSettings,
   IconPuzzle,
   IconTrash,
-  IconWorld,
 } from "@tabler/icons-react";
 import type { ProjectInfo } from "../api/types";
+import { corDoProjeto, iconeDoProjeto } from "./project-appearance";
 import type { SkillInfo } from "../api/skills";
 import { useT } from "./i18n";
 import { useConfirmar } from "./Confirmacao";
@@ -35,17 +30,6 @@ import type { ChatSession } from "./chat-types";
 import type { InboxItem } from "./inbox-types";
 import { ControlesJanela } from "./BarraJanela";
 import { plataforma } from "./plataforma";
-
-const projectIcon = {
-  folder: IconFolder,
-  code: IconCode,
-  device: IconDeviceDesktop,
-  globe: IconWorld,
-  database: IconDatabase,
-  palette: IconPalette,
-  rocket: IconRocket,
-  briefcase: IconBriefcase,
-} as const;
 
 export interface ProjectThreadItem {
   id: string;
@@ -565,7 +549,7 @@ export function BarraLateral({
                   termo && !(projeto.appearance?.displayName || projeto.name).toLowerCase().includes(termo)
                     ? todasThreads.filter((thread) => thread.title.toLowerCase().includes(termo))
                     : todasThreads;
-                const ProjectIcon = projectIcon[projeto.appearance?.icon ?? "folder"];
+                const ProjectIcon = iconeDoProjeto(projeto.appearance?.icon);
                 const temThreads = threadsVisiveis.length > 0;
                 const expandido =
                   abertos[projeto.root] ??
@@ -586,10 +570,11 @@ export function BarraLateral({
                     leftSection={
                       <ProjectIcon
                         size={17}
-                        color={`var(--mantine-color-${projeto.appearance?.color ?? "blue"}-6)`}
+                        color={corDoProjeto(projeto.appearance?.color)}
                       />
                     }
                     label={projeto.appearance?.displayName || projeto.name}
+                    title={projeto.description ?? undefined}
                     active={projetoAtual?.root === projeto.root && !threadSelecionadaId}
                     onClick={() => {
                       if (temThreads) {

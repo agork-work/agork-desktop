@@ -282,6 +282,9 @@ pub fn clear_agork_module(
             store
                 .set_setting(CHAVE_RECENTES, "[]")
                 .map_err(erro_interno)?;
+            store
+                .set_setting(crate::project_setup::CHAVE_CONTEXTOS, "{}")
+                .map_err(erro_interno)?;
             if let Some(base) = pasta_do_agork() {
                 let chats_dir = base.join("project-chats");
                 if chats_dir.exists() {

@@ -6,10 +6,18 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 
 ## [Não lançado]
 
+### Adicionado
+- Novo setup de projetos em três passos: **Projeto** (nome, descrição, ícone e cor), **Conexão** (perfil do Git, transporte e GitHub) e **Contexto** (pastas e repositórios) (#118, #75).
+- Contexto com várias pastas e com repositórios do GitHub: um, vários ou a organização inteira, clonados com progresso e cancelamento (#118).
+- 76 ícones e 20 cores para representar o projeto (#118).
+
 ### Alterado
 - A barra de ícones deu lugar a uma coluna lateral única: Caixa de entrada, Workflow e Módulos no topo, seletor Chat/Código, e Configurações e versão no rodapé. A coluna continua visível em Workflow e Módulos.
 - Botões de janela separados da navegação: no Linux há minimizar, maximizar e fechar à direita; no macOS o espaço dos botões nativos acompanha a coluna.
 - Novo atalho Ctrl/⌘+B para recolher e abrir a coluna (no terminal, Ctrl+B continua indo para o shell).
+
+### Removido
+- Opção de importar projeto (basta adicionar a pasta ao contexto) e **Assumir tema do chat** (#118, #74).
 
 ## [v0.5.7-beta.1] - 2026-12-28
 

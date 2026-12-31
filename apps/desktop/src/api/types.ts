@@ -42,6 +42,9 @@ export interface ProjectInfo {
   kind?: "local" | "google-drive";
   gitConfig: ProjectGitConfig | null;
   appearance: ProjectAppearance | null;
+  description?: string | null;
+  /** Pastas do contexto fora da raiz. */
+  directories?: string[];
 }
 
 export interface McpServerConfig {
@@ -58,9 +61,9 @@ export interface McpServerConfig {
 }
 
 export interface ProjectAppearance {
-  icon: "folder" | "code" | "device" | "globe" | "database" | "palette" | "rocket" | "briefcase";
-  color: "blue" | "cyan" | "grape" | "green" | "orange" | "pink" | "red" | "teal" | "violet" | "yellow";
-  chatTheme: boolean;
+  /** Ids de ui/project-appearance.ts. */
+  icon: string;
+  color: string;
   displayName?: string | null;
 }
 

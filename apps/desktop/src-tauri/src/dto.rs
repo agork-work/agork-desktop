@@ -110,6 +110,11 @@ pub struct ProjectInfoDto {
     pub git_config: Option<ProjectGitConfig>,
     #[serde(default)]
     pub appearance: Option<ProjectAppearance>,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Pastas do contexto fora da raiz.
+    #[serde(default)]
+    pub directories: Vec<String>,
 }
 
 fn tipo_projeto_local() -> String {
