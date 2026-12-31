@@ -16,6 +16,7 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 - 76 ícones e 20 cores para representar o projeto (#118).
 
 ### Alterado
+- A coluna lateral mostra um projeto por vez: um seletor no topo (com busca, fixar, propriedades e remover) e, abaixo, o chat e as conversas do projeto. ⌘/Ctrl+1 a 9 trocam de projeto, e o seletor avisa quando outro projeto tem algo pendente ou rodando.
 - A barra de ícones deu lugar a uma coluna lateral única: Caixa de entrada, Workflow e Módulos no topo, seletor Chat/Código, e Configurações e versão no rodapé. A coluna continua visível em Workflow e Módulos.
 - Botões de janela separados da navegação: no Linux há minimizar, maximizar e fechar à direita; no macOS o espaço dos botões nativos acompanha a coluna.
 - macOS e Windows: recolher a coluna não cria mais uma faixa no topo; o botão de reabrir fica na linha do cabeçalho, alinhado aos botões nativos.

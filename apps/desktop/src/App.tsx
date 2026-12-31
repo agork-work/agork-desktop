@@ -21,6 +21,7 @@ import { BarraLateral, type ProjectThreadItem } from "./ui/BarraLateral";
 import { Cabecalho, type PainelId } from "./ui/Cabecalho";
 import { ALTURA_BARRA_JANELA, BarraJanela, BotaoReabrirColuna } from "./ui/BarraJanela";
 import { plataforma } from "./ui/plataforma";
+import { lerFixados, ordenarProjetos } from "./ui/projetos-fixados";
 import { SplitWorkspaceView } from "./ui/SplitWorkspaceView";
 import { PainelLateral } from "./ui/PainelLateral";
 import type { SkillSelection } from "./ui/SkillEditorWorkspace";
@@ -168,6 +169,8 @@ export default function App() {
   const [projetoParaEditar, setProjetoParaEditar] = useState<ProjectInfo | null>(null);
   const [settingsAberto, { open: abrirSettings, close: fecharSettingsModal }] = useDisclosure(false);
 
+  // Preenchida no fim do render, onde a navegação já existe.
+  const trocarProjetoRef = useRef<(posicao: number) => void>(() => {});
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === ",") {
@@ -178,6 +181,11 @@ export default function App() {
       // No terminal, Ctrl+B pertence ao shell (é o prefixo do tmux).
       const comando = plataforma() === "macos" ? event.metaKey : event.ctrlKey;
       const noTerminal = event.target instanceof Element && event.target.closest(".xterm");
+      if (comando && !event.altKey && !event.shiftKey && /^[1-9]$/.test(event.key) && !noTerminal) {
+        event.preventDefault();
+        trocarProjetoRef.current(Number(event.key) - 1);
+        return;
+      }
       if (comando && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "b" && !noTerminal) {
         event.preventDefault();
         alternarSidebar();
@@ -1572,6 +1580,11 @@ export default function App() {
     podeAvancar: navIndex < navHistory.length - 1,
     onVoltar: voltarNavegacao,
     onAvancar: avancarNavegacao,
+  };
+
+  trocarProjetoRef.current = (posicao) => {
+    const projeto = ordenarProjetos(projetos, lerFixados())[posicao];
+    if (projeto) propsSidebar.onAbrirProjeto(projeto);
   };
 
   return (

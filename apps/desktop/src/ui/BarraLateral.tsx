@@ -11,8 +11,6 @@ import {
   IconInbox,
   IconMessage,
   IconLayoutSidebarLeftCollapse,
-  IconPin,
-  IconPinnedFilled,
   IconPlus,
   IconRocket,
   IconRoute,
@@ -22,7 +20,6 @@ import {
   IconTrash,
 } from "@tabler/icons-react";
 import type { ProjectInfo } from "../api/types";
-import { corDoProjeto, iconeDoProjeto } from "./project-appearance";
 import type { SkillInfo } from "../api/skills";
 import { useT } from "./i18n";
 import { useConfirmar } from "./Confirmacao";
@@ -30,6 +27,8 @@ import type { ChatSession } from "./chat-types";
 import type { InboxItem } from "./inbox-types";
 import { ControlesJanela } from "./BarraJanela";
 import { plataforma } from "./plataforma";
+import { SeletorProjeto, type AvisoDoProjeto } from "./SeletorProjeto";
+import { gravarFixados, lerFixados } from "./projetos-fixados";
 
 export interface ProjectThreadItem {
   id: string;
@@ -143,44 +142,18 @@ export function BarraLateral({
 }: Props) {
   const t = useT();
   const confirmar = useConfirmar();
-  const [abertos, setAbertos] = useState<Record<string, boolean>>({});
-  const [projetoHover, setProjetoHover] = useState<string | null>(null);
-  const [menuProjetoAberto, setMenuProjetoAberto] = useState<string | null>(null);
   const [threadEmEdicao, setThreadEmEdicao] = useState<{ root: string; id: string } | null>(null);
   const [tituloThreadEdicao, setTituloThreadEdicao] = useState("");
   const [inboxFiltro, setInboxFiltro] = useState<"unread" | "all">("all");
-  const [pinnedRoots, setPinnedRoots] = useState<string[]>(() => {
-    try {
-      const raw = localStorage.getItem("agork.pinnedProjects");
-      return raw ? (JSON.parse(raw) as string[]) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [pinnedRoots, setPinnedRoots] = useState<string[]>(lerFixados);
   const alternarPin = (root: string) => {
     setPinnedRoots((atual) => {
       const proximo = atual.includes(root) ? atual.filter((item) => item !== root) : [root, ...atual];
-      try {
-        localStorage.setItem("agork.pinnedProjects", JSON.stringify(proximo));
-      } catch {
-        // Ignora falha de armazenamento local.
-      }
+      gravarFixados(proximo);
       return proximo;
     });
   };
   const termo = busca.trim().toLowerCase();
-  const projetosBase = termo
-    ? projetos.filter((p) => {
-        if (p.name.toLowerCase().includes(termo)) return true;
-        const threads = threadsPorProjeto[p.root] ?? [];
-        return threads.some((thread) => thread.title.toLowerCase().includes(termo));
-      })
-    : projetos;
-  const projetosFiltrados = [...projetosBase].sort((a, b) => {
-    const aPin = pinnedRoots.includes(a.root) ? 1 : 0;
-    const bPin = pinnedRoots.includes(b.root) ? 1 : 0;
-    return bPin - aPin;
-  });
   const chatsFiltrados = termo
     ? chats.filter((chat) => (chat.title || t("Novo chat")).toLowerCase().includes(termo))
     : chats;
@@ -201,6 +174,20 @@ export function BarraLateral({
   const rotuloVersao = updateVersion
     ? t("Atualização disponível: v{version}", { version: updateVersion })
     : t("Agork v{version} · Verificar atualizações", { version: appVersion ?? "" });
+
+  // Algo pendente ou rodando em cada projeto, para o seletor avisar sobre os que não estão na tela.
+  const avisos: Record<string, AvisoDoProjeto> = {};
+  for (const projeto of projetos) {
+    if ((threadsPorProjeto[projeto.root] ?? []).some((thread) => threadStatusPorId[thread.id] === "running")) avisos[projeto.root] = "rodando";
+  }
+  for (const item of inboxItems) {
+    if (item.status === "pending" && item.projectRoot) avisos[item.projectRoot] = "atencao";
+  }
+  // O seletor vale no modo código; na lista de skills não há projeto a escolher.
+  const comSeletor = !modoChatAtivo && !skillsAtivo;
+  const threadsDoProjeto = (projetoAtual ? threadsPorProjeto[projetoAtual.root] ?? [] : [])
+    .filter((thread) => showCompletedThreads || thread.status !== "done")
+    .filter((thread) => !termo || thread.title.toLowerCase().includes(termo));
 
   return (
     <Stack h="100%" gap="sm">
@@ -246,6 +233,20 @@ export function BarraLateral({
           </Group>
         )}
       </Group>
+
+      {comSeletor && (
+        <SeletorProjeto
+          projetos={projetos}
+          projetoAtual={projetoAtual}
+          fixados={pinnedRoots}
+          avisos={avisos}
+          onSelecionar={onAbrirProjeto}
+          onNovo={onAdicionar}
+          onAlternarPin={alternarPin}
+          onEditar={onEditarProjeto}
+          onExcluir={onExcluirProjeto}
+        />
+      )}
 
       <Stack component="nav" aria-label={t("Modo de trabalho")} gap={1} style={{ flexShrink: 0 }}>
         {destinos.map((destino) => (
@@ -321,7 +322,7 @@ export function BarraLateral({
               </Stack>
             );
           })()}
-          {!inboxAtivo && (
+          {!inboxAtivo && (!comSeletor || projetos.length === 0) && (
             <Tooltip label={t(skillsAtivo ? "Nova skill" : modoChatAtivo ? "Novo chat" : "Novo projeto")} position="right">
               <NavLink
                 className="sidebar-list-item"
@@ -415,9 +416,9 @@ export function BarraLateral({
               {chats.length === 0 ? t("Nenhum chat ainda") : t("Nenhum resultado")}
             </Text>
           )}
-          {!inboxAtivo && !skillsAtivo && !modoChatAtivo && projetosFiltrados.length === 0 && (
+          {!inboxAtivo && comSeletor && projetos.length === 0 && (
             <Text size="sm" c="dimmed">
-              {projetos.length === 0 ? t("Nenhum projeto ainda") : t("Nenhum resultado")}
+              {t("Nenhum projeto ainda")}
             </Text>
           )}
           {inboxAtivo ? null : skillsAtivo
@@ -541,119 +542,36 @@ export function BarraLateral({
                     </Stack>
                   );
                 })()}
-                {projetosFiltrados.map((projeto) => {
-                const todasThreads = (threadsPorProjeto[projeto.root] ?? []).filter(
-                  (thread) => showCompletedThreads || thread.status !== "done",
-                );
-                const threadsVisiveis =
-                  termo && !(projeto.appearance?.displayName || projeto.name).toLowerCase().includes(termo)
-                    ? todasThreads.filter((thread) => thread.title.toLowerCase().includes(termo))
-                    : todasThreads;
-                const ProjectIcon = iconeDoProjeto(projeto.appearance?.icon);
-                const temThreads = threadsVisiveis.length > 0;
-                const expandido =
-                  abertos[projeto.root] ??
-                  (projetoAtual?.root === projeto.root || Boolean(termo));
-
-                const fixado = pinnedRoots.includes(projeto.root);
-                const emHover = projetoHover === projeto.root;
-                return (
-                  <Stack key={projeto.root} gap={1}>
-                  <Box
-                    className="sidebar-item"
-                    onMouseEnter={() => setProjetoHover(projeto.root)}
-                    onMouseLeave={() => setProjetoHover((atual) => (atual === projeto.root ? null : atual))}
-                  >
-                  <NavLink
-                    className="sidebar-list-item"
-                    disableRightSectionRotation
-                    leftSection={
-                      <ProjectIcon
-                        size={17}
-                        color={corDoProjeto(projeto.appearance?.color)}
-                      />
-                    }
-                    label={projeto.appearance?.displayName || projeto.name}
-                    title={projeto.description ?? undefined}
-                    active={projetoAtual?.root === projeto.root && !threadSelecionadaId}
-                    onClick={() => {
-                      if (temThreads) {
-                        setAbertos((atual) => ({ ...atual, [projeto.root]: !expandido }));
-                      }
-                      onAbrirProjeto(projeto);
-                    }}
-                    rightSection={
-                      fixado && !emHover && menuProjetoAberto !== projeto.root ? (
-                          <IconPinnedFilled size={12} color="var(--mantine-color-blue-6)" />
-                        ) : undefined
-                    }
-                  />
-                        <Box
-                          className="sidebar-item-actions sidebar-item-menu"
-                          data-visible={emHover || menuProjetoAberto === projeto.root || undefined}
-                        >
-                          <Menu
-                            position="bottom-end"
-                            withinPortal
-                            opened={menuProjetoAberto === projeto.root}
-                            onChange={(opened) => setMenuProjetoAberto(opened ? projeto.root : null)}
-                          >
-                            <Menu.Target>
-                              <ActionIcon
-                                variant="subtle"
-                                color="gray"
-                                size="xs"
-                                aria-label={t("Ações do projeto")}
-                              >
-                                <IconDots size={14} />
-                              </ActionIcon>
-                            </Menu.Target>
-                            <Menu.Dropdown>
-                              <Menu.Item
-                                leftSection={fixado ? <IconPinnedFilled size={14} /> : <IconPin size={14} />}
-                                onClick={() => alternarPin(projeto.root)}
-                              >
-                                {fixado ? t("Desafixar projeto") : t("Fixar no topo")}
-                              </Menu.Item>
-                              {onEditarProjeto && projeto.kind !== "google-drive" && (
-                                <Menu.Item
-                                  leftSection={<IconSettings size={14} />}
-                                  onClick={() => onEditarProjeto(projeto)}
-                                >
-                                  {t("Propriedades do projeto")}
-                                </Menu.Item>
-                              )}
-                              <Menu.Divider />
-                              <Menu.Item
-                                color="red"
-                                leftSection={<IconTrash size={14} />}
-                                onClick={() => void (async () => {
-                                  if (await confirmar({ titulo: t("Remover projeto da lista?"), texto: t("\"{nome}\" sai da lista do Agork. Os arquivos da pasta continuam no computador.", { nome: projeto.appearance?.displayName || projeto.name }), acao: t("Remover") })) onExcluirProjeto(projeto);
-                                })()}
-                              >
-                                {t("Remover da lista")}
-                              </Menu.Item>
-                            </Menu.Dropdown>
-                          </Menu>
-                        </Box>
-                  </Box>
-                  {temThreads && expandido && (
-                    <Stack gap={1}>
-                    {threadsVisiveis.map((thread) => {
+                {projetoAtual && (
+                  <>
+                    <NavLink
+                      className="sidebar-list-item"
+                      component="button"
+                      type="button"
+                      leftSection={<IconMessage size={16} stroke={1.6} />}
+                      label={t("Chat do projeto")}
+                      active={!emOutraTela && !threadSelecionadaId}
+                      onClick={() => onAbrirProjeto(projetoAtual)}
+                    />
+                    <Text size="xs" fw={600} c="dimmed" px={8} pt={8}>{t("Conversas")}</Text>
+                    {threadsDoProjeto.length === 0 && (
+                      <Text size="xs" c="dimmed" px={8}>{t("Nenhuma conversa ainda")}</Text>
+                    )}
+                    {threadsDoProjeto.map((thread) => {
                       const runtimeStatus = threadStatusPorId[thread.id];
                       const isRunning = runtimeStatus === "running";
                       const isDone = thread.status === "done";
-                      const editandoThread = threadEmEdicao?.root === projeto.root && threadEmEdicao?.id === thread.id;
+                      const editandoThread = threadEmEdicao?.root === projetoAtual.root && threadEmEdicao?.id === thread.id;
                       return (
                       <NavLink
                         key={thread.id}
                         className="sidebar-list-item"
-                        style={{ paddingLeft: 37 }}
+                        style={{ paddingLeft: 12 }}
                         component={editandoThread ? "div" : "button"}
                         onKeyDown={(event: React.KeyboardEvent) => {
                           if (event.key !== "F2" || editandoThread || !onRenomearThread) return;
                           event.preventDefault();
-                          setThreadEmEdicao({ root: projeto.root, id: thread.id });
+                          setThreadEmEdicao({ root: projetoAtual.root, id: thread.id });
                           setTituloThreadEdicao(thread.title);
                         }}
                         label={
@@ -668,7 +586,7 @@ export function BarraLateral({
                                 if (event.key === "Enter") {
                                   event.preventDefault();
                                   const limpo = tituloThreadEdicao.trim();
-                                  if (limpo && onRenomearThread) onRenomearThread(projeto, thread.id, limpo);
+                                  if (limpo && onRenomearThread) onRenomearThread(projetoAtual, thread.id, limpo);
                                   setThreadEmEdicao(null);
                                 } else if (event.key === "Escape") {
                                   setThreadEmEdicao(null);
@@ -676,7 +594,7 @@ export function BarraLateral({
                               }}
                               onBlur={() => {
                                 const limpo = tituloThreadEdicao.trim();
-                                if (limpo && onRenomearThread) onRenomearThread(projeto, thread.id, limpo);
+                                if (limpo && onRenomearThread) onRenomearThread(projetoAtual, thread.id, limpo);
                                 setThreadEmEdicao(null);
                               }}
                               style={{
@@ -698,7 +616,7 @@ export function BarraLateral({
                               onDoubleClick={(event) => {
                                 if (!onRenomearThread) return;
                                 event.stopPropagation();
-                                setThreadEmEdicao({ root: projeto.root, id: thread.id });
+                                setThreadEmEdicao({ root: projetoAtual.root, id: thread.id });
                                 setTituloThreadEdicao(thread.title);
                               }}
                             >
@@ -706,10 +624,7 @@ export function BarraLateral({
                             </Text>
                           )
                         }
-                        active={
-                          projetoAtual?.root === projeto.root &&
-                          threadSelecionadaId === thread.id
-                        }
+                        active={!emOutraTela && threadSelecionadaId === thread.id}
                         rightSection={
                           isRunning ? (
                             <Loader size={12} />
@@ -733,15 +648,12 @@ export function BarraLateral({
                             </Tooltip>
                           )
                         }
-                        onClick={() => onAbrirThread(projeto, thread.id)}
+                        onClick={() => onAbrirThread(projetoAtual, thread.id)}
                       />
                       );
                     })}
-                    </Stack>
-                  )}
-                  </Stack>
-                );
-              })}
+                  </>
+                )}
               </>
             )}
         </Stack>

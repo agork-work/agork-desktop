@@ -50,6 +50,28 @@
 .sidebar-item-actions[data-visible],
 .sidebar-item-actions:focus-within { opacity: 1; }
 
+.agork-project-switch {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-body);
+}
+.agork-project-switch__icon {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--mantine-radius-sm);
+  background: var(--mantine-color-default-hover);
+}
+
 .sidebar-list-item {
   border-radius: var(--mantine-radius-md);
   overflow: hidden;
