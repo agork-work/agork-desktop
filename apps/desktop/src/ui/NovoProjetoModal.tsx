@@ -47,6 +47,7 @@ import { SeletorRepositorios } from "./SeletorRepositorios";
 import type { ProjectGitConfig, ProjectInfo } from "../api/types";
 import { useT, useTextoDoErro } from "./i18n";
 import { useConfirmar } from "./Confirmacao";
+import "./project-modal.css";
 import { CORES_PROJETO, corDoProjeto, ICONES_PROJETO, iconeDoProjeto } from "./project-appearance";
 
 interface Props {
@@ -285,24 +286,22 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
         maxRows={5}
       />
       <Input.Wrapper label={t("Ícone")} labelElement="div">
-        <ScrollArea.Autosize mah={168} type="auto" mt={4}>
-          <Group gap={4} role="group" aria-label={t("Ícone")}>
+          <Group gap={2} mt={4} role="group" aria-label={t("Ícone")}>
             {ICONES_PROJETO.map(([id, Opcao]) => (
               <Tooltip key={id} label={t(`icone.${id}`)}>
                 <ActionIcon
-                  size={36}
+                  size={32}
                   variant={icone === id ? "light" : "subtle"}
                   color={icone === id ? hex : "gray"}
                   aria-label={t(`icone.${id}`)}
                   aria-pressed={icone === id}
                   onClick={() => setIcone(id)}
                 >
-                  <Opcao size={20} stroke={1.6} />
+                  <Opcao size={19} stroke={1.6} />
                 </ActionIcon>
               </Tooltip>
             ))}
           </Group>
-        </ScrollArea.Autosize>
       </Input.Wrapper>
       <Input.Wrapper label={t("Cor")} labelElement="div">
         <Group gap={8} mt={4} role="group" aria-label={t("Cor")}>
@@ -509,8 +508,10 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
           cartaoGitHub(t("Conecte sua conta para adicionar um repositório, vários ou uma organização inteira."))
         )}
       </Stack>
+    </Stack>
+  );
 
-      {usaPastaDoAgork && pastaBase && (
+  const destino = usaPastaDoAgork && pastaBase && (
         <Group justify="space-between" wrap="nowrap" gap="xs">
           <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
             {repositorios.length > 0
@@ -525,9 +526,7 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
             {t("Mudar local")}
           </Button>
         </Group>
-      )}
-    </Stack>
-  );
+      );
 
   const clonando = ocupado && progresso !== null && progresso.total > 0;
 
@@ -537,10 +536,18 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
       onClose={fechar}
       closeOnClickOutside={false}
       title={t(editando ? "Edit project settings" : "Novo projeto")}
-      size="lg"
+      size={780}
       centered
+      classNames={{ content: "project-modal__content", header: "project-modal__header", body: "project-modal__body" }}
     >
-      <Stack gap="md">
+        {!resultado && !clonando && (
+          <Stepper active={passo} onStepClick={irPara} size="sm" className="project-modal__fixed">
+            <Stepper.Step label={t("Projeto")} />
+            <Stepper.Step label={t("Conexão")} />
+            <Stepper.Step label={t("Contexto")} />
+          </Stepper>
+        )}
+
         {resultado ? (
           <Alert color="yellow" variant="light" title={t("O projeto foi salvo, mas alguns repositórios não foram clonados")}>
             <ScrollArea.Autosize mah={260} type="auto">
@@ -556,14 +563,14 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
           </Alert>
         ) : (
           // Durante a clonagem só o progresso interessa; o formulário volta se algo falhar.
-          <fieldset disabled={ocupado} style={{ border: 0, padding: 0, margin: 0, minWidth: 0, display: clonando ? "none" : undefined }}>
-            <Stepper active={passo} onStepClick={irPara} size="sm">
-              <Stepper.Step label={t("Projeto")}>{conteudoProjeto}</Stepper.Step>
-              <Stepper.Step label={t("Conexão")}>{conteudoConexao}</Stepper.Step>
-              <Stepper.Step label={t("Contexto")}>{conteudoContexto}</Stepper.Step>
-            </Stepper>
-          </fieldset>
+          <div key={passo} className="project-modal__scroll" hidden={clonando}>
+            <fieldset disabled={ocupado} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+              {[conteudoProjeto, conteudoConexao, conteudoContexto][passo]}
+            </fieldset>
+          </div>
         )}
+
+        {!resultado && !clonando && passo === ULTIMO_PASSO && destino}
 
         {clonando && (
           <Stack gap={6}>
@@ -582,10 +589,7 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
 
         <Group
           justify="space-between"
-          pt="xs"
-          pb="md"
-          mb="calc(var(--mantine-spacing-md) * -1)"
-          style={{ position: "sticky", bottom: 0, zIndex: 1, background: "var(--mantine-color-body)" }}
+          className="project-modal__fixed"
         >
           {clonando ? (
             <Button
@@ -630,7 +634,6 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
             </Group>
           )}
         </Group>
-      </Stack>
       <GitHubConnectModal
         opened={githubModalAberto}
         onClose={() => setGithubModalAberto(false)}

@@ -1,0 +1,37 @@
+/* Só o meio do formulário rola: passos e botões ficam sempre visíveis. */
+.project-modal__content {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* Sem fundo próprio: cada tema já pinta a janela inteira. */
+.project-modal__header {
+  position: static;
+  background: transparent;
+}
+
+.project-modal__body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--mantine-spacing-md);
+  min-height: 0;
+}
+
+.project-modal__fixed {
+  flex-shrink: 0;
+}
+
+/* A margem negativa leva a barra de rolagem até a borda sem cortar o foco dos campos. */
+.project-modal__scroll {
+  flex: 0 1 auto;
+  min-height: 0;
+  margin-inline: calc(var(--mantine-spacing-md) * -1);
+  padding: 2px var(--mantine-spacing-md);
+  overflow-y: auto;
+}
+
+.project-modal__scroll[hidden] {
+  display: none;
+}
