@@ -1,4 +1,7 @@
 import { useEffect, useState } from "react";
+import { useT } from "./i18n";
+import { rotuloPolitica, SAFETY_POLICIES } from "./politica-ambiente";
+import { useConfirmar } from "./Confirmacao";
 import { invoke } from "@tauri-apps/api/core";
 import {
   ActionIcon,
@@ -69,12 +72,6 @@ const COLORS = [
   { value: "grape", label: "Roxo" },
 ];
 
-const SAFETY_POLICIES: { value: EnvironmentSafetyPolicy; label: string }[] = [
-  { value: "read-only", label: "Somente leitura (read-only)" },
-  { value: "require-approval", label: "Pedir aprovação para escrita" },
-  { value: "allow-writes", label: "Escrita livre" },
-];
-
 function parseKeyValueLines(raw: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const line of raw.split("\n")) {
@@ -105,8 +102,11 @@ function formatError(err: unknown): string {
 }
 
 export function VaultEnvironmentsSettings({ projects }: Props) {
+  const t = useT();
+  const confirmar = useConfirmar();
   const [status, setStatus] = useState<VaultStatus>("uninitialized");
   const [masterPassword, setMasterPassword] = useState("");
+  const [repetirSenha, setRepetirSenha] = useState("");
   const [keys, setKeys] = useState<string[]>([]);
   const [newKey, setNewKey] = useState("");
   const [newValue, setNewValue] = useState("");
@@ -204,7 +204,7 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
   }, [selectedProject]);
 
   const handleInitOrUnlock = async () => {
-    if (!masterPassword) return;
+    if (!masterPassword || (status === "uninitialized" && masterPassword !== repetirSenha)) return;
     setVaultBusy(true);
     setVaultError(null);
     try {
@@ -214,6 +214,7 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
           : await vaultUnlock(masterPassword);
       setStatus(next);
       setMasterPassword("");
+      setRepetirSenha("");
       if (next === "unlocked") {
         setKeys(await vaultListKeys());
       }
@@ -250,6 +251,7 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
   };
 
   const handleDeleteSecret = async (key: string) => {
+    if (!(await confirmar({ titulo: t("Remover segredo?"), texto: t("{key} será apagado do cofre. Não dá para desfazer.", { key }), acao: t("Remover") }))) return;
     setVaultError(null);
     try {
       setKeys(await vaultDeleteSecret(key));
@@ -289,7 +291,7 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
       if (env.awsProfile || env.awsRegion || env.eksCluster) {
         accounts.push({
           id: `aws-${Date.now()}`,
-          label: env.awsProfile ? `AWS (${env.awsProfile})` : "AWS",
+          label: env.awsProfile ? t("AWS ({awsProfile})", { awsProfile: env.awsProfile }) : "AWS",
           provider: "aws",
           authMode: "sso",
           isDefault: true,
@@ -305,7 +307,7 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
       if (env.digitaloceanContext) {
         accounts.push({
           id: `do-${Date.now()}`,
-          label: `DigitalOcean (${env.digitaloceanContext})`,
+          label: t("DigitalOcean ({digitaloceanContext})", { digitaloceanContext: env.digitaloceanContext }),
           provider: "digitalocean",
           authMode: "sso",
           isDefault: true,
@@ -414,6 +416,8 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
 
   const deleteEnvironment = async (id: string) => {
     if (!selectedProject) return;
+    const nome = envConfig.environments.find((e) => e.id === id)?.name ?? "";
+    if (!(await confirmar({ titulo: t("Excluir ambiente?"), texto: t("O ambiente \"{nome}\" e suas variáveis serão apagados. Os segredos continuam no cofre.", { nome }), acao: t("Excluir") }))) return;
     setEnvError(null);
     const nextList = envConfig.environments.filter((e) => e.id !== id);
     const nextActive = envConfig.activeId === id ? null : envConfig.activeId;
@@ -484,7 +488,7 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
             <Group gap="xs">
               <IconKey size={18} />
               <Text fw={600} size="sm">
-                Cofre Local (Vault)
+                {t("Cofre Local (Vault)")}
               </Text>
             </Group>
             <Badge
@@ -498,39 +502,51 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
               variant="light"
             >
               {status === "unlocked"
-                ? "Destrancado"
+                ? t("Destrancado")
                 : status === "locked"
-                  ? "Trancado"
-                  : "Não inicializado"}
+                  ? t("Trancado")
+                  : t("Não inicializado")}
             </Badge>
           </Group>
           <Text size="xs" c="dimmed">
-            Armazena segredos em ~/.agork/vault.enc (Argon2id + AES-256-GCM) sem usar o Keychain do
-            sistema. Os valores são injetados apenas nas variáveis de ambiente do processo e
-            mascarados nos logs.
+            {t("Armazena segredos em ~/.agork/vault.enc (Argon2id + AES-256-GCM) sem usar o Keychain do sistema. Os valores são injetados apenas nas variáveis de ambiente do processo e mascarados nos logs.")}
           </Text>
           {vaultError && (
             <Alert color="red" variant="light" withCloseButton onClose={() => setVaultError(null)}>
               {vaultError}
             </Alert>
           )}
+          {status === "uninitialized" && (
+            <Text size="xs" c={repetirSenha && repetirSenha !== masterPassword ? "red" : "dimmed"} role="status">
+              {repetirSenha && repetirSenha !== masterPassword ? t("As senhas não são iguais.") : t("Guarde esta senha. O Agork não consegue recuperá-la.")}
+            </Text>
+          )}
           {status !== "unlocked" ? (
             <Group align="flex-end">
               <PasswordInput
                 flex={1}
-                label={status === "uninitialized" ? "Criar senha mestra" : "Senha mestra"}
-                placeholder="Digite a senha do cofre"
+                label={status === "uninitialized" ? t("Criar senha mestra") : t("Senha mestra")}
+                placeholder={t("Digite a senha do cofre")}
                 value={masterPassword}
                 onChange={(e) => setMasterPassword(e.currentTarget.value)}
                 onKeyDown={(e) => e.key === "Enter" && void handleInitOrUnlock()}
               />
+              {status === "uninitialized" && (
+                <PasswordInput
+                  flex={1}
+                  label={t("Repetir senha mestra")}
+                  value={repetirSenha}
+                  onChange={(e) => setRepetirSenha(e.currentTarget.value)}
+                  onKeyDown={(e) => e.key === "Enter" && void handleInitOrUnlock()}
+                />
+              )}
               <Button
                 leftSection={<IconLockOpen size={16} />}
                 loading={vaultBusy}
-                disabled={!masterPassword}
+                disabled={!masterPassword || (status === "uninitialized" && masterPassword !== repetirSenha)}
                 onClick={() => void handleInitOrUnlock()}
               >
-                {status === "uninitialized" ? "Inicializar Vault" : "Destrancar"}
+                {status === "uninitialized" ? t("Inicializar Vault") : t("Destrancar")}
               </Button>
             </Group>
           ) : (
@@ -543,20 +559,20 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                   loading={vaultBusy}
                   onClick={() => void handleLock()}
                 >
-                  Trancar Vault
+                  {t("Trancar Vault")}
                 </Button>
               </Group>
               <Group align="flex-end">
                 <TextInput
                   flex={1}
-                  label="Chave do segredo"
-                  placeholder="ex.: CLOUDFLARE_PROD_TOKEN"
+                  label={t("Chave do segredo")}
+                  placeholder={t("ex.: CLOUDFLARE_PROD_TOKEN")}
                   value={newKey}
                   onChange={(e) => setNewKey(e.currentTarget.value)}
                 />
                 <PasswordInput
                   flex={1}
-                  label="Valor"
+                  label={t("Valor")}
                   placeholder="••••••••"
                   value={newValue}
                   onChange={(e) => setNewValue(e.currentTarget.value)}
@@ -566,7 +582,7 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                   disabled={!newKey.trim() || !newValue}
                   onClick={() => void handleSaveSecret()}
                 >
-                  Salvar
+                  {t("Salvar")}
                 </Button>
               </Group>
               {keys.length > 0 && (
@@ -581,7 +597,7 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                         color="red"
                         variant="subtle"
                         onClick={() => void handleDeleteSecret(key)}
-                        aria-label={`Remover segredo ${key}`}
+                        aria-label={t("Remover segredo {key}", { key })}
                       >
                         <IconTrash size={13} />
                       </ActionIcon>
@@ -600,7 +616,7 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
             <Group gap="xs">
               <IconServer size={18} />
               <Text fw={600} size="sm">
-                Ambientes Configuráveis por Projeto
+                {t("Ambientes Configuráveis por Projeto")}
               </Text>
             </Group>
             <Button
@@ -609,12 +625,12 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
               disabled={!selectedProject}
               onClick={startNewEnvironment}
             >
-              Novo ambiente
+              {t("Novo ambiente")}
             </Button>
           </Group>
           <Select
-            label="Projeto"
-            placeholder="Selecione um projeto"
+            label={t("Projeto")}
+            placeholder={t("Selecione um projeto")}
             value={selectedProject}
             onChange={setSelectedProject}
             data={projects.map((p) => ({
@@ -635,8 +651,7 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
 
           {envConfig.environments.length === 0 && !editing && (
             <Text size="xs" c="dimmed">
-              Nenhum ambiente cadastrado para este projeto. Crie quantos ambientes sua equipe usar
-              (ex.: dev, homolog, qa, prod).
+              {t("Nenhum ambiente cadastrado para este projeto. Crie quantos ambientes sua equipe usar (ex.: dev, homolog, qa, prod).")}
             </Text>
           )}
 
@@ -651,7 +666,7 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                         {env.name}
                       </Badge>
                       <Badge variant="outline" color="gray" size="xs">
-                        {env.safetyPolicy}
+                        {t(rotuloPolitica(env.safetyPolicy))}
                       </Badge>
                       {(env.cloudAccounts ?? []).map((acc) => {
                         const meta = providerMeta(acc.provider);
@@ -696,12 +711,12 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                           loading={awsLoginBusy === env.awsProfile}
                           title={
                             active
-                              ? `Sessão ativa${st.account ? ` (Conta ${st.account})` : ""}${st.arn ? ` — ${st.arn}` : ""}. Clique para renovar.`
-                              : st?.error || "Clique para autenticar via AWS SSO"
+                              ? [t("Sessão ativa. Clique para renovar."), st.account && t("Conta {account}", { account: st.account }), st.arn].filter(Boolean).join(" · ")
+                              : st?.error || t("Clique para autenticar via AWS SSO")
                           }
                           onClick={() => void loginAwsSso(env.awsProfile!)}
                         >
-                          {active ? "SSO ativo" : "Login SSO"}
+                          {active ? t("SSO ativo") : t("Login SSO")}
                         </Button>
                       );
                     })()}
@@ -713,7 +728,7 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                         loading={eksBusyId === env.id}
                         onClick={() => void updateEksKubeconfig(env)}
                       >
-                        Atualizar EKS
+                        {t("Atualizar EKS")}
                       </Button>
                     )}
                     <Button
@@ -723,21 +738,21 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                       leftSection={isActive ? <IconCheck size={12} /> : undefined}
                       onClick={() => void activateEnvironment(isActive ? null : env.id)}
                     >
-                      {isActive ? "Ativo" : "Ativar"}
+                      {isActive ? t("Ativo") : t("Ativar")}
                     </Button>
                     <Button
                       size="compact-xs"
                       variant="subtle"
                       onClick={() => startEditEnvironment(env)}
                     >
-                      Editar
+                      {t("Editar")}
                     </Button>
                     <ActionIcon
                       size="sm"
                       color="red"
                       variant="subtle"
                       onClick={() => void deleteEnvironment(env.id)}
-                      aria-label={`Excluir ambiente ${env.name}`}
+                      aria-label={t("Excluir ambiente {name}", { name: env.name })}
                     >
                       <IconTrash size={14} />
                     </ActionIcon>
@@ -759,8 +774,8 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                 <IconServer size={16} />
                 <Text fw={600} size="sm">
                   {editing && envConfig.environments.some((e) => e.id === editing.id)
-                    ? `Editar ambiente · ${editing.name || "Sem nome"}`
-                    : "Novo ambiente"}
+                    ? t("Editar ambiente · {valor}", { valor: editing.name || "Sem nome" })
+                    : t("Novo ambiente")}
                 </Text>
               </Group>
             }
@@ -772,29 +787,29 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
               <Stack gap="sm">
                 <Group grow>
                   <TextInput
-                    label="Nome do ambiente"
-                    placeholder="ex.: homolog, prod-us, sandbox"
+                    label={t("Nome do ambiente")}
+                    placeholder={t("ex.: homolog, prod-us, sandbox")}
                     value={editing.name}
                     onChange={(e) => setEditing({ ...editing, name: e.currentTarget.value })}
                   />
                   <Select
-                    label="Cor"
+                    label={t("Cor")}
                     value={editing.color}
                     onChange={(v) => setEditing({ ...editing, color: v ?? "blue" })}
-                    data={COLORS}
+                    data={COLORS.map((item) => ({ ...item, label: t(item.label) }))}
                   />
                 </Group>
                 <Group grow>
                   <TextInput
-                    label="Descrição"
-                    placeholder="ex.: Cluster EKS produção"
+                    label={t("Descrição")}
+                    placeholder={t("ex.: Cluster EKS produção")}
                     value={editing.description}
                     onChange={(e) =>
                       setEditing({ ...editing, description: e.currentTarget.value })
                     }
                   />
                   <Select
-                    label="Política de segurança"
+                    label={t("Política de segurança")}
                     value={editing.safetyPolicy}
                     onChange={(v) =>
                       setEditing({
@@ -802,7 +817,7 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                         safetyPolicy: (v as EnvironmentSafetyPolicy) ?? "require-approval",
                       })
                     }
-                    data={SAFETY_POLICIES}
+                    data={SAFETY_POLICIES.map((item) => ({ ...item, label: t(item.label) }))}
                   />
                 </Group>
 
@@ -810,12 +825,12 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                   <Group justify="space-between" wrap="nowrap">
                     <Stack gap={2} style={{ minWidth: 0 }}>
                       <Text size="xs" fw={600}>
-                        Contas de Cloud ({(editing.cloudAccounts ?? []).length})
+                        {t("Contas de Cloud")} ({(editing.cloudAccounts ?? []).length})
                       </Text>
                       <Group gap={4}>
                         {(editing.cloudAccounts ?? []).length === 0 ? (
                           <Text size="xs" c="dimmed">
-                            Nenhuma conta de cloud vinculada.
+                            {t("Nenhuma conta de cloud vinculada.")}
                           </Text>
                         ) : (
                           (editing.cloudAccounts ?? []).map((acc) => {
@@ -835,7 +850,7 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                       leftSection={<IconPlus size={13} />}
                       onClick={() => setCloudModalOpen(true)}
                     >
-                      Contas de cloud
+                      {t("Contas de cloud")}
                     </Button>
                   </Group>
                 </Paper>
@@ -844,11 +859,11 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                   <Group justify="space-between" wrap="nowrap">
                     <Stack gap={2} style={{ minWidth: 0 }}>
                       <Text size="xs" fw={600}>
-                        Variáveis e Segredos do Vault
+                        {t("Variáveis e Segredos do Vault")}
                       </Text>
                       <Text size="xs" c="dimmed">
-                        {Object.keys(parseKeyValueLines(envVarsText)).length} variável(is) ·{" "}
-                        {Object.keys(parseKeyValueLines(secretBindingsText)).length} segredo(s) do Vault
+                        {Object.keys(parseKeyValueLines(envVarsText)).length} {t("variável(is)")} ·{" "}
+                        {Object.keys(parseKeyValueLines(secretBindingsText)).length} {t("segredo(s) do Vault")}
                       </Text>
                     </Stack>
                     <Button
@@ -857,23 +872,23 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                       leftSection={<IconKey size={13} />}
                       onClick={() => setVarsModalOpen(true)}
                     >
-                      Gerenciar variáveis
+                      {t("Gerenciar variáveis")}
                     </Button>
                   </Group>
                 </Paper>
 
                 <Autocomplete
-                  label="Contexto Kubernetes padrão (~/.kube/config — opcional)"
-                  description="Ativado automaticamente com `kubectl config use-context` ao trocar de ambiente ou rodar agentes."
-                  placeholder="Selecione ou digite o contexto do cluster"
+                  label={t("Contexto Kubernetes padrão (~/.kube/config — opcional)")}
+                  description={t("Ativado automaticamente com `kubectl config use-context` ao trocar de ambiente ou rodar agentes.")}
+                  placeholder={t("Selecione ou digite o contexto do cluster")}
                   value={editing.kubeContext ?? ""}
                   onChange={(v) => setEditing({ ...editing, kubeContext: v || null })}
                   data={kubeContexts}
                 />
                 <MultiSelect
-                  label="Servidores MCP ativos neste ambiente (opcional)"
-                  description="Deixe vazio para usar os MCPs padrão do projeto/globais."
-                  placeholder="Selecione os MCPs deste ambiente"
+                  label={t("Servidores MCP ativos neste ambiente (opcional)")}
+                  description={t("Deixe vazio para usar os MCPs padrão do projeto/globais.")}
+                  placeholder={t("Selecione os MCPs deste ambiente")}
                   data={mcpServers.map((m) => ({ value: m.id, label: m.name }))}
                   value={editing.mcpServerIds}
                   onChange={(mcpServerIds) => setEditing({ ...editing, mcpServerIds })}
@@ -881,8 +896,8 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                   clearable
                 />
                 <Textarea
-                  label="Comandos de verificação / dry-run (um por linha, opcional)"
-                  placeholder={"terraform plan\nkubectl diff -f ."}
+                  label={t("Comandos de verificação / dry-run (um por linha, opcional)")}
+                  placeholder={t("terraform plan\nkubectl diff -f .")}
                   minRows={2}
                   autosize
                   value={verifyCommandsText}
@@ -897,10 +912,10 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                       setEditing(null);
                     }}
                   >
-                    Cancelar
+                    {t("Cancelar")}
                   </Button>
                   <Button disabled={!editing.name.trim()} onClick={() => void saveEditingEnvironment()}>
-                    Salvar ambiente
+                    {t("Salvar ambiente")}
                   </Button>
                 </Group>
               </Stack>
@@ -910,7 +925,7 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
           <Modal
             opened={editing !== null && cloudModalOpen}
             onClose={() => setCloudModalOpen(false)}
-            title={<Text fw={600} size="sm">Contas de Cloud · {editing?.name || "Novo ambiente"}</Text>}
+            title={<Text fw={600} size="sm">{t("Contas de Cloud")} · {editing?.name || t("Novo ambiente")}</Text>}
             size="lg"
             centered
             withinPortal
@@ -928,7 +943,7 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                 />
                 <Group justify="flex-end">
                   <Button size="xs" onClick={() => setCloudModalOpen(false)}>
-                    Concluir
+                    {t("Concluir")}
                   </Button>
                 </Group>
               </Stack>
@@ -938,27 +953,27 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
           <Modal
             opened={editing !== null && varsModalOpen}
             onClose={() => setVarsModalOpen(false)}
-            title={<Text fw={600} size="sm">Variáveis e Segredos · {editing?.name || "Novo ambiente"}</Text>}
+            title={<Text fw={600} size="sm">{t("Variáveis e Segredos")} · {editing?.name || t("Novo ambiente")}</Text>}
             size="lg"
             centered
             withinPortal
           >
             <Stack gap="sm">
               <Text size="xs" fw={600}>
-                Adicionar variável de contexto
+                {t("Adicionar variável de contexto")}
               </Text>
               <Group align="flex-end" grow>
                 <TextInput
                   size="xs"
-                  label="Chave"
-                  placeholder="ex.: AWS_PROFILE"
+                  label={t("Chave")}
+                  placeholder={t("ex.: AWS_PROFILE")}
                   value={newEnvVarKey}
                   onChange={(e) => setNewEnvVarKey(e.currentTarget.value)}
                 />
                 <TextInput
                   size="xs"
-                  label="Valor"
-                  placeholder="ex.: empresa-homolog"
+                  label={t("Valor")}
+                  placeholder={t("ex.: empresa-homolog")}
                   value={newEnvVarVal}
                   onChange={(e) => setNewEnvVarVal(e.currentTarget.value)}
                 />
@@ -974,12 +989,12 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                     setNewEnvVarVal("");
                   }}
                 >
-                  Adicionar
+                  {t("Adicionar")}
                 </Button>
               </Group>
               <Textarea
-                label="Variáveis de contexto (CHAVE=VALOR)"
-                placeholder={"AWS_PROFILE=empresa-homolog\nKUBE_CONTEXT=eks-homolog"}
+                label={t("Variáveis de contexto (CHAVE=VALOR)")}
+                placeholder={t("AWS_PROFILE=empresa-homolog\nKUBE_CONTEXT=eks-homolog")}
                 minRows={3}
                 autosize
                 value={envVarsText}
@@ -989,20 +1004,20 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
               <Divider my={2} />
 
               <Text size="xs" fw={600}>
-                Vincular segredo do Vault
+                {t("Vincular segredo do Vault")}
               </Text>
               <Group align="flex-end" grow>
                 <TextInput
                   size="xs"
-                  label="Variável de ambiente"
-                  placeholder="ex.: CLOUDFLARE_API_TOKEN"
+                  label={t("Variável de ambiente")}
+                  placeholder={t("ex.: CLOUDFLARE_API_TOKEN")}
                   value={newSecretEnvKey}
                   onChange={(e) => setNewSecretEnvKey(e.currentTarget.value)}
                 />
                 <Autocomplete
                   size="xs"
-                  label="Chave no Vault"
-                  placeholder="ex.: CLOUDFLARE_PROD_TOKEN"
+                  label={t("Chave no Vault")}
+                  placeholder={t("ex.: CLOUDFLARE_PROD_TOKEN")}
                   value={newSecretVaultKey}
                   onChange={setNewSecretVaultKey}
                   data={keys}
@@ -1019,12 +1034,12 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                     setNewSecretVaultKey("");
                   }}
                 >
-                  Vincular
+                  {t("Vincular")}
                 </Button>
               </Group>
               <Textarea
-                label="Segredos do Vault (ENV_VAR=chave_no_vault)"
-                placeholder={"CLOUDFLARE_API_TOKEN=CLOUDFLARE_PROD_TOKEN\nPGPASSWORD=DB_PROD_PASS"}
+                label={t("Segredos do Vault (ENV_VAR=chave_no_vault)")}
+                placeholder={t("CLOUDFLARE_API_TOKEN=CLOUDFLARE_PROD_TOKEN\nPGPASSWORD=DB_PROD_PASS")}
                 minRows={3}
                 autosize
                 value={secretBindingsText}
@@ -1033,7 +1048,7 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
 
               <Group justify="flex-end" mt="xs">
                 <Button size="xs" onClick={() => setVarsModalOpen(false)}>
-                  Concluir
+                  {t("Concluir")}
                 </Button>
               </Group>
             </Stack>

@@ -82,7 +82,8 @@ import { lerPermissoesAntigravityAgente, listarAgentes, salvarPermissoesAntigrav
 import { RealignmentCard } from "./RealignmentCard";
 import { lerPadroesAgente } from "../api/settings";
 import { AgentAvatarGlyph } from "./agentAvatars";
-import { useT, useTextoDoAviso, useTextoDoErro } from "./i18n";
+import { useLanguage, useT, useTextoDoAviso, useTextoDoErro } from "./i18n";
+import { useConfirmar } from "./Confirmacao";
 import { CodeDiffViewer, type DiffLineComment } from "./CodeDiffViewer";
 import { DevChecksModal } from "./DevChecksModal";
 import { ImportLocalSessionModal } from "./ImportLocalSessionModal";
@@ -290,6 +291,7 @@ function ImagemExterna({ source, alt }: { source: string; alt: string }) {
 }
 
 function ImagemCarregavel({ source, alt, escopo, miniatura = false, tamanho }: { source: string; alt: string; escopo: "externa" | "projeto"; miniatura?: boolean; tamanho?: number }) {
+  const t = useT();
   const [imagem, setImagem] = useState<string | null>(null);
   const [erroImagem, setErroImagem] = useState(false);
   const [tentativaImagem, setTentativaImagem] = useState(0);
@@ -328,14 +330,15 @@ function ImagemCarregavel({ source, alt, escopo, miniatura = false, tamanho }: {
   return imagem
     ? <ImagemVisualizavel src={imagem} alt={alt} miniatura={miniatura} tamanho={tamanho} />
     : <span className="chat-image-status" role="status">
-        {erroImagem ? <><Text size="xs">Não foi possível carregar a imagem.</Text><Button size="compact-xs" variant="subtle" onClick={() => setTentativaImagem((valor) => valor + 1)}>Tentar novamente</Button></> : <><Loader size={16} /><Text size="xs">Carregando imagem…</Text></>}
+        {erroImagem ? <><Text size="xs">{t("Não foi possível carregar a imagem.")}</Text><Button size="compact-xs" variant="subtle" onClick={() => setTentativaImagem((valor) => valor + 1)}>{t("Tentar novamente")}</Button></> : <><Loader size={16} /><Text size="xs">{t("Carregando imagem…")}</Text></>}
       </span>;
 }
 
 function ImagemVisualizavel({ src, alt, miniatura = false, tamanho }: { src: string; alt: string; miniatura?: boolean; tamanho?: number }) {
+  const t = useT();
   const [aberta, setAberta] = useState(false);
   return <>
-    <UnstyledButton className="chat-image-button" aria-label={`Abrir imagem em tela cheia: ${alt}`} onClick={() => setAberta(true)}>
+    <UnstyledButton className="chat-image-button" aria-label={t("Abrir imagem em tela cheia: {alt}", { alt })} onClick={() => setAberta(true)}>
       <img className={miniatura ? "chat-image chat-image--thumbnail" : tamanho ? "chat-image chat-image--activity" : "chat-image"} style={tamanho ? { width: tamanho, height: tamanho } : undefined} src={src} alt={alt} />
     </UnstyledButton>
     <Modal opened={aberta} onClose={() => setAberta(false)} title={alt} size="90vw" centered radius="md" padding="md">
@@ -345,9 +348,10 @@ function ImagemVisualizavel({ src, alt, miniatura = false, tamanho }: { src: str
 }
 
 function MiniaturaAnexo({ path, tamanho = 120, projeto = false }: { path: string; tamanho?: number; projeto?: boolean }) {
+  const t = useT();
   // Anexo colado num projeto volta como caminho relativo (`attachments/...`), que só o projeto resolve.
   const absoluto = path.startsWith("/") || /^[A-Za-z]:\\/.test(path);
-  return <ImagemCarregavel source={path} alt={path.split(/[\\/]/).at(-1) ?? "Imagem anexada"} escopo={projeto || !absoluto ? "projeto" : "externa"} miniatura={tamanho === 120} tamanho={tamanho} />;
+  return <ImagemCarregavel source={path} alt={path.split(/[\\/]/).at(-1) ?? t("Imagem anexada")} escopo={projeto || !absoluto ? "projeto" : "externa"} miniatura={tamanho === 120} tamanho={tamanho} />;
 }
 
 const ElapsedTimer = memo(function ElapsedTimer({ running, resetKey }: { running: boolean; resetKey: string | null }) {
@@ -682,6 +686,8 @@ const atividadePorThread = new Map<string, AtividadeThreadSnapshot>();
 
 export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOriginMessages, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, tasks = [], keepToolActivityInChat = true, splitAberto = false, onAlternarSplit, branchAtual = null, onAbrirGit, sidebarAberta = true, onExpandirSidebar, maximizado = false, onAlternarMaximizado, onFechar }: Props) {
   const t = useT();
+  const confirmar = useConfirmar();
+  const idioma = useLanguage();
   const textoDoErro = useTextoDoErro();
   // O ouvinte de eventos da execução é registrado uma vez; lê o tradutor atual por aqui.
   const tAtual = useRef(t);
@@ -721,7 +727,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
       const snapshot = atividadePorThread.get(threadViewId);
       if (snapshot?.atividade) return snapshot.atividade;
     }
-    return externalRunning ? { titulo: "Agente trabalhando…" } : null;
+    return externalRunning ? { titulo: t("Agente trabalhando…") } : null;
   });
   const [arquivosEmEdicao, setArquivosEmEdicao] = useState<string[]>(() =>
     threadViewId ? (atividadePorThread.get(threadViewId)?.arquivos ?? []) : []
@@ -1039,7 +1045,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
         setAtividadeExecucao(snapshot.atividade);
         setArquivosEmEdicao(snapshot.arquivos);
       } else {
-        setAtividadeExecucao((atual) => atual ?? { titulo: "Agente trabalhando…" });
+        setAtividadeExecucao((atual) => atual ?? { titulo: t("Agente trabalhando…") });
       }
     } else if (!runEmExecucao.current) {
       setRunning(false);
@@ -1060,7 +1066,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
           setAtividadeExecucao(snapshot.atividade);
           setArquivosEmEdicao(snapshot.arquivos);
         } else {
-          setAtividadeExecucao((atual) => atual ?? { titulo: "Agente trabalhando…" });
+          setAtividadeExecucao((atual) => atual ?? { titulo: t("Agente trabalhando…") });
         }
       } else if (!runEmExecucao.current) {
         setRunning(false);
@@ -1371,7 +1377,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
         setRunning(true);
       }
       if (event.kind === "log" || event.kind === "text-delta") {
-        const titulo = `${activeRun?.agentName ?? agenteExecucaoAtual.current ?? "O agente"} está respondendo`;
+        const titulo = tAtual.current("{name} está respondendo", { name: activeRun?.agentName ?? agenteExecucaoAtual.current ?? tAtual.current("Agente") });
         const novaAtividade = { titulo };
         if (effectiveThreadId) {
           const prev = atividadePorThread.get(effectiveThreadId);
@@ -1417,7 +1423,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
         agenteExecucaoAtual.current = event.name;
         agenteIdExecucaoAtual.current = event.id;
         const atividadeAgente = {
-          titulo: `${event.name} está trabalhando`,
+          titulo: tAtual.current("{name} está trabalhando", { name: event.name }),
           detalhe: event.model ? `${event.model} · aguardando resposta…` : "Aguardando resposta do modelo…",
         };
         if (effectiveThreadId) {
@@ -1439,7 +1445,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
       } else if (event.kind === "tool-use") {
         flushDeltas(event.runId);
         const agenteAtivo = activeRun?.agentName ?? agenteExecucaoAtual.current;
-        const atividadeTool = { titulo: agenteAtivo ? `${agenteAtivo} está usando ${event.name}` : `Executando ${event.name}`, detalhe: event.summary || undefined };
+        const atividadeTool = { titulo: agenteAtivo ? tAtual.current("{name} está usando {tool}", { name: agenteAtivo, tool: event.name }) : tAtual.current("Executando {tool}", { tool: event.name }), detalhe: event.summary || undefined };
         setAtividadeExecucao(atividadeTool);
         const caminhoEditado = /^(?:edit|write|multiedit|notebookedit|file_change|apply_patch|replace_file_content|write_to_file|patch|str_replace)$/i.test(event.name.trim())
           ? event.summary.trim()
@@ -1570,8 +1576,8 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
         setPendingApprovalThreadId(effectiveThreadId ?? null);
         setShowRejectInput(false);
         setAtividadeExecucao({
-          titulo: event.stepApproval ? "Aguardando autorização do especialista" : "Aguardando sua aprovação",
-          detalhe: event.stepApproval ? "Autorize o agente a iniciar a tarefa." : "Revise o plano para a execução continuar.",
+          titulo: event.stepApproval ? tAtual.current("Aguardando autorização do especialista") : tAtual.current("Aguardando sua aprovação"),
+          detalhe: event.stepApproval ? tAtual.current("Autorize o agente a iniciar a tarefa.") : tAtual.current("Revise o plano para a execução continuar."),
         });
         setPendingStepApproval(Boolean(event.stepApproval));
         setPendingPlan(event.plan);
@@ -1581,7 +1587,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
             detail: {
               kind: "workflow-approval",
               status: "pending",
-              title: event.stepApproval ? "Autorização de etapa" : "Plano aguardando aprovação",
+              title: event.stepApproval ? tAtual.current("Autorização de etapa") : tAtual.current("Plano aguardando aprovação"),
               summary: event.plan.slice(0, 240),
               body: event.plan,
               projectRoot: projetoAtual?.root ?? "",
@@ -1626,7 +1632,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
         setAtividadeExecucao({
           titulo: event.kind === "node-started"
             ? nomeAgenteEtapa ? `Preparando ${nomeAgenteEtapa}` : `Iniciando etapa: ${nomeEtapa}`
-            : `Etapa concluída: ${nomeAgenteEtapa ?? nomeEtapa}`,
+            : tAtual.current("Etapa concluída: {name}", { name: nomeAgenteEtapa ?? nomeEtapa }),
         });
       } else {
         flushDeltas();
@@ -2159,7 +2165,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
         detail: {
           kind: "delivery",
           status: "completed",
-          title: `Entrega concluída: ${plan.originalRequest.slice(0, 65)}`,
+          title: `${t("Entrega concluída")}: ${plan.originalRequest.slice(0, 65)}`,
           summary: plan.summary,
           body: plan.steps.map((s, idx) => `${idx + 1}. ${s.title}`).join("\n"),
           projectRoot: projetoAtual?.root ?? "",
@@ -2209,7 +2215,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
     if (!runEmExecucao.current) {
       setRunning(true);
       setAtividadeExecucao({
-        titulo: `Executando passo ${stepIndex + 1}/${plan.steps.length}`,
+        titulo: t("Executando passo {n}/{total}", { n: stepIndex + 1, total: plan.steps.length }),
         detalhe: step.title,
       });
       threadEmExecucao.current = stepThreadId;
@@ -2309,7 +2315,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
       messageId: null,
       agentName: null,
     });
-    setAtividadeExecucao({ titulo: "Iniciando agente…", detalhe: next.attachments.length ? `Preparando ${next.attachments.length} arquivo(s) anexado(s)` : undefined });
+    setAtividadeExecucao({ titulo: t("Iniciando agente…"), detalhe: next.attachments.length ? t("Preparando {count} arquivo(s) anexado(s)", { count: next.attachments.length }) : undefined });
     void iniciarPedidoRef.current(prompt, next.selectedAgentId, next.chatOnly, next.planMode, [...new Set([...next.attachments, ...anexosDaConversa, ...imagensDaConversa])], next.runId).catch((failure) => {
       activeRunsRef.current.delete(next.runId);
       if (runEmExecucao.current === next.runId) {
@@ -2512,7 +2518,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
           id: crypto.randomUUID(),
           threadId,
           role: "assistant",
-          text: `Contexto e mapa do plano transferidos instantaneamente para **@${novoAgenteObj.name}**.`,
+          text: t("Contexto e mapa do plano passados para **@{name}**.", { name: novoAgenteObj.name }),
           name: agenteAtualObj.name,
           agentId: agenteAtualObj.id,
           avatar: avatarGuardavel(agenteAtualObj.avatar),
@@ -2530,11 +2536,11 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
       });
 
       if (running) {
-        setAtividadeExecucao({ titulo: `${novoAgenteObj.name} na fila`, detalhe: "Assumirá assim que a etapa atual terminar." });
+        setAtividadeExecucao({ titulo: t("{name} na fila", { name: novoAgenteObj.name }), detalhe: t("Assumirá assim que a etapa atual terminar.") });
         return;
       }
       setRunning(true);
-      setAtividadeExecucao({ titulo: `${novoAgenteObj.name} está assumindo…` });
+      setAtividadeExecucao({ titulo: t("{name} está assumindo…", { name: novoAgenteObj.name }) });
       threadEmExecucao.current = threadId;
       chatOnlyExecucao.current = false;
       proximoDaFilaRef.current();
@@ -2548,11 +2554,11 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
     };
     if (haExecucaoNaMesmaThreadEMesmoAgente(origemAtual, threadId, targetAgentId ?? null)) {
       enfileirarPedido({ request: promptExecucao, selectedAgentId: targetAgentId, chatOnly, planMode: usarPlano, attachments: anexosCompletos, threadId, runId, origin: origemAtual });
-      setAtividadeExecucao({ titulo: "Mensagem na fila", detalhe: "A execução atual deste agente nesta thread termina antes de iniciar esta solicitação." });
+      setAtividadeExecucao({ titulo: t("Mensagem na fila"), detalhe: t("A execução atual deste agente nesta thread termina antes de iniciar esta solicitação.") });
       return;
     }
     setRunning(true);
-    setAtividadeExecucao({ titulo: "Preparando execução…", detalhe: anexos.length ? `Preparando ${anexos.length} arquivo(s) anexado(s)` : undefined });
+    setAtividadeExecucao({ titulo: t("Preparando execução…"), detalhe: anexos.length ? t("Preparando {count} arquivo(s) anexado(s)", { count: anexos.length }) : undefined });
     try {
       const pedido = { request: promptExecucao, selectedAgentId: targetAgentId, chatOnly, planMode: usarPlano, attachments: anexosCompletos, threadId, runId, origin: origemAtual };
       enfileirarPedido(pedido);
@@ -2683,7 +2689,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
         setAtividadeExecucao(snapshot.atividade);
         setArquivosEmEdicao(snapshot.arquivos);
       } else {
-        setAtividadeExecucao((atual) => atual ?? { titulo: "Agente trabalhando…" });
+        setAtividadeExecucao((atual) => atual ?? { titulo: t("Agente trabalhando…") });
       }
     } else if (!runEmExecucao.current) {
       setRunning(false);
@@ -2704,7 +2710,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
           setAtividadeExecucao(snapshot.atividade);
           setArquivosEmEdicao(snapshot.arquivos);
         } else {
-          setAtividadeExecucao((atual) => atual ?? { titulo: "Agente trabalhando…" });
+          setAtividadeExecucao((atual) => atual ?? { titulo: t("Agente trabalhando…") });
         }
       } else if (!runEmExecucao.current) {
         setRunning(false);
@@ -2806,7 +2812,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
   }, [compact, threadViewId, developmentBatch, setMessages, t]);
   const contextAlertKey = `${chatOnly ? (activeContextBlock?.id ?? "chat") : (threadAtivaId ?? "chat")}:${contextAnalysis.level}:${Math.floor(mensagensContexto.length / 4)}`;
   const horaAtualCurta = () =>
-    new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    new Date().toLocaleTimeString(idioma, { hour: "2-digit", minute: "2-digit" });
   const criarDivisorDeContexto = (kind: "new" | "split" | "report", label: string): ChatMessage => ({
     id: `ctx-boundary-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     role: "assistant",
@@ -2966,7 +2972,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
           </Group>
         </Stack>
       </Modal>
-      <Modal opened={imagemAtividade !== null} onClose={() => setImagemAtividade(null)} title={imagemAtividade?.split(/[\\/]/).at(-1)} size="xl" centered><Box className="chat-activity-image-full">{imagemAtividade && <ImagemCarregavel source={imagemAtividade} alt={imagemAtividade.split(/[\\/]/).at(-1) ?? "Imagem"} escopo={messages.some((message) => message.images?.some((image) => image.path === imagemAtividade && image.root === projetoAtual?.root)) ? "projeto" : "externa"} />}</Box></Modal>
+      <Modal opened={imagemAtividade !== null} onClose={() => setImagemAtividade(null)} title={imagemAtividade?.split(/[\\/]/).at(-1)} size="xl" centered><Box className="chat-activity-image-full">{imagemAtividade && <ImagemCarregavel source={imagemAtividade} alt={imagemAtividade.split(/[\\/]/).at(-1) ?? t("Imagem")} escopo={messages.some((message) => message.images?.some((image) => image.path === imagemAtividade && image.root === projetoAtual?.root)) ? "projeto" : "externa"} />}</Box></Modal>
       {(() => {
         return (
           <Group
@@ -3024,7 +3030,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                     </Tooltip>
                   )}
                   {activeWorktree && (
-                    <Tooltip label={`Worktree ativa: ${activeWorktree.path} (clique para sair)`} withinPortal>
+                    <Tooltip label={t("Worktree ativa: {path} (clique para sair)", { path: activeWorktree.path })} withinPortal>
                       <Badge
                         size="xs"
                         variant="filled"
@@ -3043,6 +3049,9 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                     <Menu position="bottom-start" shadow="md" radius="md" withinPortal>
                       <Menu.Target>
                         <Badge
+                          component="button"
+                          type="button"
+                          aria-label={t("Selecionar ambiente do projeto")}
                           size="xs"
                           variant="light"
                           color="teal"
@@ -3051,8 +3060,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                           leftSection={<IconServer size={11} />}
                           style={{ cursor: "pointer" }}
                         >
-                          {projectEnvs.environments.find((e) => e.id === projectEnvs.activeId)?.name ??
-                            projectEnvs.environments[0].name}
+                          {projectEnvs.environments.find((e) => e.id === projectEnvs.activeId)?.name ?? t("Ambiente")}
                         </Badge>
                       </Menu.Target>
                       <Menu.Dropdown>
@@ -3063,7 +3071,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                             rightSection={env.id === projectEnvs.activeId ? <IconCheck size={13} /> : undefined}
                             onClick={() => {
                               if (!projetoAtual?.root) return;
-                              void setActiveEnvironment(projetoAtual.root, env.id)
+                              void setActiveEnvironment(env.id, projetoAtual.root)
                                 .then(() => setProjectEnvs((cur) => (cur ? { ...cur, activeId: env.id } : cur)))
                                 .catch(() => {});
                             }}
@@ -3113,7 +3121,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                               circle
                               color="yellow"
                               variant="filled"
-                              style={{ position: "absolute", top: -5, right: -6, minWidth: 15, height: 15, padding: 0, fontSize: 9 }}
+                              style={{ position: "absolute", top: -5, right: -6, minWidth: 15, height: 15, padding: 0, fontSize: 10 }}
                             >
                               {pinnedMessages.length}
                             </Badge>
@@ -3122,16 +3130,16 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                       </Tooltip>
                     </Menu.Target>
                     <Menu.Dropdown>
-                      <Menu.Label>Mensagens fixadas</Menu.Label>
+                      <Menu.Label>{t("Mensagens fixadas")}</Menu.Label>
                       {pinnedMessages.length === 0 ? (
                         <Box px="sm" py="xs">
-                          <Text size="xs" c="dimmed">Nenhuma mensagem fixada neste chat.</Text>
+                          <Text size="xs" c="dimmed">{t("Nenhuma mensagem fixada neste chat.")}</Text>
                         </Box>
                       ) : (
                         <ScrollArea.Autosize mah={280}>
                           {pinnedMessages.map(({ item, idx }) => {
                             const autor = item.role === "user" ? (item.name || t("Você")) : (item.name || t("Agork"));
-                            const preview = textoVisivelDaMensagem(item.text).replace(/\s+/g, " ").trim() || "(sem texto)";
+                            const preview = textoVisivelDaMensagem(item.text).replace(/\s+/g, " ").trim() || t("(sem texto)");
                             const targetId = `chat-msg-${item.id ?? idx}`;
                             return (
                               <Menu.Item
@@ -3144,7 +3152,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                                     size="xs"
                                     variant="subtle"
                                     color="gray"
-                                    aria-label="Desafixar mensagem"
+                                    aria-label={t("Desafixar mensagem")}
                                     onClick={(event) => {
                                       event.stopPropagation();
                                       setMessages((current) => current.map((m, i) => i === idx ? { ...m, pinned: false } : m));
@@ -3398,9 +3406,9 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                       <Group justify="flex-end" mt={4}>
                         <Tooltip
                           label={t("Entrada: {input} · Saída: {output} · Total: {total} tokens", {
-                            input: message.usage.inputTokens.toLocaleString(),
-                            output: message.usage.outputTokens.toLocaleString(),
-                            total: total.toLocaleString(),
+                            input: message.usage.inputTokens.toLocaleString(idioma),
+                            output: message.usage.outputTokens.toLocaleString(idioma),
+                            total: total.toLocaleString(idioma),
                           })}
                           withinPortal
                         >
@@ -3431,12 +3439,12 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                         </ActionIcon>
                       </Tooltip>
                       {!threadViewId && (
-                        <Tooltip label={message.pinned ? "Desafixar mensagem" : "Fixar mensagem"} withinPortal>
+                        <Tooltip label={message.pinned ? t("Desafixar mensagem") : t("Fixar mensagem")} withinPortal>
                           <ActionIcon
                             variant="subtle"
                             color={message.pinned ? "yellow" : "gray"}
                             size="xs"
-                            aria-label={message.pinned ? "Desafixar mensagem" : "Fixar mensagem"}
+                            aria-label={message.pinned ? t("Desafixar mensagem") : t("Fixar mensagem")}
                             onClick={() => {
                               setMessages((current) => current.map((item, messageIndex) => messageIndex === index
                                 ? { ...item, pinned: !item.pinned }
@@ -3447,8 +3455,9 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                           </ActionIcon>
                         </Tooltip>
                       )}
-                      <ActionIcon variant="subtle" color="red" size="xs" aria-label={t("Excluir mensagem")} onClick={() => {
+                      <ActionIcon variant="subtle" color="red" size="xs" aria-label={t("Excluir mensagem")} onClick={async () => {
                         const excluirEmCascata = !threadViewId || message.id === threadViewId;
+                        if (!(await confirmar({ titulo: t("Excluir mensagem?"), texto: excluirEmCascata ? t("A mensagem e as respostas ligadas a ela serão apagadas. Não dá para desfazer.") : t("A mensagem será apagada. Não dá para desfazer."), acao: t("Excluir") }))) return;
                         setMessages((current) => current.filter((item, messageIndex) => excluirEmCascata
                           ? item.id !== thread.id && item.threadId !== thread.id
                           : messageIndex !== index));
@@ -3507,10 +3516,10 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                       setMessages((current) => current.map((item) => item.id === thread.id ? { ...item, threadStatus: nextStatus } : item));
                     };
                     return (
-                      <Tooltip label={isDone ? "Concluída — clique para voltar para em progresso" : "Em progresso — clique para concluir"} withinPortal>
+                      <Tooltip label={isDone ? t("Concluída — clique para voltar para em progresso") : t("Em progresso — clique para concluir")} withinPortal>
                         <UnstyledButton
                           onClick={toggleStatus}
-                          aria-label={isDone ? "Concluída" : "Em progresso"}
+                          aria-label={isDone ? t("Concluída") : t("Em progresso")}
                           style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", cursor: "pointer", padding: 2 }}
                         >
                           {isDone ? (
@@ -3542,9 +3551,9 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                     return (
                       <Tooltip
                         label={t("Entrada: {input} · Saída: {output} · Total: {total} tokens", {
-                          input: input.toLocaleString(),
-                          output: output.toLocaleString(),
-                          total: total.toLocaleString(),
+                          input: input.toLocaleString(idioma),
+                          output: output.toLocaleString(idioma),
+                          total: total.toLocaleString(idioma),
                         })}
                         withinPortal
                       >
@@ -3568,7 +3577,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
             <Loader size={16} color="blue" mt={2} />
             <Stack gap={4} style={{ minWidth: 0, flex: 1 }}>
               <Group gap="xs" wrap="nowrap">
-                <Text size="sm" c="dimmed">{atividadeExecucao?.titulo ?? "Iniciando agente…"}</Text>
+                <Text size="sm" c="dimmed">{atividadeExecucao?.titulo ?? t("Iniciando agente…")}</Text>
                 <ElapsedTimer running={running} resetKey={threadViewId} />
               </Group>
               {atividadeExecucao?.detalhe && <Text size="xs" c="dimmed">{atividadeExecucao.detalhe}</Text>}
@@ -3945,7 +3954,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
           {subagentesAtivos.length > 0 && (
             <Stack gap={4} mb="xs">
               {subagentesAtivos.map((sub) => (
-                <Group key={sub.subagentRunId} justify="space-between" gap="xs" wrap="nowrap" px="xs" py={4} style={{ borderRadius: 6, background: "var(--mantine-color-dark-6, rgba(128,128,128,0.1))" }}>
+                <Group key={sub.subagentRunId} justify="space-between" gap="xs" wrap="nowrap" px="xs" py={4} style={{ borderRadius: 6, background: "var(--mantine-color-default-hover)" }}>
                   <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
                     {sub.status === "running" && <Loader size={12} />}
                     <Badge size="xs" variant="light" color={sub.status === "running" ? "blue" : sub.status === "completed" ? "green" : sub.status === "cancelled" ? "gray" : "red"}>

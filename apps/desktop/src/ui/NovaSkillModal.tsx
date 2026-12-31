@@ -173,7 +173,7 @@ export function NovaSkillModal({ opened, onClose, onCreated }: Props) {
               />
             </Group>
             <Textarea
-              placeholder={"---\nname: minha-skill\ndescription: ...\n---\n\n# Instruções"}
+              placeholder={t("---\nname: minha-skill\ndescription: ...\n---\n\n# Instruções")}
               minRows={8}
               maxRows={14}
               autosize

@@ -19,11 +19,11 @@ export function PainelTerminal({ commandRequest, onCommandSent, maximizado, onAl
   ocultarBarra?: boolean;
 }) {
   const t = useT();
-  const [tabs, setTabs] = useState<TerminalTab[]>(() => [{ id: crypto.randomUUID(), label: "Terminal 1" }]);
+  const [tabs, setTabs] = useState<TerminalTab[]>(() => [{ id: crypto.randomUUID(), label: t("Terminal 1") }]);
   const [activeId, setActiveId] = useState(tabs[0].id);
   const addTab = () => {
     const id = crypto.randomUUID();
-    setTabs((current) => [...current, { id, label: `Terminal ${current.length + 1}` }]);
+    setTabs((current) => [...current, { id, label: t("Terminal {valor}", { valor: current.length + 1 }) }]);
     setActiveId(id);
   };
   const closeTab = (id: string) => {

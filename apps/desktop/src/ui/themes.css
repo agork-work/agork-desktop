@@ -89,17 +89,50 @@
   --mantine-primary-color-filled-hover: #1864ab;
   --mantine-color-blue-filled: var(--mantine-primary-color-filled);
   --mantine-color-blue-filled-hover: var(--mantine-primary-color-filled-hover);
-  --mantine-color-orange-text: #b54708;
+  --mantine-color-orange-text: #a53f06;
   --mantine-color-green-light-color: #1f6b2e;
   --mantine-color-teal-light-color: #066649;
   --mantine-color-orange-light-color: #9a3b05;
   --mantine-color-yellow-light-color: #7a5200;
   --mantine-color-gray-outline: #5c636a;
+  --mantine-primary-color-light-color: #0b4a80;
+  --mantine-color-blue-light-color: var(--mantine-primary-color-light-color);
+  --mantine-color-blue-text: #1864ab;
+  --mantine-color-blue-outline: #1971c2;
+  --mantine-color-anchor: #1864ab;
+  --mantine-color-red-text: #c92a2a;
+  --mantine-color-red-filled: #c92a2a;
+  --mantine-color-red-filled-hover: #b02525;
+  --mantine-color-red-light-color: #a61e1e;
+  --mantine-color-red-outline: #c92a2a;
+  --mantine-color-error: #c92a2a;
+  --mantine-color-green-text: #237032;
+  --mantine-color-green-filled: #237032;
+  --mantine-color-green-filled-hover: #1f6b2e;
+  --mantine-color-teal-text: #087f5b;
+  --mantine-color-teal-filled: #087f5b;
+  --mantine-color-teal-filled-hover: #066649;
+  --mantine-color-orange-filled: #b54708;
+  --mantine-color-orange-filled-hover: #9a3b05;
+  --mantine-color-yellow-text: #7a5200;
+}
+
+/* Texto secundário sobre a linha selecionada, que é mais escura no hover. */
+:root[data-mantine-color-scheme="light"] .mantine-NavLink-root[data-active] {
+  --mantine-color-dimmed: #343a40;
 }
 
 :root[data-mantine-color-scheme="dark"] {
   --mantine-color-dimmed: #a6a6a6;
   --mantine-color-placeholder: #969696;
+}
+
+:root[data-mantine-color-scheme="dark"] .mantine-NavLink-root[data-active] {
+  --mantine-color-dimmed: #ced4da;
+}
+
+:root[data-mantine-color-scheme="dark"] .mantine-Menu-item {
+  --mantine-color-red-6: #ff8787;
 }
 
 :root[data-agork-theme="claude-light"] {
@@ -185,7 +218,7 @@
   --mantine-color-default-hover: #3a3a3a;
   --mantine-color-default-color: #ececec;
   --mantine-color-default-border: #414141;
-  --mantine-color-dimmed: #a0a0a0;
+  --mantine-color-dimmed: #ababab;
   --mantine-color-placeholder: #777;
   --mantine-color-anchor: #45b78e;
   --mantine-primary-color-filled: #0b7d60;
@@ -193,13 +226,13 @@
   --mantine-primary-color-light: #193c32;
   --mantine-primary-color-light-hover: #214b3e;
   --mantine-primary-color-light-color: #83d6b8;
-  --mantine-color-blue-text: #10a37f;
+  --mantine-color-blue-text: #19b890;
   --mantine-color-blue-filled: var(--mantine-primary-color-filled);
   --mantine-color-blue-filled-hover: var(--mantine-primary-color-filled-hover);
   --mantine-color-blue-light: var(--mantine-primary-color-light);
   --mantine-color-blue-light-hover: var(--mantine-primary-color-light-hover);
   --mantine-color-blue-light-color: var(--mantine-primary-color-light-color);
-  --mantine-color-blue-outline: #10a37f;
+  --mantine-color-blue-outline: #19b890;
 }
 
 :root[data-agork-theme="sublime-mariana"] {
@@ -210,7 +243,7 @@
   --mantine-color-default-hover: #394a53;
   --mantine-color-default-color: #d8dee9;
   --mantine-color-default-border: #40515a;
-  --mantine-color-dimmed: #a5b2bc;
+  --mantine-color-dimmed: #b3bfc8;
   --mantine-color-placeholder: #81919c;
   --mantine-color-anchor: #82aaff;
   --mantine-primary-color-filled: #3f74a8;
@@ -329,11 +362,11 @@ body {
   padding: var(--app-shell-header-offset, 52px) 0 0 0;
 }
 .workspace-main { flex: 1 1 auto; width: 100%; min-width: 0; }
-.workspace-main--split { flex: 1 1 0; width: auto !important; padding: 0 !important; }
+.workspace-main--split { flex: 1 1 0; width: auto !important; min-width: 300px !important; padding: 0 !important; }
 .workspace-side-panel {
   position: relative;
   z-index: 1;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   min-width: 280px;
   max-width: 100%;
   height: 100%;
@@ -622,4 +655,48 @@ body {
   border-top: 1px solid var(--mantine-color-default-border);
   border-radius: 0;
   background: var(--mantine-color-body);
+}
+
+/* Área mínima de clique (24 px) para os botões só com ícone. */
+.mantine-ActionIcon-root {
+  --ai-size-xs: 24px;
+  --ai-size-sm: 24px;
+}
+
+/* Item de exclusão nos menus: o vermelho padrão não tem contraste no claro. */
+:root[data-mantine-color-scheme="light"] .mantine-Menu-item {
+  --mantine-color-red-6: #c92a2a;
+}
+
+.mantine-Spotlight-actionsGroup::before {
+  text-transform: none;
+}
+
+/* No painel dividido (estreito), a lista de agentes fica acima do fluxo. */
+.workflow-disponiveis {
+  width: 248px;
+  border-right: 1px solid var(--mantine-color-default-border);
+}
+
+.workflow-painel { container-type: inline-size; }
+
+@container (max-width: 620px) {
+  .workflow-corpo { flex-direction: column; }
+  .workflow-disponiveis {
+    width: 100%;
+    max-height: 45%;
+    border-right: 0;
+    border-bottom: 1px solid var(--mantine-color-default-border);
+  }
+}
+
+/* O menu fica ao lado da linha, não dentro dela: botão dentro de botão quebra o teclado. */
+.sidebar-item { position: relative; }
+.sidebar-item > .sidebar-list-item { padding-right: 36px; }
+.sidebar-item-menu {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  transform: translateY(-50%);
+  display: flex;
 }

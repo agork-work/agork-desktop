@@ -29,6 +29,7 @@ import type { SkillInfo } from "../api/skills";
 import { listarSkillsPadrao, sugerirSkillsPadrao, type DefaultSkill } from "../api/defaultSkills";
 import { AGENT_AVATAR_OPTIONS, AgentAvatarGlyph } from "./agentAvatars";
 import { useT, useTextoDoErro } from "./i18n";
+import { rotuloPolitica } from "./politica-ambiente";
 
 interface Props {
   agents: Agent[];
@@ -274,7 +275,8 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
     }
   };
 
-  const toolOptions = FERRAMENTAS.map(({ valor, rotulo }) => {
+  // DeepSeek não tem executor: só aparece em agente antigo que já o usa.
+  const toolOptions = FERRAMENTAS.filter(({ valor }) => valor !== "deepseek" || draft?.tool === "deepseek").map(({ valor, rotulo }) => {
     const installed = toolStatuses.find((status) => status.tool === valor)?.installed;
     return { value: valor, label: installed === false ? t("{tool} (not installed)", { tool: rotulo }) : rotulo };
   });
@@ -338,7 +340,7 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
             <Group align="center" wrap="nowrap">
               <AvatarAgente value={draft.avatar} size="lg" />
               <Stack gap={4}>
-                <Text size="sm" fw={500}>Avatar</Text>
+                <Text size="sm" fw={600}>{t("Avatar")}</Text>
                 <Group gap={4}>
                   {avatarOptions.map((avatar) => (
                     <Tooltip key={avatar.id} label={t(avatar.label)}>
@@ -455,9 +457,9 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
               <Paper p="sm" radius="md" withBorder>
                 <Stack gap="xs">
                   <Group justify="space-between">
-                    <Text size="sm" fw={550}>Provedor</Text>
+                    <Text size="sm" fw={550}>{t("Provedor")}</Text>
                     <Badge variant="light" color={openAiHasKey ? "green" : "gray"}>
-                      {openAiHasKey ? t("API key saved") : "Configuração global"}
+                      {openAiHasKey ? t("API key saved") : t("Configuração global")}
                     </Badge>
                   </Group>
                   <Select
@@ -482,18 +484,18 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
                     ]}
                   />
                   <Text size="xs" c="dimmed" ff="monospace">
-                    Endpoint compartilhado: {openAiBaseUrl} (altere acima em "Provedores de API (OpenAI)")
+                    {t("Endpoint compartilhado")}: {openAiBaseUrl} ({t("altere acima em \"Provedores de API (OpenAI)\")")}
                   </Text>
                 </Stack>
               </Paper>
             )}
             <Group grow align="flex-start">
               <Box>
-                <Text size="sm" fw={500} mb={4}>{t("Reasoning effort")}</Text>
+                <Text size="sm" fw={600} mb={4}>{t("Reasoning effort")}</Text>
                 <SegmentedControl value={draft.effort} onChange={(value) => set("effort", value as Agent["effort"])} data={effortOptions.map((option) => ({ ...option, label: t(option.label) }))} />
               </Box>
               <Box>
-                <Text size="sm" fw={500} mb={4}>{t("Permission")}</Text>
+                <Text size="sm" fw={600} mb={4}>{t("Permission")}</Text>
                 <SegmentedControl value={draft.permission} onChange={(value) => set("permission", value as Agent["permission"])} data={permissionOptions.map((option) => ({ ...option, label: t(option.label) }))} />
               </Box>
             </Group>
@@ -546,12 +548,12 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
               })()}
             </Stack>
             <MultiSelect
-              label="Ambientes permitidos (escopo do agente)"
-              description="Recomendado: 1 ambiente por agente. O agente ficará bloqueado fora dos ambientes selecionados e será instruído a delegar ações de outros ambientes ao agente responsável."
-              placeholder={projectEnvs.length > 0 ? "Sem restrição (herda ambiente ativo)" : "Nenhum ambiente configurado no projeto atual"}
+              label={t("Ambientes permitidos (escopo do agente)")}
+              description={t("Recomendado: 1 ambiente por agente. O agente ficará bloqueado fora dos ambientes selecionados e será instruído a delegar ações de outros ambientes ao agente responsável.")}
+              placeholder={projectEnvs.length > 0 ? t("Sem restrição (herda ambiente ativo)") : t("Nenhum ambiente configurado no projeto atual")}
               searchable
               clearable
-              data={projectEnvs.map((env) => ({ value: env.id, label: `${env.name} (${env.safetyPolicy})` }))}
+              data={projectEnvs.map((env) => ({ value: env.id, label: `${env.name} (${t(rotuloPolitica(env.safetyPolicy))})` }))}
               value={draft.allowedEnvironmentIds ?? []}
               onChange={(value) => set("allowedEnvironmentIds", value)}
             />

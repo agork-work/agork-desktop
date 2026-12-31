@@ -3,6 +3,7 @@ import { IconArrowDown, IconCircleDashed, IconCircleCheck, IconLoader2, IconLock
 import type { WorkflowTask } from "../api/types";
 import { useEffect, useState } from "react";
 import { useT } from "./i18n";
+import { useConfirmar } from "./Confirmacao";
 
 interface Props {
   tasks: WorkflowTask[];
@@ -21,6 +22,7 @@ const statusInfo = {
 
 export function PainelTarefas({ tasks, aguardandoLiberacao, onLiberar, onSelectTask, onDeleteTasks }: Props) {
   const t = useT();
+  const confirmar = useConfirmar();
   const [busy, setBusy] = useState(false);
   const [selecionadas, setSelecionadas] = useState<string[]>([]);
 
@@ -55,8 +57,9 @@ export function PainelTarefas({ tasks, aguardandoLiberacao, onLiberar, onSelectT
     setSelecionadas([]);
   };
 
-  const excluirTodas = () => {
+  const excluirTodas = async () => {
     if (!onDeleteTasks || tasks.length === 0) return;
+    if (!(await confirmar({ titulo: t("Excluir todas as tarefas?"), texto: t("{count} tarefas serão apagadas do quadro. Não dá para desfazer.", { count: tasks.length }), acao: t("Excluir todas") }))) return;
     onDeleteTasks(tasks.map((task) => task.id));
     setSelecionadas([]);
   };
@@ -79,7 +82,7 @@ export function PainelTarefas({ tasks, aguardandoLiberacao, onLiberar, onSelectT
                   {t("Excluir selecionadas")}
                 </Button>
               )}
-              <Button size="compact-xs" color="red" variant="subtle" leftSection={<IconTrash size={13} />} onClick={excluirTodas}>
+              <Button size="compact-xs" color="red" variant="subtle" leftSection={<IconTrash size={13} />} onClick={() => void excluirTodas()}>
                 {t("Excluir todas")}
               </Button>
             </Group>
@@ -171,7 +174,7 @@ export function PainelTarefas({ tasks, aguardandoLiberacao, onLiberar, onSelectT
                     </Text>
                   )}
                   <Group gap="xs" align="center" mt="sm" wrap="nowrap">
-                    <Progress value={task.progress} color={info.color} size="xs" radius="xl" style={{ flex: 1 }} />
+                    <Progress aria-label={t("Progresso de {title}", { title: task.title })} value={task.progress} color={info.color} size="xs" radius="xl" style={{ flex: 1 }} />
                     <Text size="xs" c="dimmed" fw={500}>{task.progress}%</Text>
                   </Group>
                   {task.status === "completed" && task.closingLog && (

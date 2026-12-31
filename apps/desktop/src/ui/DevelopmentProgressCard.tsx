@@ -174,6 +174,7 @@ export function DevelopmentProgressCard({ summary, variant, t }: DevelopmentProg
 
         {variant === "docked" && !expanded && (
           <Progress
+            aria-label={t("Progresso do desenvolvimento")}
             mt="xs"
             size="sm"
             radius="md"

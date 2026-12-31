@@ -33,6 +33,7 @@ import {
 } from "../api/vault";
 import { providerMeta } from "./CloudAccountsEditor";
 import { useT } from "./i18n";
+import { rotuloPolitica } from "./politica-ambiente";
 
 /** Painéis que abrem pela barra superior. Só um fica aberto por vez. */
 export type PainelId = "terminal" | "workflow" | "tasks" | "git" | "thread" | "split" | "agents";
@@ -263,10 +264,10 @@ export function Cabecalho({
                   <Tooltip
                     label={
                       needsVaultUnlock
-                        ? "Ambiente usa segredos do Vault (cofre trancado)"
+                        ? t("Ambiente usa segredos do Vault (cofre trancado)")
                         : activeEnv
-                          ? `Ambiente ativo: ${activeEnv.name} (${activeEnv.safetyPolicy})`
-                          : "Selecionar ambiente do projeto"
+                          ? t("Ambiente ativo: {name} ({safetyPolicy})", { name: activeEnv.name, safetyPolicy: t(rotuloPolitica(activeEnv.safetyPolicy)) })
+                          : t("Selecionar ambiente do projeto")
                     }
                     position="bottom"
                   >
@@ -277,16 +278,16 @@ export function Cabecalho({
                       radius="xl"
                       leftSection={needsVaultUnlock ? <IconLock size={13} /> : <IconServer size={13} />}
                       rightSection={<IconChevronDown size={12} />}
-                      aria-label="Ambiente ativo"
+                      aria-label={t("Ambiente ativo")}
                     >
-                      {activeEnv ? activeEnv.name : "Ambiente"}
+                      {activeEnv ? activeEnv.name : t("Ambiente")}
                     </Button>
                   </Tooltip>
                 </Menu.Target>
                 <Menu.Dropdown>
-                  <Menu.Label>Ambientes do projeto</Menu.Label>
+                  <Menu.Label>{t("Ambientes do projeto")}</Menu.Label>
                   {envConfig.environments.length === 0 ? (
-                    <Menu.Item disabled>Nenhum ambiente configurado</Menu.Item>
+                    <Menu.Item disabled>{t("Nenhum ambiente configurado")}</Menu.Item>
                   ) : (
                     <>
                       {envConfig.environments.map((env) => {
@@ -295,7 +296,7 @@ export function Cabecalho({
                           <Menu.Item
                             key={env.id}
                             leftSection={isSelected ? <IconCheck size={14} /> : <Badge size="xs" circle color={env.color} />}
-                            rightSection={<Text size="xs" c="dimmed">{env.safetyPolicy}</Text>}
+                            rightSection={<Text size="xs" c="dimmed">{t(rotuloPolitica(env.safetyPolicy))}</Text>}
                             onClick={() => void trocarAmbiente(isSelected ? null : env.id)}
                           >
                             {env.name}
@@ -304,7 +305,7 @@ export function Cabecalho({
                       })}
                       {activeEnv && (
                         <Menu.Item color="gray" onClick={() => void trocarAmbiente(null)}>
-                          Desativar ambiente
+                          {t("Desativar ambiente")}
                         </Menu.Item>
                       )}
                     </>
@@ -312,7 +313,7 @@ export function Cabecalho({
                   <Menu.Divider />
                   {activeCloudSsoAccounts.length > 0 ? (
                     <>
-                      <Menu.Label>Contas SSO</Menu.Label>
+                      <Menu.Label>{t("Contas SSO")}</Menu.Label>
                       {activeCloudSsoAccounts.map((acc) => {
                         const meta = providerMeta(acc.provider);
                         const st = cloudStatuses[acc.id];
@@ -326,10 +327,10 @@ export function Cabecalho({
                             onClick={() => void handleCloudSsoLogin(acc)}
                           >
                             {busy
-                              ? `Autenticando ${meta.label} (${acc.label})...`
+                              ? t("Autenticando {label} ({label2})...", { label: meta.label, label2: acc.label })
                               : st?.active
-                                ? `${meta.label} ativo (${acc.label}) — renovar`
-                                : `Login SSO ${meta.label} (${acc.label})`}
+                                ? t("{label} ativo ({label2}) — renovar", { label: meta.label, label2: acc.label })
+                                : t("Login SSO {label} ({label2})", { label: meta.label, label2: acc.label })}
                           </Menu.Item>
                         );
                       })}
@@ -348,10 +349,10 @@ export function Cabecalho({
                         onClick={() => void handleSsoLogin()}
                       >
                         {ssoLoggingIn
-                          ? `Autenticando AWS SSO (${activeEnv.awsProfile})...`
+                          ? t("Autenticando AWS SSO ({awsProfile})...", { awsProfile: activeEnv.awsProfile })
                           : ssoStatus?.active
-                            ? `AWS SSO ativo (${activeEnv.awsProfile}) — renovar`
-                            : `Login AWS SSO (${activeEnv.awsProfile})`}
+                            ? t("AWS SSO ativo ({awsProfile}) — renovar", { awsProfile: activeEnv.awsProfile })
+                            : t("Login AWS SSO ({awsProfile})", { awsProfile: activeEnv.awsProfile })}
                       </Menu.Item>
                       {ssoError && (
                         <Text size="xs" c="red" px="sm" py={4} style={{ whiteSpace: "normal", wordBreak: "break-word" }}>
@@ -364,7 +365,7 @@ export function Cabecalho({
                     leftSection={<IconKey size={14} />}
                     onClick={() => window.dispatchEvent(new Event("agork:settings-vault"))}
                   >
-                    {needsVaultUnlock ? "Destrancar Vault / Gerenciar" : "Gerenciar Vault & Ambientes"}
+                    {needsVaultUnlock ? t("Destrancar Vault / Gerenciar") : t("Gerenciar Vault & Ambientes")}
                   </Menu.Item>
                 </Menu.Dropdown>
               </Menu>

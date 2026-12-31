@@ -129,7 +129,7 @@ export function SplitWorkspaceView({ renderComponent }: Props) {
                     e.stopPropagation();
                     fecharAba(tab.id);
                   }}
-                  aria-label={`Fechar aba ${tab.title}`}
+                  aria-label={t("Fechar aba {title}", { title: t(tab.title) })}
                 >
                   <IconX size={11} />
                 </ActionIcon>

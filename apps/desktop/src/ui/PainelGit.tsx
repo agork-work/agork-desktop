@@ -16,7 +16,8 @@ import {
   type GitSubRepo,
 } from "../api/git";
 import { GitHubConnectModal } from "./GitHubConnectModal";
-import { useT, useTextoDoErro } from "./i18n";
+import { useLanguage, useT, useTextoDoErro } from "./i18n";
+import { useConfirmar } from "./Confirmacao";
 
 type IssueFilter = "open" | "closed" | "all";
 type GitSectionTab = "pipelines" | "issues";
@@ -39,11 +40,11 @@ function pipelineStatusMeta(status: string, conclusion: string | null): { label:
   return { label: status || "Parado", color: "gray" };
 }
 
-function formatDateTime(raw?: string | null): string {
+function formatDateTime(raw: string | null | undefined, language: string): string {
   if (!raw) return "—";
   const parsed = new Date(raw);
   if (Number.isNaN(parsed.getTime())) return raw;
-  return parsed.toLocaleString("pt-BR", {
+  return parsed.toLocaleString(language, {
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
@@ -58,6 +59,8 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
   onFechar: () => void;
 }) {
   const t = useT();
+  const confirmar = useConfirmar();
+  const idioma = useLanguage();
   const textoDoErro = useTextoDoErro();
   const [dashboard, setDashboard] = useState<GitHubDashboard | null>(null);
   const [repositoryStatus, setRepositoryStatus] = useState<GitRepositoryStatus | null>(null);
@@ -199,10 +202,10 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
             }}
             data={subRepos.map((repo) => ({
               value: repo.path,
-              label: `${repo.path === "." ? `${repo.name} (raiz)` : repo.path}${repo.branch ? ` · ${repo.branch}` : ""}`,
+              label: `${repo.path === "." ? t("{name} (raiz)", { name: repo.name }) : repo.path}${repo.branch ? ` · ${repo.branch}` : ""}`,
             }))}
             allowDeselect={false}
-            aria-label="Selecionar repositório do workspace"
+            aria-label={t("Selecionar repositório do workspace")}
           />
         )}
 
@@ -213,7 +216,7 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
             {tagLabel}
           </Badge>
           <Text size="xs" c="dimmed" style={{ fontVariantNumeric: "tabular-nums" }}>
-            {t("Último push")}: {formatDateTime(lastPushDate)}
+            {t("Último push")}: {formatDateTime(lastPushDate, idioma)}
           </Text>
         </Group>
 
@@ -246,7 +249,7 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
               <Text size="md" fw={600} style={{ fontVariantNumeric: "tabular-nums" }}>{openPrsCount}</Text>
             </Stack>
           </Paper>
-          <Tooltip label="Pipelines finalizados com sucesso">
+          <Tooltip label={t("Pipelines finalizados com sucesso")}>
             <Paper p="xs" radius="md" withBorder style={{ cursor: "pointer" }} onClick={() => setSectionTab("pipelines")}>
               <Stack gap={2} align="center">
                 <Group gap={4} wrap="nowrap">
@@ -304,8 +307,8 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
             value={sectionTab}
             onChange={(value) => setSectionTab(value as GitSectionTab)}
             data={[
-              { value: "pipelines", label: `Pipelines (${runs.length})` },
-              { value: "issues", label: `Issues (${(dashboard?.issues ?? []).length})` },
+              { value: "pipelines", label: t("Pipelines ({length})", { length: runs.length }) },
+              { value: "issues", label: t("Issues ({length})", { length: (dashboard?.issues ?? []).length }) },
             ]}
           />
           {sectionTab === "issues" && (
@@ -315,9 +318,9 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
               value={issueFilter}
               onChange={(value) => setIssueFilter(value as IssueFilter)}
               data={[
-                { label: "open", value: "open" },
-                { label: "closed", value: "closed" },
-                { label: "all", value: "all" },
+                { label: t("open"), value: "open" },
+                { label: t("closed"), value: "closed" },
+                { label: t("all"), value: "all" },
               ]}
             />
           )}
@@ -326,7 +329,7 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
 
       <ScrollArea flex={1} mih={0} px="md" pb="md" type="auto">
         {error && (
-          <Alert color="orange" variant="light" mb="sm" title="GitHub (Cliente Agork)">
+          <Alert color="orange" variant="light" mb="sm" title={t("GitHub (Cliente Agork)")}>
             <Stack gap="xs">
               <Text size="xs">{error}</Text>
               <Group gap="xs">
@@ -336,7 +339,7 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
                     variant="light"
                     onClick={() => void invoke("open_external_url", { url: "https://github.com/settings/connections/applications/Ov23liHC7SVqJe2Yj18r" })}
                   >
-                    Autorizar organização no GitHub
+                    {t("Autorizar organização no GitHub")}
                   </Button>
                 ) : (
                   <Button
@@ -344,7 +347,7 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
                     variant="light"
                     onClick={() => setGithubModalOpened(true)}
                   >
-                    Conectar GitHub
+                    {t("Conectar GitHub")}
                   </Button>
                 )}
               </Group>
@@ -356,9 +359,9 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
             <Loader size="sm" />
           </Group>
         ) : sectionTab === "pipelines" ? (
-          runs.length === 0 ? (
+          runs.length === 0 ? error ? null : (
             <Text size="xs" c="dimmed" ta="center" py="lg">
-              Nenhum pipeline encontrado neste repositório.
+              {t("Nenhum pipeline encontrado neste repositório.")}
             </Text>
           ) : (
             <Stack gap="xs">
@@ -376,7 +379,7 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
                         </Text>
                         <Group gap={4} wrap="nowrap">
                           <Badge size="xs" variant="light" color={meta.color}>
-                            {meta.label}
+                            {t(meta.label)}
                           </Badge>
                           <ActionIcon
                             component="a"
@@ -385,7 +388,7 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
                             rel="noreferrer"
                             variant="subtle"
                             size="xs"
-                            aria-label="Abrir pipeline no GitHub"
+                            aria-label={t("Abrir pipeline no GitHub")}
                           >
                             <IconExternalLink size={12} />
                           </ActionIcon>
@@ -404,7 +407,7 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
                           </Badge>
                         )}
                         {run.updatedAt && (
-                          <Text size="xs" c="dimmed">{formatDateTime(run.updatedAt)}</Text>
+                          <Text size="xs" c="dimmed">{formatDateTime(run.updatedAt, idioma)}</Text>
                         )}
                       </Group>
                     </Stack>
@@ -413,9 +416,9 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
               })}
             </Stack>
           )
-        ) : filteredIssues.length === 0 ? (
+        ) : filteredIssues.length === 0 ? error ? null : (
           <Text size="xs" c="dimmed" ta="center" py="lg">
-            Nenhuma issue encontrada para o filtro selecionado.
+            {t("Nenhuma issue encontrada para o filtro selecionado.")}
           </Text>
         ) : (
           <Stack gap="xs">
@@ -443,7 +446,7 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
                         variant="subtle"
                         color="gray"
                         size="xs"
-                        aria-label={`Abrir issue #${issue.number}`}
+                        aria-label={t("Abrir issue #{number}", { number: issue.number })}
                       >
                         <IconExternalLink size={13} />
                       </ActionIcon>
@@ -472,19 +475,20 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
           </Text>
           <Group gap={6} wrap="nowrap">
             <Button size="compact-xs" variant="subtle" onClick={() => setGithubModalOpened(true)}>
-              Trocar conta
+              {t("Trocar conta")}
             </Button>
             <Button
               size="compact-xs"
               variant="subtle"
               color="red"
               onClick={async () => {
+                if (!(await confirmar({ titulo: t("Desconectar GitHub?"), texto: t("O Agork deixa de ver pull requests, issues e pipelines até você conectar de novo."), acao: t("Desconectar") }))) return;
                 await desconectarGitHubApp();
                 setGithubStatus(null);
                 void refreshAll();
               }}
             >
-              Desconectar
+              {t("Desconectar")}
             </Button>
           </Group>
         </Group>

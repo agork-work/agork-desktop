@@ -219,7 +219,7 @@ export function CloudAccountsEditor({
       if (!st.active && st.error) {
         setFeedback({ kind: "err", text: `${acc.label}: ${st.error}` });
       } else if (st.active) {
-        setFeedback({ kind: "ok", text: `${acc.label}: SSO ativo (${st.identity ?? "ok"})` });
+        setFeedback({ kind: "ok", text: t("{label}: SSO ativo ({valor})", { label: acc.label, valor: st.identity ?? "ok" }) });
       }
     } catch (err) {
       setFeedback({ kind: "err", text: `${acc.label}: ${err instanceof Error ? err.message : String(err)}` });
@@ -234,7 +234,7 @@ export function CloudAccountsEditor({
     setFeedback(null);
     try {
       const msg = await awsEksUpdateKubeconfig(acc.profile, acc.cluster, acc.region);
-      setFeedback({ kind: "ok", text: msg || `Kubeconfig atualizado para ${acc.cluster}` });
+      setFeedback({ kind: "ok", text: msg || t("Kubeconfig atualizado para {cluster}", { cluster: acc.cluster }) });
       onKubeContextsRefresh?.();
     } catch (err) {
       setFeedback({ kind: "err", text: err instanceof Error ? err.message : String(err) });
@@ -251,7 +251,7 @@ export function CloudAccountsEditor({
         <Group gap={6}>
           <IconCloud size={15} />
           <Text size="sm" fw={600}>
-            Contas Cloud ({accounts.length})
+            {t("Contas Cloud")} ({accounts.length})
           </Text>
         </Group>
         {!editing && (
@@ -261,7 +261,7 @@ export function CloudAccountsEditor({
             leftSection={<IconPlus size={13} />}
             onClick={() => setEditing(emptyAccount("aws", accounts.length === 0))}
           >
-            Adicionar conta
+            {t("Adicionar conta")}
           </Button>
         )}
       </Group>
@@ -274,7 +274,7 @@ export function CloudAccountsEditor({
 
       {accounts.length === 0 && !editing && (
         <Text size="xs" c="dimmed">
-          Nenhuma conta vinculada. Você pode adicionar múltiplas contas (ex.: 2 contas AWS + DigitalOcean + Cloudflare).
+          {t("Nenhuma conta vinculada. Você pode adicionar múltiplas contas (ex.: 2 contas AWS + DigitalOcean + Cloudflare).")}
         </Text>
       )}
 
@@ -295,7 +295,7 @@ export function CloudAccountsEditor({
                   </Text>
                   {acc.isDefault && (
                     <Badge size="xs" color="gray" variant="outline">
-                      Padrão
+                      {t("Padrão")}
                     </Badge>
                   )}
                   <Badge
@@ -303,21 +303,21 @@ export function CloudAccountsEditor({
                     color={acc.authMode === "sso" ? (st?.active ? "green" : "blue") : "grape"}
                     variant="dot"
                   >
-                    {acc.authMode === "sso" ? (st?.active ? "SSO ativo" : "SSO") : "Vault"}
+                    {acc.authMode === "sso" ? (st?.active ? t("SSO ativo") : "SSO") : "Vault"}
                   </Badge>
                 </Group>
                 <Text size="xs" c="dimmed" truncate>
                   {[
                     acc.profile && `profile: ${acc.profile}`,
                     acc.accountId && `id: ${acc.accountId}`,
-                    acc.region && `região: ${acc.region}`,
+                    acc.region && t("região: {region}", { region: acc.region }),
                     acc.cluster && `cluster: ${acc.cluster}`,
                     acc.kubeContext && `kube: ${acc.kubeContext}`,
                     Object.keys(acc.secretBindings).length > 0 &&
                       `${Object.keys(acc.secretBindings).length} segredo(s)`,
                   ]
                     .filter(Boolean)
-                    .join(" · ") || "Sem detalhes extras"}
+                    .join(" · ") || t("Sem detalhes extras")}
                 </Text>
               </Stack>
               <Group gap={4} wrap="nowrap">
@@ -331,7 +331,7 @@ export function CloudAccountsEditor({
                       loading={isBusy}
                       onClick={() => void handleSsoAction(acc, "login")}
                     >
-                      {st?.active ? "Renovar SSO" : "Login SSO"}
+                      {st?.active ? t("Renovar SSO") : t("Login SSO")}
                     </Button>
                     <ActionIcon
                       size="sm"
@@ -373,7 +373,7 @@ export function CloudAccountsEditor({
             <SimpleGrid cols={2} spacing="xs">
               <Select
                 size="xs"
-                label="Cloud Provider"
+                label={t("Cloud Provider")}
                 data={CLOUD_PROVIDERS.map((p) => ({ value: p.value, label: p.label }))}
                 value={editing.provider}
                 onChange={(val) => {
@@ -394,8 +394,8 @@ export function CloudAccountsEditor({
               />
               <TextInput
                 size="xs"
-                label="Apelido da conta"
-                placeholder="ex.: AWS Core, AWS Data"
+                label={t("Apelido da conta")}
+                placeholder={t("ex.: AWS Core, AWS Data")}
                 value={editing.label}
                 onChange={(e) => setEditing({ ...editing, label: e.currentTarget.value })}
               />
@@ -407,13 +407,13 @@ export function CloudAccountsEditor({
                 value={editing.authMode}
                 onChange={(v) => setEditing({ ...editing, authMode: v as CloudAuthMode })}
                 data={[
-                  { value: "sso", label: "Com SSO" },
-                  { value: "credentials", label: "Sem SSO (Vault)" },
+                  { value: "sso", label: t("Com SSO") },
+                  { value: "credentials", label: t("Sem SSO (Vault)") },
                 ]}
               />
               <Switch
                 size="xs"
-                label="Conta padrão deste provider"
+                label={t("Conta padrão deste provider")}
                 checked={editing.isDefault}
                 onChange={(e) => setEditing({ ...editing, isDefault: e.currentTarget.checked })}
               />
@@ -423,8 +423,8 @@ export function CloudAccountsEditor({
               {editing.provider === "aws" ? (
                 <Autocomplete
                   size="xs"
-                  label={meta.profileLabel}
-                  placeholder={meta.profilePlaceholder}
+                  label={t(meta.profileLabel ?? "")}
+                  placeholder={t(meta.profilePlaceholder ?? "")}
                   data={awsProfiles.map((p) => p.name)}
                   value={editing.profile ?? ""}
                   onChange={(val) => {
@@ -439,8 +439,8 @@ export function CloudAccountsEditor({
               ) : editing.provider === "digitalocean" ? (
                 <Autocomplete
                   size="xs"
-                  label={meta.profileLabel}
-                  placeholder={meta.profilePlaceholder}
+                  label={t(meta.profileLabel ?? "")}
+                  placeholder={t(meta.profilePlaceholder ?? "")}
                   data={doContexts}
                   value={editing.profile ?? ""}
                   onChange={(val) => setEditing({ ...editing, profile: val || null })}
@@ -448,8 +448,8 @@ export function CloudAccountsEditor({
               ) : (
                 <TextInput
                   size="xs"
-                  label={meta.profileLabel}
-                  placeholder={meta.profilePlaceholder}
+                  label={t(meta.profileLabel ?? "")}
+                  placeholder={t(meta.profilePlaceholder ?? "")}
                   value={editing.profile ?? ""}
                   onChange={(e) => setEditing({ ...editing, profile: e.currentTarget.value || null })}
                 />
@@ -458,8 +458,8 @@ export function CloudAccountsEditor({
               {meta.accountIdLabel && (
                 <TextInput
                   size="xs"
-                  label={meta.accountIdLabel}
-                  placeholder={meta.accountIdPlaceholder}
+                  label={t(meta.accountIdLabel ?? "")}
+                  placeholder={t(meta.accountIdPlaceholder ?? "")}
                   value={editing.accountId ?? ""}
                   onChange={(e) => setEditing({ ...editing, accountId: e.currentTarget.value || null })}
                 />
@@ -468,8 +468,8 @@ export function CloudAccountsEditor({
               {meta.supportsRegion && (
                 <TextInput
                   size="xs"
-                  label="Região (opcional)"
-                  placeholder="ex.: us-east-1, sa-east-1"
+                  label={t("Região (opcional)")}
+                  placeholder={t("ex.: us-east-1, sa-east-1")}
                   value={editing.region ?? ""}
                   onChange={(e) => setEditing({ ...editing, region: e.currentTarget.value || null })}
                 />
@@ -478,8 +478,8 @@ export function CloudAccountsEditor({
               {meta.ssoUrlLabel && editing.authMode === "sso" && (
                 <TextInput
                   size="xs"
-                  label={meta.ssoUrlLabel}
-                  placeholder={meta.ssoUrlPlaceholder}
+                  label={t(meta.ssoUrlLabel ?? "")}
+                  placeholder={t(meta.ssoUrlPlaceholder ?? "")}
                   value={editing.ssoUrl ?? ""}
                   onChange={(e) => setEditing({ ...editing, ssoUrl: e.currentTarget.value || null })}
                 />
@@ -490,15 +490,15 @@ export function CloudAccountsEditor({
               <SimpleGrid cols={2} spacing="xs">
                 <TextInput
                   size="xs"
-                  label="Cluster Kubernetes (opcional)"
+                  label={t("Cluster Kubernetes (opcional)")}
                   placeholder="EKS / DOKS / GKE / AKS / LKE"
                   value={editing.cluster ?? ""}
                   onChange={(e) => setEditing({ ...editing, cluster: e.currentTarget.value || null })}
                 />
                 <Autocomplete
                   size="xs"
-                  label="Contexto kubectl (opcional)"
-                  placeholder="ex.: arn:aws:eks:..."
+                  label={t("Contexto kubectl (opcional)")}
+                  placeholder={t("ex.: arn:aws:eks:...")}
                   data={kubeContexts}
                   value={editing.kubeContext ?? ""}
                   onChange={(val) => setEditing({ ...editing, kubeContext: val || null })}
@@ -511,7 +511,7 @@ export function CloudAccountsEditor({
                 <Group gap={6}>
                   <IconKey size={13} />
                   <Text size="xs" fw={600}>
-                    Credenciais no Vault (Sem SSO)
+                    {t("Credenciais no Vault (Sem SSO)")}
                   </Text>
                 </Group>
                 <SimpleGrid cols={2} spacing="xs">
@@ -522,7 +522,7 @@ export function CloudAccountsEditor({
                       clearable
                       searchable
                       label={envKey}
-                      placeholder={vaultKeys.length > 0 ? "Escolha a chave no Vault" : "Destranque o Vault"}
+                      placeholder={vaultKeys.length > 0 ? t("Escolha a chave no Vault") : t("Destranque o Vault")}
                       data={vaultKeys}
                       value={editing.secretBindings[envKey] ?? null}
                       onChange={(vaultKey) => {
@@ -539,10 +539,10 @@ export function CloudAccountsEditor({
 
             <Group justify="flex-end" gap="xs">
               <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setEditing(null)}>
-                Cancelar
+                {t("Cancelar")}
               </Button>
               <Button size="compact-xs" onClick={handleSaveAccount} disabled={!editing.label.trim()}>
-                Salvar conta
+                {t("Salvar conta")}
               </Button>
             </Group>
           </Stack>

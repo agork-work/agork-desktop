@@ -230,7 +230,7 @@ export function InboxWorkspace({
   const addStep = () => {
     const next: PlannedStep[] = [
       ...editedSteps,
-      { id: `step-${Date.now()}`, title: `Passo ${editedSteps.length + 1}`, prompt: "" },
+      { id: `step-${Date.now()}`, title: t("Passo {valor}", { valor: editedSteps.length + 1 }), prompt: "" },
     ];
     setEditedSteps(next);
     onUpdateSteps(item.id, next);
@@ -264,6 +264,9 @@ export function InboxWorkspace({
         <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
           <Tooltip label={copiedId ? t("ID copiado") : t("Copiar ID para referenciar no chat")}>
             <Badge
+              component="button"
+              type="button"
+              aria-label={`${t("Copiar ID para referenciar no chat")}: ${item.id}`}
               variant="outline"
               color="gray"
               size="sm"
@@ -280,7 +283,7 @@ export function InboxWorkspace({
             </Badge>
           </Tooltip>
           <Badge size="sm" variant="light" color={badge.color} style={{ flexShrink: 0 }}>
-            {t(badge.label)}
+            {t(item.kind === "release-notes" ? "Notas da versão" : badge.label)}
           </Badge>
           <Text size="sm" fw={600} truncate>
             {item.title}
@@ -288,6 +291,7 @@ export function InboxWorkspace({
         </Group>
 
         <Group gap={6} wrap="nowrap" style={{ flexShrink: 0 }}>
+          {item.kind !== "release-notes" && (
           <Button
             size="compact-xs"
             variant="subtle"
@@ -297,6 +301,7 @@ export function InboxWorkspace({
           >
             {t("Abrir no chat")}
           </Button>
+          )}
           <Tooltip label={item.read ? t("Marcar como não lida") : t("Marcar como lida")}>
             <ActionIcon variant="subtle" color="gray" size="sm" aria-label={item.read ? t("Marcar como não lida") : t("Marcar como lida")} onClick={() => onToggleRead(item.id)}>
               {item.read ? <IconMail size={16} /> : <IconMailOpened size={16} />}

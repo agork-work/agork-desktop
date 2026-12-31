@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useMemo, type ReactNode } from "react";
 import { MantineThemeProvider } from "@mantine/core";
 import type { ErroBackend } from "../api/types";
+import { textosComplementares } from "./i18n-textos";
 
 export type Language = "pt-BR" | "es-US" | "en-US";
 
@@ -12,7 +13,7 @@ const messages: Record<Language, Record<string, string>> = {
     "Preview": "Visualizar",
     "MCP servers": "Servidores MCP", "Configure external tools that agents can use globally or in selected projects.": "Configure ferramentas externas que os agentes podem usar globalmente ou nos projetos selecionados.", "Add server": "Adicionar servidor", "Configured servers": "Servidores configurados", "New MCP server": "Novo servidor MCP", "Remove server": "Remover servidor", "Server name": "Nome do servidor", "Transport": "Transporte", "Command": "Comando", "Arguments": "Argumentos", "Enter one argument per line.": "Informe um argumento por linha.", "Environment variables (JSON)": "Variáveis de ambiente (JSON)", "Values are stored in the operating system credential store.": "Os valores são guardados no cofre de credenciais do sistema operacional.", "Server URL": "URL do servidor", "HTTP headers (JSON)": "Cabeçalhos HTTP (JSON)", "Header values are stored in the operating system credential store.": "Os valores dos cabeçalhos são guardados no cofre de credenciais do sistema operacional.", "Enable globally": "Habilitar globalmente", "Make this server available in every Agork workspace.": "Disponibilizar este servidor em todos os espaços de trabalho do Agork.", "Enable for selected projects": "Habilitar para projetos selecionados", "Open a project to add it here.": "Abra um projeto para adicioná-lo aqui.", "Global": "Global", "{count} projects": "{count} projetos", "Disabled": "Desabilitado", "Save MCP servers": "Salvar servidores MCP", "No MCP servers configured.": "Nenhum servidor MCP configurado.", "Environment variables and HTTP headers must be valid JSON.": "As variáveis de ambiente e os cabeçalhos HTTP devem ser JSON válido.", "MCP servers are passed to Claude Code, Codex, Antigravity, and OpenCode. Credentials are kept in the operating system credential store.": "Os servidores MCP são enviados ao Claude Code, Codex, Antigravity e OpenCode. As credenciais ficam no cofre do sistema operacional.",
     "Project appearance": "Aparência do projeto", "Choose a preset icon and color for this project.": "Escolha um ícone predefinido e uma cor para este projeto.", "Assumir tema do chat": "Assumir tema do chat", "Use this project color for chat buttons and message markers.": "Use a cor do projeto nos botões e marcadores das mensagens.",
-    "folder": "Pasta", "code": "Código", "device": "Dispositivo", "globe": "Web", "database": "Banco de dados", "palette": "Paleta", "rocket": "Foguete", "briefcase": "Trabalho",
+    "folder": "Pasta", "code": "Código", "device": "Dispositivo", "globe": "Web", "database": "Dados", "palette": "Paleta", "rocket": "Foguete", "briefcase": "Trabalho",
     "blue": "Azul", "cyan": "Ciano", "grape": "Uva", "green": "Verde", "orange": "Laranja", "pink": "Rosa", "red": "Vermelho", "teal": "Verde-azulado", "violet": "Violeta", "yellow": "Amarelo",
     "Git tools": "Ferramentas Git", "Git and GitHub CLI are checked whenever this tab opens.": "O Git e a CLI do GitHub são verificados sempre que esta aba é aberta.", "Install missing tools in the integrated terminal.": "Instale as ferramentas ausentes no terminal integrado.", "Checking whether Git and GitHub CLI are installed…": "Verificando se Git e GitHub CLI estão instalados…", "Could not check Git tools": "Não foi possível verificar as ferramentas Git", "Try checking again.": "Tente verificar novamente.", "Installed": "Instalado", "Not installed": "Não instalado", "Install in terminal": "Instalar no terminal", "Installation instructions": "Instruções de instalação",
     "Settings": "Configurações", "Run as": "Executar como", "Conversation": "Conversa", "Plan and approve": "Planejar e aprovar", "Agork preferences": "Preferências do Agork", "Close settings": "Fechar configurações", "Settings are saved on this device": "As configurações são salvas neste dispositivo",
@@ -267,7 +268,7 @@ const messages: Record<Language, Record<string, string>> = {
     "Pendente": "Pending",
   },
   "es-US": {
-    "Modules": "Módulos", "System modules": "Módulos del sistema", "Default skills": "Skills predeterminadas", "All": "Todas", "Check for updates": "Buscar actualizaciones", "No default skills installed yet. Check for updates to download them.": "Aún no hay skills predeterminadas. Busca actualizaciones para descargarlas.", "Any agent": "Cualquier agente", "category.management": "Gestión", "category.maintenance": "Mantenimiento", "category.operation": "Operación", "Default skills, other portals and system modules": "Skills predeterminadas, outros portais e módulos do sistema", "System modules will be installed and configured here in a future release.": "Los módulos del sistema se instalarán y configurarán aquí en una versión futura.", "Other portals": "Otros portales", "Default skills for this role": "Skills predeterminadas para esta função",
+    "Modules": "Módulos", "System modules": "Módulos del sistema", "Default skills": "Skills predeterminadas", "All": "Todas", "Check for updates": "Buscar actualizaciones", "No default skills installed yet. Check for updates to download them.": "Aún no hay skills predeterminadas. Busca actualizaciones para descargarlas.", "Any agent": "Cualquier agente", "category.management": "Gestión", "category.maintenance": "Mantenimiento", "category.operation": "Operación", "Default skills, other portals and system modules": "Skills predeterminadas, otros portales y módulos del sistema", "System modules will be installed and configured here in a future release.": "Los módulos del sistema se instalarán y configurarán aquí en una versión futura.", "Other portals": "Otros portales", "Default skills for this role": "Skills predeterminadas para esta função",
     "File actions": "Acciones de archivo", "Copy": "Copiar", "Paste": "Pegar", "Cut": "Cortar", "Delete": "Eliminar", "Create new file": "Crear archivo nuevo", "File name": "Nombre del archivo", "Create": "Crear", "Delete item?": "¿Eliminar elemento?", "This removes the file or folder from the project and cannot be undone.": "Esto elimina el archivo o la carpeta del proyecto y no se puede deshacer.", "Copied": "Copiado", "Clear file selection": "Limpiar selección de archivo",
     "Git tools": "Herramientas Git", "Git and GitHub CLI are checked whenever this tab opens.": "Git y GitHub CLI se comprueban cada vez que se abre esta pestaña.", "Install missing tools in the integrated terminal.": "Instala las herramientas que falten en la terminal integrada.", "Checking whether Git and GitHub CLI are installed…": "Comprobando si Git y GitHub CLI están instalados…", "Could not check Git tools": "No se pudieron comprobar las herramientas Git", "Try checking again.": "Vuelve a comprobarlo.", "Installed": "Instalado", "Not installed": "No instalado", "Install in terminal": "Instalar en la terminal", "Installation instructions": "Instrucciones de instalación",
     "Preview": "Vista previa",
@@ -329,7 +330,8 @@ const errorMessages: Record<Language, Record<string, string>> = {
     "error.run.approval_expired": "Esta aprovação expirou ou já foi respondida. Confira a aprovação mais recente.", "error.run.persistence_failed": "Não foi possível registrar a execução no histórico local, então os agentes não foram iniciados.",
     "error.run.request_empty": "Escreva o pedido antes de executar.", "error.run.chat_needs_agent": "Marque um agente com @ para iniciar um novo chat.", "error.run.agent_gone": "O agente marcado com @ não existe mais.", "error.run.agent_incomplete": "Configure o agente \"{name}\" antes de usá-lo no chat.", "error.run.no_agents": "Cadastre pelo menos um agente antes de executar.", "error.run.agent_without_tool": "O agente \"{name}\" não tem ferramenta configurada.", "error.run.tool_not_supported": "A ferramenta \"{tool}\" ainda não tem integração de execução.", "error.run.cli_not_found": "O agente \"{name}\" usa {tool}, mas o comando \"{cli}\" não foi encontrado. Instale a CLI e reabra o Agork.", "error.run.already_running": "Já existe uma execução em andamento.", "error.run.not_running": "Não há execução em andamento.", "error.run.no_pending_approval": "Não há plano aguardando aprovação.", "error.run.finished": "A execução já terminou.",
     "error.workflow.empty": "O fluxo de trabalho não tem nenhuma etapa.", "error.workflow.duplicate_node": "Etapa duplicada no fluxo de trabalho: {id}", "error.workflow.unknown_node": "Uma ligação aponta para uma etapa inexistente: {id}", "error.workflow.unknown_agent": "Agente não encontrado: {id}", "error.workflow.incomplete_agent": "O agente \"{name}\" está incompleto ({missing}).", "error.workflow.edge_invalid": "Regra de transição inválida: {detail}",
-    "error.files.not_a_directory": "Não é uma pasta: {path}", "error.files.io": "Erro de arquivo: {detail}", "error.terminal.not_open": "O terminal não está aberto.", "error.history.save_failed": "Não foi possível salvar o histórico de conversas: o armazenamento está cheio. Exclua conversas antigas.",
+    "error.files.not_a_directory": "Não é uma pasta: {path}", "error.files.io": "Erro de arquivo: {detail}", "error.terminal.not_open": "O terminal não está aberto.", "error.history.save_failed": "Não foi possível salvar o histórico de conversas. Confira o espaço livre e exclua conversas antigas, se precisar.",
+    "error.history.load_failed": "Não foi possível carregar o histórico de conversas.",
     // Falha da execução (evento `done`).
     "error.engine.no_start_node": "O fluxo de trabalho não tem etapa inicial: toda etapa tem uma ligação de entrada.", "error.engine.runner_missing": "Não há integração de execução para a ferramenta {tool}.", "error.engine.agent_failed": "O agente \"{name}\" falhou: {cause}", "error.engine.plan_rejected_limit": "O plano foi reprovado {max} vez(es), o limite de revisões. A execução parou.", "error.engine.loop_limit": "A volta de \"{from}\" para \"{to}\" chegou ao limite de {max} vez(es).", "error.engine.too_many_steps": "O fluxo de trabalho passou de {limit} etapas; provavelmente há um laço sem limite.", "error.engine.ambiguous_edge": "A etapa \"{node}\" tem mais de uma saída possível.",
     "error.tool.not_installed": "{tool} não está instalado ou não está no PATH.", "error.tool.spawn_failed": "não foi possível iniciar a ferramenta ({detail})", "error.tool.exit_code": "a ferramenta terminou com código {code}: {detail}", "error.tool.killed": "a ferramenta foi interrompida: {detail}", "error.tool.cancelled": "execução cancelada", "error.tool.protocol": "saída inesperada da ferramenta: {detail}",
@@ -351,7 +353,8 @@ const errorMessages: Record<Language, Record<string, string>> = {
     "error.run.approval_expired": "This approval expired or was already answered. Check the latest approval.", "error.run.persistence_failed": "The run couldn't be recorded in local history, so the agents were not started.",
     "error.run.request_empty": "Write a request before running.", "error.run.chat_needs_agent": "Mention an agent with @ to start a new chat.", "error.run.agent_gone": "The agent mentioned with @ no longer exists.", "error.run.agent_incomplete": "Set up the agent \"{name}\" before using it in chat.", "error.run.no_agents": "Add at least one agent before running.", "error.run.agent_without_tool": "The agent \"{name}\" has no tool set.", "error.run.tool_not_supported": "The tool \"{tool}\" can't run agents yet.", "error.run.cli_not_found": "The agent \"{name}\" uses {tool}, but the \"{cli}\" command wasn't found. Install the CLI and reopen Agork.", "error.run.already_running": "A run is already in progress.", "error.run.not_running": "No run is in progress.", "error.run.no_pending_approval": "No plan is waiting for approval.", "error.run.finished": "The run has already finished.",
     "error.workflow.empty": "The workflow has no steps.", "error.workflow.duplicate_node": "Duplicate step in the workflow: {id}", "error.workflow.unknown_node": "A connection points to a step that doesn't exist: {id}", "error.workflow.unknown_agent": "Agent not found: {id}", "error.workflow.incomplete_agent": "The agent \"{name}\" is incomplete ({missing}).", "error.workflow.edge_invalid": "Invalid transition rule: {detail}",
-    "error.files.not_a_directory": "Not a folder: {path}", "error.files.io": "File error: {detail}", "error.terminal.not_open": "The terminal isn't open.", "error.history.save_failed": "Couldn't save the chat history: storage is full. Delete old chats.",
+    "error.files.not_a_directory": "Not a folder: {path}", "error.files.io": "File error: {detail}", "error.terminal.not_open": "The terminal isn't open.", "error.history.save_failed": "Couldn't save the chat history. Check the free space and delete old chats if needed.",
+    "error.history.load_failed": "Couldn't load the chat history.",
     "Erro ao iniciar o terminal: {erro}": "Couldn't start the terminal: {erro}",
     "error.engine.no_start_node": "The workflow has no starting step: every step has an incoming connection.", "error.engine.runner_missing": "There's no run integration for the {tool} tool.", "error.engine.agent_failed": "The agent \"{name}\" failed: {cause}", "error.engine.plan_rejected_limit": "The plan was rejected {max} time(s), the revision limit. The run stopped.", "error.engine.loop_limit": "The loop from \"{from}\" to \"{to}\" reached its limit of {max} time(s).", "error.engine.too_many_steps": "The workflow went past {limit} steps; there's probably a loop without a limit.", "error.engine.ambiguous_edge": "The step \"{node}\" has more than one possible way out.",
     "error.tool.not_installed": "{tool} isn't installed or isn't on the PATH.", "error.tool.spawn_failed": "couldn't start the tool ({detail})", "error.tool.exit_code": "the tool exited with code {code}: {detail}", "error.tool.killed": "the tool was interrupted: {detail}", "error.tool.cancelled": "run cancelled", "error.tool.protocol": "unexpected tool output: {detail}",
@@ -373,7 +376,8 @@ const errorMessages: Record<Language, Record<string, string>> = {
     "error.run.approval_expired": "Esta aprobación venció o ya fue respondida. Revisa la aprobación más reciente.", "error.run.persistence_failed": "No se pudo registrar la ejecución en el historial local, así que los agentes no se iniciaron.",
     "error.run.request_empty": "Escribe la solicitud antes de ejecutar.", "error.run.chat_needs_agent": "Menciona un agente con @ para iniciar un chat nuevo.", "error.run.agent_gone": "El agente mencionado con @ ya no existe.", "error.run.agent_incomplete": "Configura el agente \"{name}\" antes de usarlo en el chat.", "error.run.no_agents": "Agrega al menos un agente antes de ejecutar.", "error.run.agent_without_tool": "El agente \"{name}\" no tiene herramienta configurada.", "error.run.tool_not_supported": "La herramienta \"{tool}\" todavía no puede ejecutar agentes.", "error.run.cli_not_found": "El agente \"{name}\" usa {tool}, pero no se encontró el comando \"{cli}\". Instala la CLI y vuelve a abrir Agork.", "error.run.already_running": "Ya hay una ejecución en curso.", "error.run.not_running": "No hay ninguna ejecución en curso.", "error.run.no_pending_approval": "No hay ningún plan esperando aprobación.", "error.run.finished": "La ejecución ya terminó.",
     "error.workflow.empty": "El flujo de trabajo no tiene pasos.", "error.workflow.duplicate_node": "Paso duplicado en el flujo de trabajo: {id}", "error.workflow.unknown_node": "Una conexión apunta a un paso que no existe: {id}", "error.workflow.unknown_agent": "Agente no encontrado: {id}", "error.workflow.incomplete_agent": "El agente \"{name}\" está incompleto ({missing}).", "error.workflow.edge_invalid": "Regla de transición no válida: {detail}",
-    "error.files.not_a_directory": "No es una carpeta: {path}", "error.files.io": "Error de archivo: {detail}", "error.terminal.not_open": "La terminal no está abierta.", "error.history.save_failed": "No se pudo guardar el historial de chats: el almacenamiento está lleno. Elimina chats antiguos.",
+    "error.files.not_a_directory": "No es una carpeta: {path}", "error.files.io": "Error de archivo: {detail}", "error.terminal.not_open": "La terminal no está abierta.", "error.history.save_failed": "No se pudo guardar el historial de chats. Revisa el espacio libre y elimina chats antiguos si hace falta.",
+    "error.history.load_failed": "No se pudo cargar el historial de chats.",
     "Erro ao iniciar o terminal: {erro}": "No se pudo iniciar la terminal: {erro}",
     "error.engine.no_start_node": "El flujo de trabajo no tiene paso inicial: todos los pasos tienen una conexión de entrada.", "error.engine.runner_missing": "No hay integración de ejecución para la herramienta {tool}.", "error.engine.agent_failed": "El agente \"{name}\" falló: {cause}", "error.engine.plan_rejected_limit": "El plan fue rechazado {max} vez/veces, el límite de revisiones. La ejecución se detuvo.", "error.engine.loop_limit": "El regreso de \"{from}\" a \"{to}\" alcanzó su límite de {max} vez/veces.", "error.engine.too_many_steps": "El flujo de trabajo superó {limit} pasos; probablemente hay un ciclo sin límite.", "error.engine.ambiguous_edge": "El paso \"{node}\" tiene más de una salida posible.",
     "error.tool.not_installed": "{tool} no está instalado o no está en el PATH.", "error.tool.spawn_failed": "no se pudo iniciar la herramienta ({detail})", "error.tool.exit_code": "la herramienta terminó con el código {code}: {detail}", "error.tool.killed": "la herramienta fue interrumpida: {detail}", "error.tool.cancelled": "ejecución cancelada", "error.tool.protocol": "salida inesperada de la herramienta: {detail}",
@@ -505,7 +509,7 @@ Object.assign(messages["es-US"], {
   "Remover servidor?": "¿Quitar servidor?",
 });
 
-for (const language of Object.keys(errorMessages) as Language[]) Object.assign(messages[language], errorMessages[language]);
+for (const language of Object.keys(errorMessages) as Language[]) Object.assign(messages[language], errorMessages[language], textosComplementares[language]);
 
 const LanguageContext = createContext<Language>("pt-BR");
 
@@ -515,9 +519,11 @@ export function I18nProvider({ language, children }: { language: Language; child
     const closeButtonProps = { "aria-label": messages[language]["Fechar"] ?? "Fechar" };
     return {
       components: {
-        Modal: { defaultProps: { closeButtonProps } },
+        Modal: { defaultProps: { closeButtonProps, styles: { title: { fontWeight: 600 } } } },
         Alert: { defaultProps: { closeButtonLabel: closeButtonProps["aria-label"] } },
         Badge: { defaultProps: { tt: "none" } },
+        // Sem `href`, o NavLink vira um <a> que o teclado não alcança.
+        NavLink: { defaultProps: { component: "button", type: "button" } },
       },
     };
   }, [language]);
@@ -535,19 +541,19 @@ export function useLanguage() {
 /** Valores para os marcadores `{nome}` do texto. */
 export type Vars = Record<string, string | number>;
 
+/** Tradução fora de componente (ex.: notificações do sistema), com o idioma informado. */
+export function traduzir(language: Language, source: string, vars?: Vars): string {
+  const text = messages[language][source] ?? source;
+  return vars ? text.replace(/\{(\w+)\}/g, (marker, name: string) => (name in vars ? String(vars[name]) : marker)) : text;
+}
+
 /**
  * Tradução do texto-fonte no idioma atual (sem tradução, o próprio texto). Marcadores `{nome}`
  * são trocados pelos valores em `vars`. A função só muda quando o idioma muda.
  */
 export function useT() {
   const language = useContext(LanguageContext);
-  return useCallback(
-    (source: string, vars?: Vars) => {
-      const text = messages[language][source] ?? source;
-      return vars ? text.replace(/\{(\w+)\}/g, (marker, name: string) => (name in vars ? String(vars[name]) : marker)) : text;
-    },
-    [language],
-  );
+  return useCallback((source: string, vars?: Vars) => traduzir(language, source, vars), [language]);
 }
 
 function ehErroBackend(erro: unknown): erro is ErroBackend {

@@ -50,6 +50,7 @@ import {
 import { GitHubConnectModal } from "./GitHubConnectModal";
 import type { ProjectAppearance, ProjectGitConfig, ProjectInfo } from "../api/types";
 import { useT, useTextoDoErro } from "./i18n";
+import { useConfirmar } from "./Confirmacao";
 
 interface Props {
   aberto: boolean;
@@ -90,6 +91,7 @@ export function NovoProjetoModal({
   projetoParaEditar = null,
 }: Props) {
   const t = useT();
+  const confirmar = useConfirmar();
   const textoDoErro = useTextoDoErro();
   const [passo, setPasso] = useState(0);
   const [modo, setModo] = useState<"criar" | "importar">("criar");
@@ -294,7 +296,7 @@ export function NovoProjetoModal({
       />
       <Stack gap="xs">
         <TextInput
-          label="Apelido do projeto"
+          label={t("Apelido do projeto")}
           placeholder={t("meu-projeto")}
           value={nome}
           onChange={(e) => setNome(e.currentTarget.value)}
@@ -332,8 +334,8 @@ export function NovoProjetoModal({
   const conteudoAparencia = (
     <Stack gap="sm">
       <TextInput
-        label="Apelido do projeto"
-        description="Nome exibido na barra lateral, no cabeçalho e na seleção de ambientes."
+        label={t("Apelido do projeto")}
+        description={t("Nome exibido na barra lateral, no cabeçalho e na seleção de ambientes.")}
         placeholder={projetoParaEditar?.name || t("meu-projeto")}
         value={nome}
         onChange={(e) => {
@@ -522,15 +524,15 @@ export function NovoProjetoModal({
           <Group justify="space-between" align="center" wrap="nowrap" gap="sm">
             <Stack gap={2} style={{ minWidth: 0 }}>
               <Group gap="xs">
-                <Text size="sm" fw={550}>GitHub (Conta do projeto)</Text>
+                <Text size="sm" fw={550}>{t("GitHub (Conta do projeto)")}</Text>
                 <Badge size="xs" variant="light" color={githubStatus?.connected ? "green" : "gray"}>
-                  {githubStatus?.connected ? "Conectado" : "Não conectado"}
+                  {githubStatus?.connected ? t("Conectado") : t("Não conectado")}
                 </Badge>
               </Group>
               <Text size="xs" c="dimmed" truncate="end">
                 {githubStatus?.connected
                   ? `@${githubStatus.login}${githubStatus.name ? ` · ${githubStatus.name}` : ""}`
-                  : "Conecte uma conta GitHub específica para este projeto."}
+                  : t("Conecte uma conta GitHub específica para este projeto.")}
               </Text>
             </Stack>
             <Group gap="xs" wrap="nowrap">
@@ -540,15 +542,16 @@ export function NovoProjetoModal({
                   variant="subtle"
                   color="red"
                   onClick={async () => {
+                    if (!(await confirmar({ titulo: t("Desconectar GitHub?"), texto: t("O Agork deixa de ver pull requests, issues e pipelines até você conectar de novo."), acao: t("Desconectar") }))) return;
                     await desconectarGitHubApp(projetoParaEditar.root);
                     setGithubStatus(await statusGitHubApp(projetoParaEditar.root).catch(() => null));
                   }}
                 >
-                  Desconectar
+                  {t("Desconectar")}
                 </Button>
               )}
               <Button size="xs" variant="light" onClick={() => setGithubModalAberto(true)}>
-                {githubStatus?.connected ? "Trocar conta" : "Conectar"}
+                {githubStatus?.connected ? t("Trocar conta") : t("Conectar")}
               </Button>
             </Group>
           </Group>

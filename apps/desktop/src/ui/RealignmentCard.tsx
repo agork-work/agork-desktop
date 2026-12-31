@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useT } from "./i18n";
 import { Alert, Badge, Button, Group, Paper, Stack, Table, Text } from "@mantine/core";
 import { IconCheck, IconGitBranch, IconX } from "@tabler/icons-react";
 import { aplicarRealinhamentoAgentes, type AgentRealignmentEdge, type AgentRealignmentEntry } from "../api/agents";
@@ -70,6 +71,7 @@ interface RealignmentCardProps {
 }
 
 export function RealignmentCard({ text, agents, projectRoot }: RealignmentCardProps) {
+  const t = useT();
   const proposta = useMemo(() => extrairPropostaRealinhamento(text), [text]);
   const [status, setStatus] = useState<"idle" | "applying" | "applied" | "dismissed">("idle");
   const [error, setError] = useState<string | null>(null);
@@ -120,12 +122,12 @@ export function RealignmentCard({ text, agents, projectRoot }: RealignmentCardPr
           <Group gap="xs">
             <IconGitBranch size={16} />
             <Text size="sm" fw={600}>
-              Proposta de realinhamento de agentes (Antes → Depois)
+              {t("Proposta de realinhamento de agentes (Antes → Depois)")}
             </Text>
           </Group>
           {status === "applied" && (
             <Badge color="green" variant="light" leftSection={<IconCheck size={12} />}>
-              Aplicado ({updatedCount} {updatedCount === 1 ? "agente" : "agentes"})
+              {t("Aplicado")} ({updatedCount} {updatedCount === 1 ? t("agente") : t("agentes")})
             </Badge>
           )}
         </Group>
@@ -134,11 +136,11 @@ export function RealignmentCard({ text, agents, projectRoot }: RealignmentCardPr
           <Table striped withTableBorder fz="xs">
             <Table.Thead>
               <Table.Tr>
-                <Table.Th>Agente</Table.Th>
-                <Table.Th>Papel (Antes → Depois)</Table.Th>
-                <Table.Th>Modelo (Antes → Depois)</Table.Th>
-                <Table.Th>Ordem</Table.Th>
-                <Table.Th>Mentor (Antes → Depois)</Table.Th>
+                <Table.Th>{t("Agente")}</Table.Th>
+                <Table.Th>{t("Papel (Antes → Depois)")}</Table.Th>
+                <Table.Th>{t("Modelo (Antes → Depois)")}</Table.Th>
+                <Table.Th>{t("Ordem")}</Table.Th>
+                <Table.Th>{t("Mentor (Antes → Depois)")}</Table.Th>
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
@@ -173,7 +175,7 @@ export function RealignmentCard({ text, agents, projectRoot }: RealignmentCardPr
         </Table.ScrollContainer>
 
         {error && (
-          <Alert color="red" title="Erro ao aplicar realinhamento">
+          <Alert color="red" title={t("Erro ao aplicar realinhamento")}>
             {error}
           </Alert>
         )}
@@ -188,7 +190,7 @@ export function RealignmentCard({ text, agents, projectRoot }: RealignmentCardPr
               disabled={status === "applying"}
               onClick={() => setStatus("dismissed")}
             >
-              Ignorar
+              {t("Ignorar")}
             </Button>
             <Button
               size="xs"
@@ -196,7 +198,7 @@ export function RealignmentCard({ text, agents, projectRoot }: RealignmentCardPr
               loading={status === "applying"}
               onClick={() => void aplicar()}
             >
-              Confirmar e aplicar realinhamento
+              {t("Confirmar e aplicar realinhamento")}
             </Button>
           </Group>
         )}

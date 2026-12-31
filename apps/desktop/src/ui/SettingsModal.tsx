@@ -71,6 +71,7 @@ import { McpServersSettings } from "./McpServersSettings";
 import { VaultEnvironmentsSettings } from "./VaultEnvironmentsSettings";
 import { useDebouncedCallback } from "@mantine/hooks";
 import { useT, useTextoDoErro, type Language } from "./i18n";
+import { useConfirmar } from "./Confirmacao";
 import "./settings-modal.css";
 export { DEFAULT_PREFERENCES } from "./app-preferences";
 import type { AppPreferences, AppTheme, PanelSide, PanelSideKey } from "./app-preferences";
@@ -158,6 +159,7 @@ function BuiltInProviderLogo({ tool }: { tool: string }) {
 
 export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled, preferences, onPreferencesChange, projects, initialSection }: Props) {
   const t = useT();
+  const confirmar = useConfirmar();
   const textoDoErro = useTextoDoErro();
   const [activeSection, setActiveSection] = useState<SectionId>("general");
   useEffect(() => { if (opened && initialSection) setActiveSection(initialSection); }, [opened, initialSection]);
@@ -207,7 +209,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
             const models = await listarModelosOpenAiCompatible(id);
             setProviderHealth((prev) => ({
               ...prev,
-              [id]: { status: "ok", detail: `${models.length} modelo(s) disponível(is)` },
+              [id]: { status: "ok", detail: t("{count} modelo(s) disponível(is)", { count: models.length }) },
             }));
           } catch (err) {
             setProviderHealth((prev) => ({
@@ -324,7 +326,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
         return "done";
       }
       if (res.status === "expired" || res.status === "error") {
-        setGithubAuthError(res.message ?? "Autorização não concluída.");
+        setGithubAuthError(res.message ?? t("Autorização não concluída."));
         setGithubDeviceFlow(null);
         return "done";
       }
@@ -590,7 +592,10 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
   const setRoleSkills = (name: string, selectedSkills: string[]) =>
     void gravarPapeis(roles.map((role) => role.name === name ? { ...role, skills: selectedSkills } : role));
 
-  const deleteRole = (name: string) => void gravarPapeis(roles.filter((role) => role.name !== name));
+  const deleteRole = async (name: string) => {
+    if (!(await confirmar({ titulo: t("Excluir função {name}?", { name }), texto: t("Os agentes com esta função ficam sem função e perdem as skills herdadas dela."), acao: t("Excluir") }))) return;
+    await gravarPapeis(roles.filter((role) => role.name !== name));
+  };
 
   const selected = sections.find((section) => section.id === activeSection)!;
   const SelectedIcon = selected.icon;
@@ -644,7 +649,6 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
               );
             })}
           </Stack>
-          <Text className="settings-sidebar__footer" size="xs" c="dimmed">{t("Settings are saved on this device")}</Text>
         </Box>
 
         <Box className="settings-content">
@@ -828,7 +832,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                   <Text size="xs" c={toolStatusError ? "red" : "dimmed"}>
                     {toolStatusError
                       ? t("Could not check installed harnesses. Try again.")
-                      : "Verifica ferramentas instaladas e a conectividade de todos os provedores configurados."}
+                      : t("Verifica ferramentas instaladas e a conectividade de todos os provedores configurados.")}
                   </Text>
                   <Button
                     size="xs"
@@ -837,7 +841,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                     loading={checkingTools || verifyingProviders}
                     onClick={() => void verifyAllProviders()}
                   >
-                    Verificar
+                    {t("Verificar")}
                   </Button>
                 </Group>
 
@@ -886,7 +890,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                   <Stack gap="sm">
                     <Group justify="space-between" align="center">
                       <Text size="xs" c="dimmed">
-                        {apiProviders.filter((p) => providerConfigs[p.id]?.hasApiKey).length} provedor(es) adicionado(s)
+                        {apiProviders.filter((p) => providerConfigs[p.id]?.hasApiKey).length} {t("provedor(es) adicionado(s)")}
                       </Text>
                       <Button
                         size="xs"
@@ -914,12 +918,12 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                           <Stack gap="xs">
                             <Select
                               size="xs"
-                              label="Provedor disponível"
+                              label={t("Provedor disponível")}
                               value={id}
                               onChange={(value) => value && setSelectedApiProvider(value as OpenAiCompatibleProvider)}
                               data={apiProviders.map((p) => ({
                                 value: p.id,
-                                label: providerConfigs[p.id]?.hasApiKey ? `${p.label} (já adicionado)` : p.label,
+                                label: providerConfigs[p.id]?.hasApiKey ? t("{label} (já adicionado)", { label: p.label }) : p.label,
                               }))}
                               allowDeselect={false}
                             />
@@ -938,7 +942,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                                     },
                                   }));
                                 }}
-                                placeholder="Seu Account ID da Cloudflare"
+                                placeholder={t("Seu Account ID da Cloudflare")}
                               />
                             )}
                             <PasswordInput
@@ -949,10 +953,10 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                                 const value = event.currentTarget.value;
                                 setProviderKeys((prev) => ({ ...prev, [id]: value }));
                               }}
-                              placeholder={cfg?.hasApiKey ? "Digite uma nova API Key para atualizar" : "Cole sua API Key"}
+                              placeholder={cfg?.hasApiKey ? t("Digite uma nova API Key para atualizar") : t("Cole sua API Key")}
                             />
                             <Group justify="flex-end" gap="xs" mt={4}>
-                              <Button size="xs" variant="default" onClick={() => setAddingApiProvider(false)}>Cancelar</Button>
+                              <Button size="xs" variant="default" onClick={() => setAddingApiProvider(false)}>{t("Cancelar")}</Button>
                               <Button
                                 size="xs"
                                 loading={isSaving}
@@ -962,7 +966,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                                   setAddingApiProvider(false);
                                 }}
                               >
-                                Salvar provedor
+                                {t("Salvar provedor")}
                               </Button>
                             </Group>
                           </Stack>
@@ -1024,14 +1028,14 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                                         color={isDisabled ? "blue" : "gray"}
                                         onClick={() => toggleProviderDisabled(id)}
                                       >
-                                        {isDisabled ? "Ativar" : "Desativar"}
+                                        {isDisabled ? t("Ativar") : t("Desativar")}
                                       </Button>
-                                      <Tooltip label="Alterar chave">
+                                      <Tooltip label={t("Alterar chave")}>
                                         <ActionIcon
                                           variant="subtle"
                                           color="gray"
                                           size="xs"
-                                          aria-label={`Alterar chave de ${label}`}
+                                          aria-label={t("Alterar chave de {label}", { label })}
                                           onClick={() => {
                                             setSelectedApiProvider(id);
                                             setAddingApiProvider(true);
@@ -1040,14 +1044,16 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                                           <IconKey size={13} />
                                         </ActionIcon>
                                       </Tooltip>
-                                      <Tooltip label="Excluir provedor">
+                                      <Tooltip label={t("Excluir provedor")}>
                                         <ActionIcon
                                           variant="subtle"
                                           color="red"
                                           size="xs"
                                           loading={isSaving}
-                                          aria-label={`Excluir ${label}`}
-                                          onClick={() => void removeApiProvider(id)}
+                                          aria-label={t("Excluir {label}", { label })}
+                                          onClick={() => void (async () => {
+                                            if (await confirmar({ titulo: t("Excluir {label}?", { label }), texto: t("A chave de API será apagada. Os agentes que usam este provedor param de responder."), acao: t("Excluir") })) await removeApiProvider(id);
+                                          })()}
                                         >
                                           <IconTrash size={13} />
                                         </ActionIcon>
@@ -1098,7 +1104,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                 </PreferenceGroup>
                 <PreferenceGroup title="Defaults for new agents" description="New agents start with these values. Each agent can change them.">
                   <SettingRow label="Tool">
-                    <Select w={220} aria-label={t("Default tool")} placeholder={t("None")} clearable data={FERRAMENTAS.map(({ valor, rotulo }) => ({ value: valor, label: rotulo }))} value={agentDefaults.tool} onChange={(value) => {
+                    <Select w={220} aria-label={t("Default tool")} placeholder={t("None")} clearable data={FERRAMENTAS.filter(({ valor }) => valor !== "deepseek").map(({ valor, rotulo }) => ({ value: valor, label: rotulo }))} value={agentDefaults.tool} onChange={(value) => {
                       const next = { ...agentDefaults, tool: value as Tool | null };
                       setAgentDefaults(next);
                       void salvarNoBackend(() => salvarPadroesAgente(next));
@@ -1130,13 +1136,13 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                   <Group justify="space-between" align="flex-start" wrap="nowrap" gap="md">
                     <Box miw={0}>
                       <Group gap="xs" mb={4}>
-                        <Text size="sm" fw={600}>Otimização nativa de saída</Text>
+                        <Text size="sm" fw={600}>{t("Otimização nativa de saída")}</Text>
                         <Badge size="xs" variant="light" color={nativeOutputOptimization ? "green" : "gray"}>
-                          {nativeOutputOptimization ? "Ativa" : "Desativada"}
+                          {nativeOutputOptimization ? t("Ativa") : t("Desativada")}
                         </Badge>
                       </Group>
                       <Text size="xs" c="dimmed">
-                        Compacta e limita automaticamente a saída de comandos e ferramentas diretamente no Agork, funcionando para qualquer modelo ou provedor de API sem depender de hooks ou binários externos.
+                        {t("Compacta e limita automaticamente a saída de comandos e ferramentas diretamente no Agork, funcionando para qualquer modelo ou provedor de API sem depender de hooks ou binários externos.")}
                       </Text>
                     </Box>
                     <Switch
@@ -1146,7 +1152,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                         setNativeOutputOptimization(next);
                         try { localStorage.setItem("agork.nativeOutputOptimization", JSON.stringify(next)); } catch {}
                       }}
-                      aria-label="Ativar otimização nativa de saída"
+                      aria-label={t("Ativar otimização nativa de saída")}
                     />
                   </Group>
                 </Paper>
@@ -1167,15 +1173,15 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                       <Group justify="space-between" align="center" wrap="nowrap" gap="sm">
                         <Box miw={0}>
                           <Group gap="xs">
-                            <Text size="sm" fw={550}>GitHub (Cliente Agork)</Text>
+                            <Text size="sm" fw={550}>{t("GitHub (Cliente Agork)")}</Text>
                             <Badge size="xs" variant="light" color={githubAppStatus?.connected ? "green" : "gray"}>
-                              {githubAppStatus?.connected ? "Conectado" : "Não conectado"}
+                              {githubAppStatus?.connected ? t("Conectado") : t("Não conectado")}
                             </Badge>
                           </Group>
                           <Text size="xs" c="dimmed" truncate="end">
                             {githubAppStatus?.connected
-                              ? `@${githubAppStatus.login}${githubAppStatus.name ? ` · ${githubAppStatus.name}` : ""} · Conta do projeto atual`
-                              : "Configurado por projeto. Conecte uma conta GitHub para o projeto aberto ou nas propriedades do projeto."}
+                              ? [`@${githubAppStatus.login}`, githubAppStatus.name, t("Conta do projeto atual")].filter(Boolean).join(" · ")
+                              : t("Configurado por projeto. Conecte uma conta GitHub para o projeto aberto ou nas propriedades do projeto.")}
                           </Text>
                         </Box>
                         <Group gap="xs" wrap="nowrap">
@@ -1185,11 +1191,12 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                               variant="subtle"
                               color="red"
                               onClick={async () => {
+                                if (!(await confirmar({ titulo: t("Desconectar GitHub?"), texto: t("O Agork deixa de ver pull requests, issues e pipelines até você conectar de novo."), acao: t("Desconectar") }))) return;
                                 await desconectarGitHubApp();
                                 await refreshGitHubAppStatus();
                               }}
                             >
-                              Desconectar
+                              {t("Desconectar")}
                             </Button>
                           )}
                           <Button
@@ -1201,7 +1208,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                               setGithubConfigOpened(true);
                             }}
                           >
-                            {githubAppStatus?.connected ? "Trocar conta" : "Conectar"}
+                            {githubAppStatus?.connected ? t("Trocar conta") : t("Conectar")}
                           </Button>
                         </Group>
                       </Group>
@@ -1288,7 +1295,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                           <Group gap={4} wrap="nowrap" flex="0 0 auto">
                             <Badge variant="light" color={covered ? "gray" : "orange"}>{covered ? t("Role") : t("No complete agent")}</Badge>
                             <Tooltip label={t("Delete role")}>
-                              <ActionIcon variant="subtle" color="red" aria-label={t("Delete role {name}", { name: role.name })} onClick={() => deleteRole(role.name)}><IconTrash size={16} /></ActionIcon>
+                              <ActionIcon variant="subtle" color="red" aria-label={t("Delete role {name}", { name: role.name })} onClick={() => void deleteRole(role.name)}><IconTrash size={16} /></ActionIcon>
                             </Tooltip>
                           </Group>
                         </Group>
@@ -1366,26 +1373,26 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
         </Group>
       </Stack>
     </Modal>
-    <Modal opened={githubConfigOpened} onClose={() => { setGithubConfigOpened(false); setGithubDeviceFlow(null); }} title="Conectar GitHub (Cliente Agork)" centered>
+    <Modal opened={githubConfigOpened} onClose={() => { setGithubConfigOpened(false); setGithubDeviceFlow(null); }} title={t("Conectar GitHub (Cliente Agork)")} centered>
       <Stack gap="md">
         <SegmentedControl
           fullWidth
           value={githubAuthMode}
           onChange={(value) => { setGithubAuthMode(value as "device" | "pat"); setGithubAuthError(null); }}
           data={[
-            { label: "Login com GitHub", value: "device" },
+            { label: t("Login com GitHub"), value: "device" },
             { label: "Personal Access Token", value: "pat" },
           ]}
         />
         {githubAuthMode === "device" ? (
           <Stack gap="sm">
             <Text size="xs" c="dimmed">
-              Conecte sua conta GitHub diretamente no navegador com acesso aos seus repositórios e organizações. O token fica isolado no Agork, sem interferir no gh CLI nem precisar de chave SSH. Se usar repositórios de uma organização com restrição de apps, clique em <strong>Grant</strong> ao lado dela durante a autorização.
+              {t("Conecte sua conta GitHub diretamente no navegador com acesso aos seus repositórios e organizações. O token fica isolado no Agork, sem interferir no gh CLI nem precisar de chave SSH. Se usar repositórios de uma organização com restrição de apps, clique em")} <strong>Grant</strong> {t("ao lado dela durante a autorização.")}
             </Text>
             {githubDeviceFlow && (
               <Paper p="sm" radius="md" withBorder>
                 <Stack gap={6} align="center">
-                  <Text size="xs" c="dimmed">Digite este código no GitHub:</Text>
+                  <Text size="xs" c="dimmed">{t("Digite este código no GitHub")}:</Text>
                   <Text size="xl" fw={600} ff="monospace" style={{ letterSpacing: 2, fontVariantNumeric: "tabular-nums" }}>{githubDeviceFlow.userCode}</Text>
                   <Anchor
                     size="xs"
@@ -1394,20 +1401,20 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                   >
                     {githubDeviceFlow.verificationUri}
                   </Anchor>
-                  <Text size="xs" c="dimmed">Aguardando autorização no navegador…</Text>
+                  <Text size="xs" c="dimmed">{t("Aguardando autorização no navegador…")}</Text>
                   <Button
                     size="compact-xs"
                     variant="light"
                     onClick={() => void verificarAutorizacaoGitHub(githubDeviceFlow.deviceCode)}
                   >
-                    Já autorizei — concluir agora
+                    {t("Já autorizei — concluir agora")}
                   </Button>
                 </Stack>
               </Paper>
             )}
             {githubAuthError && <Alert color="red" variant="light">{githubAuthError}</Alert>}
             <Group justify="flex-end">
-              <Button variant="default" onClick={() => { setGithubConfigOpened(false); setGithubDeviceFlow(null); }}>Cancelar</Button>
+              <Button variant="default" onClick={() => { setGithubConfigOpened(false); setGithubDeviceFlow(null); }}>{t("Cancelar")}</Button>
               <Button
                 loading={githubAuthBusy}
                 onClick={async () => {
@@ -1424,14 +1431,14 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                   }
                 }}
               >
-                Conectar com GitHub
+                {t("Conectar com GitHub")}
               </Button>
             </Group>
           </Stack>
         ) : (
           <Stack gap="sm">
             <Text size="xs" c="dimmed">
-              Cole um Personal Access Token com permissão em repositórios e projetos (`repo`, `read:user`, `read:org`, `project`, `read:project`). Fica salvo em `~/.agork/secrets.json`.
+              {t("Cole um Personal Access Token com permissão em repositórios e projetos (`repo`, `read:user`, `read:org`, `project`, `read:project`). Fica salvo em `~/.agork/secrets.json`.")}
             </Text>
             <PasswordInput
               label="GitHub Personal Access Token"
@@ -1441,7 +1448,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
             />
             {githubAuthError && <Alert color="red" variant="light">{githubAuthError}</Alert>}
             <Group justify="flex-end">
-              <Button variant="default" onClick={() => setGithubConfigOpened(false)}>Cancelar</Button>
+              <Button variant="default" onClick={() => setGithubConfigOpened(false)}>{t("Cancelar")}</Button>
               <Button
                 loading={githubAuthBusy}
                 disabled={!githubPat.trim()}
@@ -1460,7 +1467,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                   }
                 }}
               >
-                Salvar e conectar
+                {t("Salvar e conectar")}
               </Button>
             </Group>
           </Stack>
