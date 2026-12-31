@@ -477,6 +477,7 @@ mod tests {
             mcp_servers: Vec::new(),
             env_vars: std::collections::BTreeMap::new(),
             environment_context: None,
+            allow_local_disk_search: false,
             cancel: Arc::new(AtomicBool::new(false)),
         }
     }

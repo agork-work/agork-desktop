@@ -152,12 +152,175 @@ pub fn set_active_environment(
     Ok(saved)
 }
 
+async fn test_http_mcp_server(server: &McpServerConfig) -> Result<String, ErroApp> {
+    let url = server
+        .url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .ok_or_else(|| {
+            ErroApp::new(
+                "mcp.test_failed",
+                format!("URL do servidor MCP HTTP '{}' não informada.", server.name),
+            )
+        })?;
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| {
+            ErroApp::new(
+                "mcp.test_failed",
+                format!("Erro ao criar cliente HTTP: {e}"),
+            )
+        })?;
+
+    let mut headers = reqwest::header::HeaderMap::new();
+    for (k, v) in &server.headers {
+        let name = reqwest::header::HeaderName::from_bytes(k.trim().as_bytes()).map_err(|e| {
+            ErroApp::new(
+                "mcp.test_failed",
+                format!(
+                    "Header inválido '{}' no servidor MCP '{}': {e}",
+                    k, server.name
+                ),
+            )
+        })?;
+        let value = reqwest::header::HeaderValue::from_str(v).map_err(|e| {
+            ErroApp::new(
+                "mcp.test_failed",
+                format!(
+                    "Valor inválido para o header '{}' no servidor MCP '{}': {e}",
+                    k, server.name
+                ),
+            )
+        })?;
+        headers.insert(name, value);
+    }
+
+    let init_payload = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": {
+                "name": "agork",
+                "version": env!("CARGO_PKG_VERSION"),
+            }
+        }
+    });
+
+    let response = client
+        .post(url)
+        .headers(headers.clone())
+        .header(
+            reqwest::header::ACCEPT,
+            "application/json, text/event-stream",
+        )
+        .json(&init_payload)
+        .send()
+        .await
+        .map_err(|e| {
+            ErroApp::new(
+                "mcp.test_failed",
+                format!(
+                    "Falha ao conectar ao servidor MCP HTTP '{}': {e}",
+                    server.name
+                ),
+            )
+        })?;
+
+    let status = response.status();
+    if status == reqwest::StatusCode::METHOD_NOT_ALLOWED {
+        // Fallback para servidores MCP SSE legados que aceitam apenas GET.
+        let get_response = client
+            .get(url)
+            .headers(headers)
+            .header(reqwest::header::ACCEPT, "text/event-stream")
+            .send()
+            .await
+            .map_err(|e| {
+                ErroApp::new(
+                    "mcp.test_failed",
+                    format!(
+                        "Falha ao conectar ao servidor MCP HTTP '{}': {e}",
+                        server.name
+                    ),
+                )
+            })?;
+        let get_status = get_response.status();
+        if get_status.is_success() {
+            return Ok(format!(
+                "Conectado com sucesso ao servidor MCP HTTP '{}' (HTTP {}).",
+                server.name,
+                get_status.as_u16()
+            ));
+        }
+        return Err(ErroApp::new(
+            "mcp.test_failed",
+            format!(
+                "Servidor MCP HTTP '{}' respondeu com erro HTTP {}.",
+                server.name,
+                get_status.as_u16()
+            ),
+        ));
+    }
+
+    if !status.is_success() {
+        return Err(ErroApp::new(
+            "mcp.test_failed",
+            format!(
+                "Servidor MCP HTTP '{}' respondeu com erro HTTP {}.",
+                server.name,
+                status.as_u16()
+            ),
+        ));
+    }
+
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if content_type.contains("application/json") {
+        if let Ok(body) = response.json::<serde_json::Value>().await {
+            if let Some(err) = body.get("error") {
+                let msg = err
+                    .get("message")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("erro retornado pelo servidor MCP");
+                return Err(ErroApp::new(
+                    "mcp.test_failed",
+                    format!("Servidor MCP HTTP '{}' retornou erro: {msg}", server.name),
+                ));
+            }
+            if let Some(name) = body
+                .pointer("/result/serverInfo/name")
+                .and_then(serde_json::Value::as_str)
+            {
+                return Ok(format!(
+                    "Conectado com sucesso ao servidor MCP HTTP '{}' ({name}).",
+                    server.name
+                ));
+            }
+        }
+    }
+
+    Ok(format!(
+        "Conectado com sucesso ao servidor MCP HTTP '{}' (HTTP {}).",
+        server.name,
+        status.as_u16()
+    ))
+}
+
 #[tauri::command]
 pub async fn test_mcp_server(server: McpServerConfig) -> Result<String, ErroApp> {
     if server.transport != "stdio" {
-        return Ok(
-            "Servidor HTTP configurado (validação de conexão ocorre na execução).".to_string(),
-        );
+        return test_http_mcp_server(&server).await;
     }
     tauri::async_runtime::spawn_blocking(move || {
         let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("/tmp"));
@@ -866,5 +1029,97 @@ impl AgentRunner for EnvironmentRunner {
         }
 
         unreachable!("o laço de verificação sempre retorna")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn sample_http_server(url: Option<String>) -> McpServerConfig {
+        McpServerConfig {
+            id: "mcp-http-1".to_string(),
+            name: "teste-http".to_string(),
+            transport: "http".to_string(),
+            command: None,
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            headers: BTreeMap::new(),
+            url,
+            enabled_globally: true,
+            project_roots: Vec::new(),
+        }
+    }
+
+    fn spawn_mock_http_server(response: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock mcp server");
+        let addr = listener.local_addr().expect("local addr");
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{addr}/mcp")
+    }
+
+    #[test]
+    fn test_http_mcp_server_succeeds_on_valid_initialize_response() {
+        let body = r#"{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"mock-mcp"}}}"#;
+        let response: &'static str = Box::leak(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .into_boxed_str(),
+        );
+        let url = spawn_mock_http_server(response);
+        let server = sample_http_server(Some(url));
+
+        let result = tauri::async_runtime::block_on(test_http_mcp_server(&server));
+        let msg = result.expect("esperava sucesso na conexão MCP HTTP");
+        assert!(msg.contains("mock-mcp"), "mensagem inesperada: {msg}");
+    }
+
+    #[test]
+    fn test_http_mcp_server_fails_on_http_error_status() {
+        let response =
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let url = spawn_mock_http_server(response);
+        let server = sample_http_server(Some(url));
+
+        let result = tauri::async_runtime::block_on(test_http_mcp_server(&server));
+        let err = result.expect_err("esperava falha para HTTP 500");
+        assert!(
+            err.message.contains("500"),
+            "erro inesperado: {}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn test_http_mcp_server_fails_when_unreachable() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let addr = listener.local_addr().expect("local addr");
+        drop(listener);
+        let server = sample_http_server(Some(format!("http://{addr}/mcp")));
+
+        let result = tauri::async_runtime::block_on(test_http_mcp_server(&server));
+        assert!(
+            result.is_err(),
+            "esperava erro ao conectar em porta fechada"
+        );
+    }
+
+    #[test]
+    fn test_http_mcp_server_fails_when_url_missing() {
+        let server = sample_http_server(None);
+        let result = tauri::async_runtime::block_on(test_http_mcp_server(&server));
+        assert!(result.is_err(), "esperava erro quando URL não é informada");
     }
 }

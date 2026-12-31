@@ -60,6 +60,42 @@ const MIGRACOES: &[&str] = &[
     );
     CREATE INDEX idx_runs_project_started ON runs(project_root, started_at DESC);
     ",
+    // Versão 5: conversas, mensagens individuais paginadas e diffs deduplicados por hash (#99, #100).
+    "
+    CREATE TABLE conversations (
+        id           TEXT PRIMARY KEY NOT NULL,
+        kind         TEXT NOT NULL,
+        title        TEXT NOT NULL DEFAULT '',
+        project_root TEXT,
+        updated_at   INTEGER NOT NULL DEFAULT (CAST(strftime('%s', 'now') AS INTEGER))
+    );
+    CREATE INDEX idx_conversations_kind_updated ON conversations(kind, updated_at DESC);
+
+    CREATE TABLE messages (
+        id              TEXT PRIMARY KEY NOT NULL,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        seq             INTEGER NOT NULL,
+        role            TEXT NOT NULL,
+        payload         TEXT NOT NULL,
+        created_at      INTEGER NOT NULL DEFAULT (CAST(strftime('%s', 'now') AS INTEGER))
+    );
+    CREATE INDEX idx_messages_conv_seq ON messages(conversation_id, seq DESC);
+
+    CREATE TABLE content_blobs (
+        hash    TEXT PRIMARY KEY NOT NULL,
+        content TEXT NOT NULL
+    );
+
+    CREATE TABLE message_diffs (
+        message_id    TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        file_path     TEXT NOT NULL,
+        added_lines   INTEGER NOT NULL DEFAULT 0,
+        removed_lines INTEGER NOT NULL DEFAULT 0,
+        before_hash   TEXT REFERENCES content_blobs(hash),
+        after_hash    TEXT REFERENCES content_blobs(hash),
+        PRIMARY KEY (message_id, file_path)
+    );
+    ",
 ];
 
 /// Aplica as migrações que ainda não foram aplicadas neste banco.

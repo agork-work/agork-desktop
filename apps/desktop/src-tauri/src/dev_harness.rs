@@ -2,15 +2,17 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tauri::Emitter;
 
 use crate::erro::ErroApp;
 
@@ -170,83 +172,180 @@ pub fn detect_project_dev_checks(project_root: String) -> Result<DevStackDetecti
     Ok(detect_checks_in_dir(&path))
 }
 
+fn dev_check_cancellations() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
+    static MAP: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 #[tauri::command]
-pub fn run_project_dev_checks(
+pub fn cancel_project_dev_checks(project_root: String) -> Result<(), ErroApp> {
+    let key = project_root.trim().to_string();
+    if let Ok(map) = dev_check_cancellations().lock() {
+        if let Some(flag) = map.get(&key) {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn run_project_dev_checks(
+    app: tauri::AppHandle,
     project_root: String,
     checks: Vec<DevCheckCommand>,
 ) -> Result<Vec<DevCheckResult>, ErroApp> {
-    let root = PathBuf::from(project_root.trim());
-    if !root.is_dir() {
-        return Err(ErroApp::new(
-            "dev_harness.invalid_project",
-            "diretório do projeto não encontrado",
-        ));
-    }
-
-    let mut results = Vec::with_capacity(checks.len());
-    for check in checks {
-        let cwd = match &check.working_dir {
-            Some(rel) if !rel.trim().is_empty() => root.join(rel),
-            _ => root.clone(),
-        };
-        let started = Instant::now();
-        let outcome = Command::new(&check.command)
-            .args(&check.args)
-            .current_dir(&cwd)
-            .output();
-        let duration_ms = started.elapsed().as_millis() as u64;
-
-        match outcome {
-            Ok(out) => {
-                let passed = out.status.success();
-                let exit_code = out.status.code().unwrap_or(-1);
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                let combined = match (stdout.trim().is_empty(), stderr.trim().is_empty()) {
-                    (false, false) => format!("{}\n{}", stdout.trim(), stderr.trim()),
-                    (false, true) => stdout.trim().to_string(),
-                    (true, false) => stderr.trim().to_string(),
-                    (true, true) => String::new(),
-                };
-                // Limita saída a 8000 caracteres para não sobrecarregar a UI ou o prompt.
-                let truncated = if combined.chars().count() > 8000 {
-                    let tail: String = combined
-                        .chars()
-                        .rev()
-                        .take(8000)
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev()
-                        .collect();
-                    format!("…(saída truncada)…\n{tail}")
-                } else {
-                    combined
-                };
-                results.push(DevCheckResult {
-                    id: check.id,
-                    label: check.label,
-                    kind: check.kind,
-                    passed,
-                    exit_code,
-                    duration_ms,
-                    output: truncated,
-                });
-            }
-            Err(err) => {
-                results.push(DevCheckResult {
-                    id: check.id,
-                    label: check.label,
-                    kind: check.kind,
-                    passed: false,
-                    exit_code: -1,
-                    duration_ms,
-                    output: format!("Falha ao executar '{}': {err}", check.command),
-                });
-            }
+    let key = project_root.trim().to_string();
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    if let Ok(mut map) = dev_check_cancellations().lock() {
+        if let Some(prev) = map.insert(key.clone(), Arc::clone(&cancel_flag)) {
+            prev.store(true, Ordering::Relaxed);
         }
     }
 
-    Ok(results)
+    let key_cleanup = key.clone();
+    let flag_for_run = Arc::clone(&cancel_flag);
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let root = PathBuf::from(project_root.trim());
+        if !root.is_dir() {
+            return Err(ErroApp::new(
+                "dev_harness.invalid_project",
+                "diretório do projeto não encontrado",
+            ));
+        }
+
+        let mut results = Vec::with_capacity(checks.len());
+        for check in checks {
+            if flag_for_run.load(Ordering::Relaxed) {
+                break;
+            }
+            let cwd = match &check.working_dir {
+                Some(rel) if !rel.trim().is_empty() => root.join(rel),
+                _ => root.clone(),
+            };
+            let started = Instant::now();
+            let spawn_res = Command::new(&check.command)
+                .args(&check.args)
+                .current_dir(&cwd)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn();
+
+            let check_result = match spawn_res {
+                Ok(mut child) => {
+                    let stdout_pipe = child.stdout.take();
+                    let stderr_pipe = child.stderr.take();
+                    let stdout_handle = thread::spawn(move || {
+                        let mut buf = Vec::new();
+                        if let Some(mut s) = stdout_pipe {
+                            let _ = s.read_to_end(&mut buf);
+                        }
+                        buf
+                    });
+                    let stderr_handle = thread::spawn(move || {
+                        let mut buf = Vec::new();
+                        if let Some(mut s) = stderr_pipe {
+                            let _ = s.read_to_end(&mut buf);
+                        }
+                        buf
+                    });
+
+                    let mut cancelled = false;
+                    let status = loop {
+                        if flag_for_run.load(Ordering::Relaxed) {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            cancelled = true;
+                            break None;
+                        }
+                        match child.try_wait() {
+                            Ok(Some(st)) => break Some(st),
+                            Ok(None) => thread::sleep(Duration::from_millis(50)),
+                            Err(_) => break None,
+                        }
+                    };
+
+                    let duration_ms = started.elapsed().as_millis() as u64;
+                    let stdout_bytes = stdout_handle.join().unwrap_or_default();
+                    let stderr_bytes = stderr_handle.join().unwrap_or_default();
+
+                    if cancelled {
+                        DevCheckResult {
+                            id: check.id,
+                            label: check.label,
+                            kind: check.kind,
+                            passed: false,
+                            exit_code: -1,
+                            duration_ms,
+                            output: "Execução cancelada pelo usuário.".to_string(),
+                        }
+                    } else {
+                        let passed = status.as_ref().is_some_and(|s| s.success());
+                        let exit_code = status.and_then(|s| s.code()).unwrap_or(-1);
+                        let stdout = String::from_utf8_lossy(&stdout_bytes);
+                        let stderr = String::from_utf8_lossy(&stderr_bytes);
+                        let combined = match (stdout.trim().is_empty(), stderr.trim().is_empty()) {
+                            (false, false) => format!("{}\n{}", stdout.trim(), stderr.trim()),
+                            (false, true) => stdout.trim().to_string(),
+                            (true, false) => stderr.trim().to_string(),
+                            (true, true) => String::new(),
+                        };
+                        let truncated = if combined.chars().count() > 8000 {
+                            let tail: String = combined
+                                .chars()
+                                .rev()
+                                .take(8000)
+                                .collect::<Vec<_>>()
+                                .into_iter()
+                                .rev()
+                                .collect();
+                            format!("…(saída truncada)…\n{tail}")
+                        } else {
+                            combined
+                        };
+                        DevCheckResult {
+                            id: check.id,
+                            label: check.label,
+                            kind: check.kind,
+                            passed,
+                            exit_code,
+                            duration_ms,
+                            output: truncated,
+                        }
+                    }
+                }
+                Err(err) => {
+                    let duration_ms = started.elapsed().as_millis() as u64;
+                    DevCheckResult {
+                        id: check.id,
+                        label: check.label,
+                        kind: check.kind,
+                        passed: false,
+                        exit_code: -1,
+                        duration_ms,
+                        output: format!("Falha ao executar '{}': {err}", check.command),
+                    }
+                }
+            };
+
+            let _ = app.emit("dev-checks-progress", &check_result);
+            results.push(check_result);
+        }
+
+        Ok(results)
+    })
+    .await
+    .map_err(|e| ErroApp::new("dev_harness.checks_failed", e.to_string()))?;
+
+    if let Ok(mut map) = dev_check_cancellations().lock() {
+        if map
+            .get(&key_cleanup)
+            .is_some_and(|current| Arc::ptr_eq(current, &cancel_flag))
+        {
+            map.remove(&key_cleanup);
+        }
+    }
+
+    result
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -329,7 +428,13 @@ fn parse_worktree_porcelain(raw: &str, main_root: &Path) -> Vec<TaskWorktreeInfo
 }
 
 #[tauri::command]
-pub fn list_task_worktrees(project_root: String) -> Result<Vec<TaskWorktreeInfo>, ErroApp> {
+pub async fn list_task_worktrees(project_root: String) -> Result<Vec<TaskWorktreeInfo>, ErroApp> {
+    tauri::async_runtime::spawn_blocking(move || list_task_worktrees_sync(project_root))
+        .await
+        .map_err(|e| ErroApp::new("dev_harness.git_failed", e.to_string()))?
+}
+
+fn list_task_worktrees_sync(project_root: String) -> Result<Vec<TaskWorktreeInfo>, ErroApp> {
     let root = PathBuf::from(project_root.trim());
     if !root.is_dir() {
         return Err(ErroApp::new(
@@ -360,7 +465,18 @@ pub fn list_task_worktrees(project_root: String) -> Result<Vec<TaskWorktreeInfo>
 }
 
 #[tauri::command]
-pub fn create_task_worktree(
+pub async fn create_task_worktree(
+    project_root: String,
+    branch_name: String,
+) -> Result<TaskWorktreeInfo, ErroApp> {
+    tauri::async_runtime::spawn_blocking(move || {
+        create_task_worktree_sync(project_root, branch_name)
+    })
+    .await
+    .map_err(|e| ErroApp::new("dev_harness.git_failed", e.to_string()))?
+}
+
+fn create_task_worktree_sync(
     project_root: String,
     branch_name: String,
 ) -> Result<TaskWorktreeInfo, ErroApp> {
@@ -433,7 +549,23 @@ pub fn create_task_worktree(
 }
 
 #[tauri::command]
-pub fn remove_task_worktree(project_root: String, worktree_path: String) -> Result<(), ErroApp> {
+pub async fn remove_task_worktree(
+    project_root: String,
+    worktree_path: String,
+    force: Option<bool>,
+) -> Result<(), ErroApp> {
+    tauri::async_runtime::spawn_blocking(move || {
+        remove_task_worktree_sync(project_root, worktree_path, force)
+    })
+    .await
+    .map_err(|e| ErroApp::new("dev_harness.git_failed", e.to_string()))?
+}
+
+fn remove_task_worktree_sync(
+    project_root: String,
+    worktree_path: String,
+    force: Option<bool>,
+) -> Result<(), ErroApp> {
     let root = PathBuf::from(project_root.trim());
     let target = PathBuf::from(worktree_path.trim());
     if !root.is_dir() {
@@ -453,8 +585,46 @@ pub fn remove_task_worktree(project_root: String, worktree_path: String) -> Resu
             "não é permitido remover a worktree principal do projeto",
         ));
     }
+
+    let allow_force = force.unwrap_or(false);
+    if !allow_force && target.is_dir() {
+        let status_out = Command::new("git")
+            .args(["status", "--porcelain"])
+            .current_dir(&target)
+            .output()
+            .map_err(|e| {
+                ErroApp::new(
+                    "dev_harness.git_failed",
+                    format!("falha ao verificar alterações na worktree: {e}"),
+                )
+            })?;
+        if status_out.status.success() {
+            let dirty: Vec<String> = String::from_utf8_lossy(&status_out.stdout)
+                .lines()
+                .map(str::trim_end)
+                .filter(|l| !l.is_empty())
+                .map(ToOwned::to_owned)
+                .collect();
+            if !dirty.is_empty() {
+                return Err(ErroApp::new(
+                    "dev_harness.worktree_dirty",
+                    format!(
+                        "A worktree possui alterações não commitadas e exige confirmação:\n{}",
+                        dirty.join("\n")
+                    ),
+                ));
+            }
+        }
+    }
+
+    let mut args = vec!["worktree", "remove"];
+    if allow_force {
+        args.push("--force");
+    }
+    args.push(worktree_path.trim());
+
     let out = Command::new("git")
-        .args(["worktree", "remove", "--force", worktree_path.trim()])
+        .args(args)
         .current_dir(&root)
         .output()
         .map_err(|e| {
@@ -473,7 +643,15 @@ pub fn remove_task_worktree(project_root: String, worktree_path: String) -> Resu
 }
 
 #[tauri::command]
-pub fn task_worktree_diff_summary(worktree_path: String) -> Result<WorktreeDiffSummary, ErroApp> {
+pub async fn task_worktree_diff_summary(
+    worktree_path: String,
+) -> Result<WorktreeDiffSummary, ErroApp> {
+    tauri::async_runtime::spawn_blocking(move || task_worktree_diff_summary_sync(worktree_path))
+        .await
+        .map_err(|e| ErroApp::new("dev_harness.git_failed", e.to_string()))?
+}
+
+fn task_worktree_diff_summary_sync(worktree_path: String) -> Result<WorktreeDiffSummary, ErroApp> {
     let dir = PathBuf::from(worktree_path.trim());
     if !dir.is_dir() {
         return Err(ErroApp::new(

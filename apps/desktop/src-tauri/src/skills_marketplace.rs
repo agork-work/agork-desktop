@@ -422,30 +422,72 @@ pub async fn list_marketplace_skills(
 ) -> Result<Vec<MarketplaceSkillDto>, ErroApp> {
     let client = http_client()?;
     let source_filter = source.as_deref().unwrap_or("all");
-    let q = query
+    let q_owned = query
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let limit = if q.is_some() { 15 } else { 10 };
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
+    let limit = if q_owned.is_some() { 15 } else { 10 };
 
     let mut items = Vec::new();
+    let mut failed_sources: Vec<&'static str> = Vec::new();
+
     match source_filter {
         "skills.sh" => {
-            items.extend(fetch_skills_sh(&client, q, limit).await);
+            let sh = fetch_skills_sh(&client, q_owned.as_deref(), limit).await;
+            if sh.is_empty() && q_owned.is_none() {
+                failed_sources.push("skills.sh");
+            }
+            items.extend(sh);
         }
         "clawhub.ai" => {
-            items.extend(fetch_clawhub(&client, q, limit).await);
+            let ch = fetch_clawhub(&client, q_owned.as_deref(), limit).await;
+            if ch.is_empty() && q_owned.is_none() {
+                failed_sources.push("clawhub.ai");
+            }
+            items.extend(ch);
         }
         _ => {
-            let sh = fetch_skills_sh(&client, q, limit).await;
-            let ch = fetch_clawhub(&client, q, limit).await;
+            // Consulta as fontes do marketplace em paralelo (#105).
+            let c1 = client.clone();
+            let q1 = q_owned.clone();
+            let sh_task = tauri::async_runtime::spawn(async move {
+                fetch_skills_sh(&c1, q1.as_deref(), limit).await
+            });
+
+            let c2 = client.clone();
+            let q2 = q_owned.clone();
+            let ch_task = tauri::async_runtime::spawn(async move {
+                fetch_clawhub(&c2, q2.as_deref(), limit).await
+            });
+
+            let sh = sh_task.await.unwrap_or_default();
+            let ch = ch_task.await.unwrap_or_default();
+
+            if sh.is_empty() && q_owned.is_none() {
+                failed_sources.push("skills.sh");
+            }
+            if ch.is_empty() && q_owned.is_none() {
+                failed_sources.push("clawhub.ai");
+            }
+
             items.extend(sh);
             items.extend(ch);
             items.sort_by_key(|a| std::cmp::Reverse(a.installs));
-            if q.is_none() {
+            if q_owned.is_none() {
                 items.truncate(10);
             }
         }
+    }
+
+    if items.is_empty() && !failed_sources.is_empty() {
+        return Err(ErroApp::new(
+            "marketplace.source_failed",
+            format!(
+                "Não foi possível carregar skills das fontes: {}.",
+                failed_sources.join(", ")
+            ),
+        ));
     }
 
     Ok(items)

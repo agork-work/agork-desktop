@@ -31,6 +31,7 @@ import {
   IconAdjustments,
   IconBrush,
   IconDatabaseX,
+  IconFolder,
   IconPlug,
   IconPlus,
   IconKey,
@@ -40,6 +41,7 @@ import {
   IconTrash,
   IconTool,
   IconTerminal2,
+  IconUserCog,
   IconUsersGroup,
   IconUpload,
 } from "@tabler/icons-react";
@@ -68,6 +70,9 @@ import { listarSkills, type SkillInfo } from "../api/skills";
 import { AgentsSettings } from "./AgentsSettings";
 import { ClearDataSection } from "./ClearDataSection";
 import { McpServersSettings } from "./McpServersSettings";
+import { CloudAccountSettings } from "./CloudAccountSettings";
+import { ProfilesSettings } from "./ProfilesSettings";
+import { ProjectsSettings } from "./ProjectsSettings";
 import { VaultEnvironmentsSettings } from "./VaultEnvironmentsSettings";
 import { useDebouncedCallback } from "@mantine/hooks";
 import { useT, useTextoDoErro, type Language } from "./i18n";
@@ -77,7 +82,7 @@ export { DEFAULT_PREFERENCES } from "./app-preferences";
 import type { AppPreferences, AppTheme, PanelSide, PanelSideKey } from "./app-preferences";
 export type { AppPreferences, AppTheme, PanelSide, PanelSideKey } from "./app-preferences";
 
-type SectionId = "tools" | "providers" | "mcp" | "vault" | "roles" | "agents" | "general" | "appearance" | "clearData";
+type SectionId = "tools" | "providers" | "mcp" | "vault" | "roles" | "agents" | "profiles" | "projects" | "general" | "appearance" | "cloud" | "clearData";
 
 interface Props {
   opened: boolean;
@@ -87,18 +92,23 @@ interface Props {
   preferences: AppPreferences;
   onPreferencesChange: (preferences: AppPreferences) => void;
   projects: ProjectInfo[];
-  initialSection?: "mcp" | "tools" | "vault";
+  onEditProject?: (project: ProjectInfo) => void;
+  onNewProject?: () => void;
+  initialSection?: "mcp" | "tools" | "vault" | "projects";
 }
 
-const sections: { id: SectionId; label: string; icon: typeof IconAdjustments; description: string; group?: "IA" | "Suporte" }[] = [
-  { id: "general", label: "General", icon: IconAdjustments, description: "Organize the workspace around the way you work." },
-  { id: "appearance", label: "Appearance", icon: IconBrush, description: "Choose the colors and type used throughout Agork." },
-  { id: "tools", label: "Ferramentas", icon: IconTool, description: "Verifique CLIs instaladas (Claude, Codex, AGY, Git, RTK)." },
+const sections: { id: SectionId; label: string; icon: typeof IconAdjustments; description: string; group?: "Geral" | "Projetos" | "IA" | "Integrações" }[] = [
+  { id: "general", label: "General", icon: IconAdjustments, description: "Organize the workspace around the way you work.", group: "Geral" },
+  { id: "appearance", label: "Appearance", icon: IconBrush, description: "Choose the colors and type used throughout Agork.", group: "Geral" },
+  { id: "projects", label: "Projetos", icon: IconFolder, description: "Centralize as configurações, contas GitHub e ambientes de todos os projetos.", group: "Projetos" },
+  { id: "profiles", label: "Profiles", icon: IconUserCog, description: "Configure os perfis General, DevOps e Developer com skills, plugins e connectors.", group: "Projetos" },
   { id: "providers", label: "Provedores", icon: IconPlug, description: "Conecte GitHub e provedores de modelos.", group: "IA" },
-  { id: "roles", label: "Papéis", icon: IconUsersGroup, description: "Defina responsabilidades e skills associadas a cada papel.", group: "IA" },
   { id: "agents", label: "Agentes", icon: IconRobot, description: "Configure os agentes que respondem no chat e nos projetos.", group: "IA" },
-  { id: "vault", label: "Vault e Ambientes", icon: IconKey, description: "Cofre local criptografado, AWS SSO e ambientes configuráveis por projeto.", group: "Suporte" },
-  { id: "mcp", label: "MCP Servers", icon: IconPuzzle2, description: "Conecte servidores MCP (Jira, Postgres, Cloudflare, AWS, etc.).", group: "Suporte" },
+  { id: "roles", label: "Papéis", icon: IconUsersGroup, description: "Defina responsabilidades e skills associadas a cada papel.", group: "IA" },
+  { id: "tools", label: "Ferramentas", icon: IconTool, description: "Verifique CLIs instaladas (Claude, Codex, AGY, Git, RTK).", group: "Integrações" },
+  { id: "mcp", label: "MCP Servers", icon: IconPuzzle2, description: "Conecte servidores MCP (Jira, Postgres, Cloudflare, AWS, etc.).", group: "Integrações" },
+  { id: "vault", label: "Vault e Ambientes", icon: IconKey, description: "Cofre local criptografado, AWS SSO e ambientes configuráveis por projeto.", group: "Integrações" },
+  { id: "cloud", label: "Conta Agork", icon: IconPlug, description: "Conecte a conta do agork-server, sincronize skills e use o gateway de modelos.", group: "Integrações" },
   { id: "clearData", label: "Clear data", icon: IconDatabaseX, description: "Delete all Agork data stored in your home folder." },
 ];
 
@@ -157,7 +167,7 @@ function BuiltInProviderLogo({ tool }: { tool: string }) {
   }
 }
 
-export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled, preferences, onPreferencesChange, projects, initialSection }: Props) {
+export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled, preferences, onPreferencesChange, projects, onEditProject: _onEditProject, onNewProject, initialSection }: Props) {
   const t = useT();
   const confirmar = useConfirmar();
   const textoDoErro = useTextoDoErro();
@@ -183,6 +193,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
     { id: "cerebras", label: "Cerebras", short: "CB", color: "cyan", host: "api.cerebras.ai" },
     { id: "muse-spark", label: "Muse Spark (Meta)", short: "MS", color: "indigo", host: "api.llama.com" },
     { id: "aws-bedrock", label: "AWS Bedrock (Nova)", short: "BR", color: "orange", host: "bedrock-runtime.us-east-1.amazonaws.com" },
+    { id: "agork-cloud", label: "Gateway Agork (conta)", short: "AG", color: "dark", host: "gateway da conta agork-server" },
   ];
   const [providerConfigs, setProviderConfigs] = useState<Record<string, { baseUrl: string; hasApiKey: boolean }>>({});
   const [providerKeys, setProviderKeys] = useState<Record<string, string>>({});
@@ -256,7 +267,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
     if (!opened) return;
     let canceled = false;
     void Promise.all(
-      (["google-ai-studio", "nvidia", "zai", "cloudflare", "openrouter", "freeai", "groq", "cerebras", "muse-spark", "aws-bedrock"] as OpenAiCompatibleProvider[]).map(
+      (["google-ai-studio", "nvidia", "zai", "cloudflare", "openrouter", "freeai", "groq", "cerebras", "muse-spark", "aws-bedrock", "agork-cloud"] as OpenAiCompatibleProvider[]).map(
         async (id) => [id, await obterConfigOpenAiCompatible(id)] as const,
       ),
     ).then((entries) => {
@@ -661,6 +672,16 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
           </Group>
 
           <ScrollArea className="settings-scroll" type="auto" offsetScrollbars>
+            {activeSection === "projects" && (
+              <ProjectsSettings
+                projects={projects}
+                agents={agents}
+                onNewProject={onNewProject}
+              />
+            )}
+            {activeSection === "profiles" && (
+              <ProfilesSettings availableSkills={skills.map((s) => s.name)} />
+            )}
             {activeSection === "general" && (
               <Stack gap="xl" className="settings-section">
                 {backendError && <Alert color="red" variant="light" withCloseButton onClose={() => setBackendError(null)}>{backendError}</Alert>}
@@ -1267,6 +1288,14 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
             {activeSection === "mcp" && (
               <Stack gap="lg" className="settings-section">
                 <McpServersSettings projects={projects} />
+              </Stack>
+            )}
+
+            {activeSection === "cloud" && (
+              <Stack gap="lg" className="settings-section">
+                <Paper p="md" radius="md" withBorder>
+                  <CloudAccountSettings />
+                </Paper>
               </Stack>
             )}
 

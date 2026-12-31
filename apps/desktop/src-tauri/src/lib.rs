@@ -3,6 +3,7 @@
 //! As regras de domínio ficam em `agork-core`; este crate só traduz e expõe.
 
 pub mod aws_sso;
+pub mod cloud;
 pub mod commands;
 pub mod data_management;
 pub mod dev_harness;
@@ -11,6 +12,7 @@ pub mod erro;
 pub mod files;
 pub mod github;
 pub mod local_sessions;
+pub mod messages_db;
 pub mod os_notify;
 pub mod project_setup;
 pub mod run;

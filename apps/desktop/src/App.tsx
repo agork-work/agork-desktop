@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type KeyboardEvent, type PointerEvent, type SetStateAction } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type KeyboardEvent, type PointerEvent, type SetStateAction } from "react";
 import { AppShell, Alert, Box } from "@mantine/core";
 import { Spotlight, type SpotlightActionGroupData } from "@mantine/spotlight";
 import { IconFolder, IconMessage, IconPuzzle, IconSearch } from "@tabler/icons-react";
@@ -48,6 +48,7 @@ const NovoProjetoModal = lazy(() => import("./ui/NovoProjetoModal").then((module
 const NovaSkillModal = lazy(() => import("./ui/NovaSkillModal").then((module) => ({ default: module.NovaSkillModal })));
 const InitialSetupWizard = lazy(() => import("./ui/InitialSetupWizard").then((module) => ({ default: module.InitialSetupWizard })));
 const SettingsModal = lazy(() => import("./ui/SettingsModal").then((module) => ({ default: module.SettingsModal })));
+const ProjectReportDashboard = lazy(() => import("./ui/ProjectReportDashboard").then((module) => ({ default: module.ProjectReportDashboard })));
 const ChatCentral = lazy(() => import("./ui/ChatCentral").then((module) => ({ default: module.ChatCentral })));
 
 // Cabe o cabeçalho da coluna ao lado dos botões nativos do macOS.
@@ -167,6 +168,7 @@ export default function App() {
   const [sidebarAberta, { toggle: alternarSidebar }] = useDisclosure(true);
   const [novoAberto, { open: abrirNovo, close: fecharNovo }] = useDisclosure(false);
   const [projetoParaEditar, setProjetoParaEditar] = useState<ProjectInfo | null>(null);
+  const [reportArtifactProject, setReportArtifactProject] = useState<ProjectInfo | null>(null);
   const [settingsAberto, { open: abrirSettings, close: fecharSettingsModal }] = useDisclosure(false);
 
   // Preenchida no fim do render, onde a navegação já existe.
@@ -194,7 +196,7 @@ export default function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [abrirSettings, alternarSidebar]);
-  const [settingsInitialSection, setSettingsInitialSection] = useState<"mcp" | "tools" | "vault" | undefined>();
+  const [settingsInitialSection, setSettingsInitialSection] = useState<"mcp" | "tools" | "vault" | "projects" | undefined>();
   // Agentes, papéis e ordem mudam nas configurações; o canvas recarrega quando ela fecha.
   const [versaoConfiguracoes, setVersaoConfiguracoes] = useState(0);
   const fecharSettings = () => {
@@ -481,6 +483,8 @@ export default function App() {
   const [setupInicial, setSetupInicial] = useState(false);
   const [appVersion, setAppVersion] = useState<string | null>(releaseNotes?.version ?? null);
   const [updateVersion, setUpdateVersion] = useState<string | null>(null);
+  const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
+  const [storeWarning, setStoreWarning] = useState<string | null>(null);
   const [pendingUpdate, setPendingUpdate] = useState<Update | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -697,6 +701,8 @@ export default function App() {
 
   const verificarAtualizacao = async (isCancelled?: () => boolean) => {
     setCheckingUpdate(true);
+    setUpdateCheckError(null);
+    let updaterError: string | null = null;
     try {
       let instalada = releaseNotes?.version ?? null;
       try {
@@ -712,23 +718,41 @@ export default function App() {
         if (update?.available) {
           setPendingUpdate(update);
           setUpdateVersion(update.version.replace(/^v/, ""));
+          setUpdateCheckError(null);
           return;
         }
         setPendingUpdate(null);
-      } catch {
+      } catch (err) {
+        updaterError = err instanceof Error ? err.message : String(err);
         if (!isCancelled?.()) setPendingUpdate(null);
       }
 
-      if (!instalada) return;
+      if (!instalada) {
+        if (updaterError && !isCancelled?.()) {
+          setUpdateCheckError(`Falha ao verificar atualizações: ${updaterError}`);
+        }
+        return;
+      }
       const response = await fetch(RELEASES_API, { headers: { Accept: "application/vnd.github+json" } });
-      if (!response.ok || isCancelled?.()) return;
+      if (isCancelled?.()) return;
+      if (!response.ok) {
+        const details = updaterError
+          ? `Updater: ${updaterError} | GitHub API: HTTP ${response.status}`
+          : `GitHub API respondeu HTTP ${response.status}`;
+        setUpdateCheckError(`Falha ao verificar atualizações (${details}).`);
+        return;
+      }
       const release = await response.json() as { tag_name?: unknown; draft?: unknown; prerelease?: unknown };
       if (isCancelled?.() || release.draft || release.prerelease || typeof release.tag_name !== "string") return;
       const remota = release.tag_name.replace(/^v/, "");
       if (!/^\d+\.\d+\.\d+$/.test(remota)) return;
       setUpdateVersion(compararVersoes(remota, instalada) > 0 ? remota : null);
-    } catch {
-      // Falhas de rede ou verificação não devem afetar o uso do app.
+      setUpdateCheckError(null);
+    } catch (err) {
+      if (!isCancelled?.()) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setUpdateCheckError(`Falha ao verificar atualizações: ${msg}`);
+      }
     } finally {
       if (!isCancelled?.()) setCheckingUpdate(false);
     }
@@ -742,6 +766,9 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    void invoke<string | null>("get_store_warning")
+      .then((warning) => setStoreWarning(warning ?? null))
+      .catch(() => {});
     void verificarRtk()
       .then(setRtkStatus)
       .catch(() => setRtkStatus({ installed: false, version: null }));
@@ -1472,12 +1499,65 @@ export default function App() {
     return () => { canceled = true; };
   }, [projetoAtual?.root]);
 
+  const spotlightHandlersRef = useRef({
+    abrirProjeto: (projeto: ProjectInfo) => {
+      setSkillEditor(null);
+      if (painelAberto === "thread") setPainelAberto(null);
+      setThreadSelecionadaId(null);
+      void abrir(projeto);
+    },
+    abrirThread: (projeto: ProjectInfo, threadId: string) => {
+      setSkillEditor(null);
+      void abrirThreadDoProjeto(projeto, threadId);
+    },
+    abrirChat: (chat: ChatSession) => {
+      setSkillEditor(null);
+      abrirChat(chat);
+    },
+    abrirSkill: (skill: SkillInfo) => {
+      if (skill.path) editarSkill({ path: skill.path, name: skill.name });
+    },
+  });
+  spotlightHandlersRef.current = {
+    abrirProjeto: (projeto: ProjectInfo) => {
+      setSkillEditor(null);
+      if (painelAberto === "thread") setPainelAberto(null);
+      setThreadSelecionadaId(null);
+      void abrir(projeto);
+    },
+    abrirThread: (projeto: ProjectInfo, threadId: string) => {
+      setSkillEditor(null);
+      void abrirThreadDoProjeto(projeto, threadId);
+    },
+    abrirChat: (chat: ChatSession) => {
+      setSkillEditor(null);
+      abrirChat(chat);
+    },
+    abrirSkill: (skill: SkillInfo) => {
+      if (skill.path) editarSkill({ path: skill.path, name: skill.name });
+    },
+  };
+  const onSpotlightAbrirProjeto = useCallback((projeto: ProjectInfo) => {
+    spotlightHandlersRef.current.abrirProjeto(projeto);
+  }, []);
+  const onSpotlightAbrirThread = useCallback((projeto: ProjectInfo, threadId: string) => {
+    spotlightHandlersRef.current.abrirThread(projeto, threadId);
+  }, []);
+  const onSpotlightAbrirChat = useCallback((chat: ChatSession) => {
+    spotlightHandlersRef.current.abrirChat(chat);
+  }, []);
+  const onSpotlightAbrirSkill = useCallback((skill: SkillInfo) => {
+    spotlightHandlersRef.current.abrirSkill(skill);
+  }, []);
+
   // Sair de qualquer tela cheia antes de navegar pela coluna lateral.
   const sairDasTelas = () => {
     if (settingsAberto) fecharSettings();
     setInboxAtivo(false);
     setWorkflowAtivo(false);
     setSkillsAtivo(false);
+    setSkillEditor(null);
+    setReportArtifactProject(null);
   };
   const linux = plataforma() === "linux";
   const colunaEsquerda = sidebarAberta && preferencias.sidebarSide === "left";
@@ -1497,6 +1577,13 @@ export default function App() {
     chatAtualId,
     projetoAtual,
     threadsPorProjeto,
+    reportArtifactProjectRoot: reportArtifactProject?.root ?? null,
+    onAbrirReportArtifact: (projeto: ProjectInfo) => {
+      sairDasTelas();
+      setSkillEditor(null);
+      setReportArtifactProject(projeto);
+      void abrir(projeto);
+    },
     showCompletedThreads: preferencias.showCompletedThreadsInSidebar,
     threadStatusPorId,
     threadSelecionadaId: painelAberto === "thread" ? threadSelecionadaId : null,
@@ -1557,6 +1644,7 @@ export default function App() {
     },
     onAbrirProjeto: (projeto: ProjectInfo) => {
       sairDasTelas();
+      if (chatOnly) mudarModoChat(false);
       if (painelAberto === "thread") {
         setPainelAberto(null);
         setMaximizado(false);
@@ -1598,6 +1686,44 @@ export default function App() {
 
   return (
     <I18nProvider language={preferencias.language}>
+      {storeWarning && (
+        <>
+          <div
+            role="alert"
+            style={{
+              position: "fixed",
+              top: 0,
+              left: 0,
+              right: 0,
+              zIndex: 10001,
+              background: "#b91c1c",
+              color: "#ffffff",
+              padding: "10px 16px",
+              fontSize: "13px",
+              fontWeight: 600,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "12px",
+              boxShadow: "0 2px 8px rgba(0, 0, 0, 0.35)",
+            }}
+          >
+            <span>
+              Banco de dados indisponível ({storeWarning}). A edição de dados está bloqueada para evitar perda silenciosa. Corrija o acesso a ~/.agork/agork.db e reinicie o aplicativo.
+            </span>
+          </div>
+          <div
+            aria-hidden="true"
+            style={{
+              position: "fixed",
+              inset: 0,
+              zIndex: 10000,
+              background: "rgba(0, 0, 0, 0.18)",
+              cursor: "not-allowed",
+            }}
+          />
+        </>
+      )}
     <ConfirmacaoProvider>
       <SudoPrompt />
     <UpdateModal
@@ -1608,6 +1734,7 @@ export default function App() {
       pendingUpdate={pendingUpdate}
       releaseUrl={RELEASES_PAGE}
       checking={checkingUpdate}
+      checkError={updateCheckError}
       onCheckAgain={() => verificarAtualizacao()}
     />
     <AppShell
@@ -1775,7 +1902,18 @@ export default function App() {
                   }}
                 />
               )}
-              <Box style={{ flex: 1, minHeight: 0, display: !inboxAtivo && !workflowAtivo && !skillsAtivo && !skillEditor ? "flex" : "none", flexDirection: "column" }}>
+              {reportArtifactProject && !inboxAtivo && !workflowAtivo && !skillsAtivo && !skillEditor && (
+                <Suspense fallback={null}>
+                  <Box style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
+                    <ProjectReportDashboard
+                      project={reportArtifactProject}
+                      threads={threadsPorProjeto[reportArtifactProject.root] ?? []}
+                      messages={mensagensPorProjeto[reportArtifactProject.root] ?? []}
+                    />
+                  </Box>
+                </Suspense>
+              )}
+              <Box style={{ flex: 1, minHeight: 0, display: !reportArtifactProject && !inboxAtivo && !workflowAtivo && !skillsAtivo && !skillEditor ? "flex" : "none", flexDirection: "column" }}>
                 <ChatCentral
                   key="main-chat"
                   projetoAtual={chatOnly ? null : projetoAtual}
@@ -1834,6 +1972,14 @@ export default function App() {
         preferences={preferencias}
         onPreferencesChange={setPreferencias}
         projects={projetos.filter((project) => project.kind !== "google-drive")}
+        onEditProject={(project) => {
+          fecharSettings();
+          setProjetoParaEditar(project);
+        }}
+        onNewProject={() => {
+          fecharSettings();
+          abrirNovo();
+        }}
         initialSection={settingsInitialSection}
       />
       </Suspense>
@@ -1851,23 +1997,10 @@ export default function App() {
       mensagensPorProjeto={mensagensPorProjeto}
       chats={chats}
       skills={skillsLista}
-      onAbrirProjeto={(projeto) => {
-        setSkillEditor(null);
-        if (painelAberto === "thread") setPainelAberto(null);
-        setThreadSelecionadaId(null);
-        void abrir(projeto);
-      }}
-      onAbrirThread={(projeto, threadId) => {
-        setSkillEditor(null);
-        void abrirThreadDoProjeto(projeto, threadId);
-      }}
-      onAbrirChat={(chat) => {
-        setSkillEditor(null);
-        abrirChat(chat);
-      }}
-      onAbrirSkill={(skill) => {
-        if (skill.path) editarSkill({ path: skill.path, name: skill.name });
-      }}
+      onAbrirProjeto={onSpotlightAbrirProjeto}
+      onAbrirThread={onSpotlightAbrirThread}
+      onAbrirChat={onSpotlightAbrirChat}
+      onAbrirSkill={onSpotlightAbrirSkill}
     />
     </ConfirmacaoProvider>
     </I18nProvider>

@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import {
   ActionIcon,
@@ -32,6 +33,7 @@ import {
   IconX,
 } from "@tabler/icons-react";
 import {
+  cancelarDevChecks,
   criarWorktreeTarefa,
   detectarDevChecks,
   executarDevChecks,
@@ -247,7 +249,27 @@ export function DevChecksModal({
     setWtBusy(true);
     setError(null);
     try {
-      await removerWorktreeTarefa(projectRoot, wtPath);
+      let force = false;
+      try {
+        const summary = await resumoDiffWorktree(wtPath);
+        if (summary.statusLines.length > 0) {
+          const preview = summary.statusLines.slice(0, 20).join("\n");
+          const extra =
+            summary.statusLines.length > 20
+              ? `\n... (+${summary.statusLines.length - 20} arquivos)`
+              : "";
+          const confirmed = window.confirm(
+            `Esta worktree possui alterações não commitadas que serão apagadas permanentemente:\n\n${preview}${extra}\n\nDeseja remover mesmo assim?`,
+          );
+          if (!confirmed) {
+            return;
+          }
+          force = true;
+        }
+      } catch {
+        // Se não foi possível inspecionar o diff, deixa o backend validar antes de remover.
+      }
+      await removerWorktreeTarefa(projectRoot, wtPath, force);
       await carregarWorktrees();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -288,6 +310,16 @@ export function DevChecksModal({
     if (alvo.length === 0) return;
     setRunning(true);
     setError(null);
+    let unlisten: (() => void) | null = null;
+    try {
+      unlisten = await listen<DevCheckResult>("dev-checks-progress", (event) => {
+        const partial = event.payload;
+        if (!partial?.id) return;
+        setResults((prev) => ({ ...prev, [partial.id]: partial }));
+      });
+    } catch {
+      // Fora do runtime Tauri, o resultado completo ainda chega ao final.
+    }
     try {
       const res = await executarDevChecks(projectRoot, alvo);
       setResults((prev) => {
@@ -298,7 +330,17 @@ export function DevChecksModal({
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
+      unlisten?.();
       setRunning(false);
+    }
+  }
+
+  async function cancelarExecucao() {
+    if (!projectRoot) return;
+    try {
+      await cancelarDevChecks(projectRoot);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -562,6 +604,11 @@ export function DevChecksModal({
             <Button size="xs" variant="subtle" onClick={onClose}>
               {t("Fechar")}
             </Button>
+            {running && (
+              <Button size="xs" color="red" variant="light" onClick={() => void cancelarExecucao()}>
+                {t("Cancelar")}
+              </Button>
+            )}
             <Button
               size="xs"
               leftSection={<IconPlayerPlay size={14} />}

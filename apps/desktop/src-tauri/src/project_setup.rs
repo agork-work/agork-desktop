@@ -91,6 +91,7 @@ fn ler_contextos(store: &Store) -> Result<BTreeMap<String, Contexto>, ErroApp> {
 }
 
 /// Preenche a descrição e as pastas extras guardadas para a raiz do projeto.
+#[allow(dead_code)]
 pub(crate) fn carregar_contexto(store: &Store, projeto: &mut Project) -> Result<(), ErroApp> {
     let contexto = ler_contextos(store)?
         .remove(&projeto.root.display().to_string())
@@ -116,6 +117,7 @@ fn gravar_contexto(store: &Store, projeto: &Project) -> Result<(), ErroApp> {
 }
 
 /// Texto sobre o projeto para os agentes e as pastas extras que eles podem acessar.
+#[allow(dead_code)]
 pub(crate) fn contexto_para_agentes(projeto: &Project) -> (String, Vec<String>) {
     let mut texto = Vec::new();
     if let Some(descricao) = &projeto.description {

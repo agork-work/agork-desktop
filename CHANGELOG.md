@@ -4,7 +4,7 @@ Todas as alterações relevantes do **Agork Desktop** são registradas neste arq
 
 O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill/agork-workflow/SKILL.md`).
 
-## [Não lançado]
+## [v0.6.0] - 2026-12-31
 
 ### Corrigido
 - Formulário de novo projeto com uma só rolagem, botões sempre visíveis e fundo igual em todos os temas (#128).
@@ -15,17 +15,53 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 - Novo setup de projetos em três passos: **Projeto** (nome, descrição, ícone e cor), **Conexão** (perfil do Git, transporte e GitHub) e **Contexto** (pastas e repositórios) (#118, #75).
 - Contexto com várias pastas e com repositórios do GitHub: um, vários ou a organização inteira, clonados com progresso e cancelamento (#118).
 - 76 ícones e 20 cores para representar o projeto (#118).
+- Coluna lateral única no lugar da barra de ícones, com atalho `Ctrl/⌘+B` e controles de janela dedicados (#120).
+- Nova crate `agork-cloud` e seção **Conta Agork** em Settings para login por código no `agork-server`, registro de dispositivo, sincronização de skills ao abrir e sob demanda (com backup local em conflitos), gateway de modelos como provedor selecionável (`agork-cloud`) e fila offline de totais de uso (#114, #115, #116, #117).
+- Tela de **Histórico de execuções** no painel de Workflow consumindo `list_workflow_runs` (#108).
+- Botões **Criar branch**, **Commit** e **Push** integrados ao painel Git (#109).
+- Restauração de backup ZIP (`restore_agork_settings`) e inclusão de workflows, conversas e ambientes no backup exportado (#107).
+- Persistência incremental de conversas/mensagens no SQLite (migração v5) com carregamento paginado e deduplicação de diffs por hash sob demanda (#99, #100).
+- Botão explícito **Modo plano** no chat, substituindo a detecção automática por palavras-chave (#102).
+- Orquestrador de fila, plano por passos e delegação `@agente` no motor `agork-core` (#112).
+- Geração automática do contrato TypeScript de comandos Tauri (`src/generated/tauri-commands.ts`) com verificação `check:contract` (#113).
 
 ### Alterado
-- A coluna lateral mostra um projeto por vez: um seletor no topo (com busca, fixar, propriedades e remover) e, abaixo, o chat e as conversas do projeto. ⌘/Ctrl+1 a 9 trocam de projeto, e o seletor avisa quando outro projeto tem algo pendente ou rodando.
+- A coluna lateral mostra um projeto por vez: um seletor no topo (com busca, fixar, propriedades e remover) e, abaixo, o chat e as conversas do projeto (#130).
 - Menos travamentos ao redimensionar o divisor e durante o streaming do chat: preferências gravadas com atraso e rolagem sem layout síncrono (#126).
-- A barra de ícones deu lugar a uma coluna lateral única: Caixa de entrada, Workflow e Módulos no topo, seletor Chat/Código, e Configurações e versão no rodapé. A coluna continua visível em Workflow e Módulos.
-- Botões de janela separados da navegação: no Linux há minimizar, maximizar e fechar à direita; no macOS o espaço dos botões nativos acompanha a coluna.
-- macOS e Windows: recolher a coluna não cria mais uma faixa no topo; o botão de reabrir fica na linha do cabeçalho, alinhado aos botões nativos.
-- Novo atalho Ctrl/⌘+B para recolher e abrir a coluna (no terminal, Ctrl+B continua indo para o shell).
+- `commands.rs` dividido em 10 módulos por assunto em `src-tauri/src/commands/` e remoção de comandos/wrappers sem uso (#110, #113).
+- Migração automática de workflows legados (`workflow_order`) para workflows salvos no SQLite e remoção de `api/workflow.ts` (#111).
+- Chaves de provedores migradas de `secrets.json` em texto puro para `~/.agork/secrets.enc` criptografado com AES-256-GCM + Argon2id (#106).
+- Snapshot de arquivos alterados agora usa `git status --porcelain` em repositórios Git (#101).
+- Comandos longos (Quality Gate com progresso e cancelamento, worktrees, instalação/scan de skills e listagem de sessões CLI lendo só o início do arquivo) movidos para `spawn_blocking` fora da thread da janela (#97).
+- Otimização de streaming com store externo (`chatStreamStore`), callbacks estáveis na busca global e linha de mensagem memoizada (#98).
+- A barra de ícones deu lugar a uma coluna lateral única; no macOS e Windows, recolher a coluna não cria mais uma faixa no topo e o botão de reabrir fica na linha do cabeçalho, alinhado aos botões nativos (#120).
 
-### Removido
-- Opção de importar projeto (basta adicionar a pasta ao contexto) e **Assumir tema do chat** (#118, #74).
+### Corrigido
+- Teste de servidores MCP HTTP agora realiza conexão real (JSON-RPC `initialize` + fallback SSE) e provedores de API avisam quando MCP HTTP não é suportado (#93).
+- Banner fixo e bloqueio de edição quando o SQLite cai para banco em memória (#94).
+- Erros na verificação de atualização deixam de ser ignorados em silêncio (#95).
+- Remoção de worktree com alterações não commitadas agora lista os arquivos e exige confirmação explícita (#96).
+- Comandos `sudo` executados com a senha em memória agora são exibidos ao usuário (#103).
+- Consultas do painel GitHub agora rodam em paralelo, reportam erros parciais e diferenciam `offline` de `invalid_token` (#104).
+- Marketplace de skills agora consulta fontes em paralelo e informa qual fonte falhou (#105).
+
+## [v0.5.8] - 2026-12-30
+
+### Adicionado
+- Nova seção **Projetos** em **Settings** centralizando foco, tema inline, agentes habilitados (ordenados pelo workflow global), conexão GitHub + Git/SSH por projeto, Vault/Environments por projeto e vínculo de secrets do Vault para MCPs (#72, #77).
+- Nova seção **Profiles** em **Settings** com os perfis `General`, `DevOps` e `Developer` e gerenciamento de skills, plugins e connectors por perfil (#78).
+- Campo **Foco** (`General`, `DevOps`, `Developer`) no Step 1 e conexão de conta GitHub + profile `~/.ssh/config` no Step 3 do wizard de novo projeto (#73, #75).
+- Gestão visual de **Workflow** migrada para canvas interativo horizontal com **React Flow (`@xyflow/react`)**, nós customizados, status em tempo real e conexões drag-and-drop (#79).
+- Injeção automática de `GITHUB_TOKEN` e `GH_TOKEN` do projeto conectado no Agork para agentes e subagentes, eliminando a dependência de `gh auth login` (#80).
+
+### Alterado
+- Opção `Create new folder` renomeada para `Create new project` no wizard de novo projeto (#73).
+- Removido o item `Project settings` do menu de contexto do projeto na barra lateral, centralizando toda configuração em Settings (#76).
+
+### Corrigido
+- Persistência da conexão GitHub ao reiniciar o app, com fallback global, cache de metadados para falhas transitórias de rede e suporte a renovação automática via `refresh_token` (#71).
+- Corrigido crash de renderização ao clicar em **"Assumir tema do chat"** no Step 2 do wizard de novo projeto (#74).
+- Corrigido cálculo da janela de contexto no chat para usar o snapshot do último turno em vez de somar `inputTokens` de múltiplos tool calls.
 
 ## [v0.5.7-beta.1] - 2026-12-28
 

@@ -92,18 +92,44 @@ fn extract_text_from_content(content: &Value) -> String {
 }
 
 fn parse_session_jsonl(path: &Path) -> Vec<ImportedCliMessage> {
+    parse_session_jsonl_limited(path, None, None)
+}
+
+fn parse_session_jsonl_head(path: &Path) -> Vec<ImportedCliMessage> {
+    // Lê apenas o início do arquivo (até 64 KB ou 80 linhas) para montar a lista sem travar.
+    parse_session_jsonl_limited(path, Some(64 * 1024), Some(80))
+}
+
+fn parse_session_jsonl_limited(
+    path: &Path,
+    max_bytes: Option<usize>,
+    max_lines: Option<usize>,
+) -> Vec<ImportedCliMessage> {
     let Ok(file) = fs::File::open(path) else {
         return Vec::new();
     };
     let reader = BufReader::new(file);
     let mut messages = Vec::new();
+    let mut bytes_read = 0usize;
 
-    for line in reader.lines().map_while(Result::ok) {
+    for (idx, line) in reader.lines().map_while(Result::ok).enumerate() {
+        let lines_read = idx + 1;
+        bytes_read += line.len() + 1;
         let trimmed = line.trim();
         if trimmed.is_empty() {
+            if max_bytes.is_some_and(|limit| bytes_read >= limit)
+                || max_lines.is_some_and(|limit| lines_read >= limit)
+            {
+                break;
+            }
             continue;
         }
         let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+            if max_bytes.is_some_and(|limit| bytes_read >= limit)
+                || max_lines.is_some_and(|limit| lines_read >= limit)
+            {
+                break;
+            }
             continue;
         };
 
@@ -125,6 +151,11 @@ fn parse_session_jsonl(path: &Path) -> Vec<ImportedCliMessage> {
                         text,
                     });
                 }
+                if max_bytes.is_some_and(|limit| bytes_read >= limit)
+                    || max_lines.is_some_and(|limit| lines_read >= limit)
+                {
+                    break;
+                }
                 continue;
             }
         }
@@ -144,6 +175,12 @@ fn parse_session_jsonl(path: &Path) -> Vec<ImportedCliMessage> {
                     });
                 }
             }
+        }
+
+        if max_bytes.is_some_and(|limit| bytes_read >= limit)
+            || max_lines.is_some_and(|limit| lines_read >= limit)
+        {
+            break;
         }
     }
 
@@ -177,7 +214,15 @@ fn mtime_ms(path: &Path) -> u64 {
 }
 
 #[tauri::command]
-pub fn list_local_cli_sessions(
+pub async fn list_local_cli_sessions(
+    limit: Option<usize>,
+) -> Result<Vec<LocalCliSessionSummary>, ErroApp> {
+    tauri::async_runtime::spawn_blocking(move || list_local_cli_sessions_sync(limit))
+        .await
+        .map_err(|e| ErroApp::new("local_sessions.list_failed", e.to_string()))?
+}
+
+fn list_local_cli_sessions_sync(
     limit: Option<usize>,
 ) -> Result<Vec<LocalCliSessionSummary>, ErroApp> {
     let Some(home) = home_dir() else {
@@ -211,7 +256,7 @@ pub fn list_local_cli_sessions(
 
     let mut out = Vec::new();
     for (source, path, updated_at_ms) in candidates {
-        let messages = parse_session_jsonl(&path);
+        let messages = parse_session_jsonl_head(&path);
         if messages.is_empty() {
             continue;
         }

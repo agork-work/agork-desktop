@@ -480,6 +480,7 @@ mod tests {
             mcp_servers: Vec::new(),
             env_vars: std::collections::BTreeMap::new(),
             environment_context: None,
+            allow_local_disk_search: false,
             cancel: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -719,7 +720,9 @@ mod tests {
 
     #[test]
     fn argumentos_sem_sessao_nem_papel() {
-        let args = build_args(&pedido(PermissionMode::Plan));
+        let request = pedido(PermissionMode::Plan);
+        let args = build_args(&request);
+        let sistema = agork_core::harness::system_instructions(&request);
         assert_eq!(
             args,
             vec![
@@ -736,7 +739,7 @@ mod tests {
                 "--effort",
                 "medium",
                 "--append-system-prompt",
-                agork_core::harness::BASE_HARNESS_PROMPT,
+                sistema.as_str(),
                 "--permission-mode",
                 "plan",
             ]
@@ -751,10 +754,7 @@ mod tests {
         request.skills = vec![String::from("rust-code-review")];
 
         let args = build_args(&request);
-        let sistema = format!(
-            "{}\n\nVocê é o revisor.\n\nSkills: rust-code-review",
-            agork_core::harness::BASE_HARNESS_PROMPT
-        );
+        let sistema = agork_core::harness::system_instructions(&request);
         assert_eq!(
             args,
             vec![

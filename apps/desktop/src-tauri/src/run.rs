@@ -685,8 +685,10 @@ impl AgorkSubagentDelegate {
             working_dir: self.working_dir.clone(),
             session_id: None,
             mcp_servers: self.mcp_servers.clone(),
-            env_vars: std::collections::BTreeMap::new(),
-            environment_context: None,
+            env_vars: self.resolved_env.env_vars.clone(),
+            environment_context: self.resolved_env.environment_context.clone(),
+            allow_local_disk_search: agork_core::load_project_settings(&self.working_dir)
+                .allow_local_disk_search,
             cancel: Arc::clone(&sub_cancel),
         };
 
@@ -1252,6 +1254,7 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
             event_context: event_context.clone(),
             pending_approval_id,
         };
+        let mut uso_execucao = agork_cloud::UsageAccumulator::default();
         let mut ao_evento = |evento: EngineEvent| {
             match &evento {
                 EngineEvent::TaskUpdated {
@@ -1392,20 +1395,29 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
                 EngineEvent::Agent(AgentEvent::TextDelta(text)) => {
                     event_context.emitir(&app, RunEvent::TextDelta { text: text.clone() }, None)
                 }
-                EngineEvent::Usage { tool, usage: uso } => event_context.emitir(
-                    &app,
-                    RunEvent::Usage {
-                        input_tokens: uso.input_tokens,
-                        output_tokens: uso.output_tokens,
-                        tool: *tool,
-                        mode: if *tool == Tool::OpenCode {
-                            "delta"
-                        } else {
-                            "snapshot"
+                EngineEvent::Usage { tool, usage: uso } => {
+                    // Apenas contadores numéricos são guardados para o envio ao agork-server (#117).
+                    uso_execucao.record(
+                        tool.as_str(),
+                        uso.input_tokens,
+                        uso.output_tokens,
+                        *tool == Tool::OpenCode,
+                    );
+                    event_context.emitir(
+                        &app,
+                        RunEvent::Usage {
+                            input_tokens: uso.input_tokens,
+                            output_tokens: uso.output_tokens,
+                            tool: *tool,
+                            mode: if *tool == Tool::OpenCode {
+                                "delta"
+                            } else {
+                                "snapshot"
+                            },
                         },
-                    },
-                    None,
-                ),
+                        None,
+                    )
+                }
                 _ => {
                     if let Some(evento) = evento_do_historico(&evento) {
                         event_context.emitir(&app, evento, None);
@@ -1423,6 +1435,23 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
             &mut gate,
             cancelar_flag,
             &mut ao_evento,
+        );
+        let totais_de_uso: Vec<(String, String, u64, u64)> = uso_execucao
+            .totals()
+            .into_iter()
+            .map(|(tool, entrada, saida)| {
+                let modelo = agentes
+                    .iter()
+                    .find(|a| a.tool.is_some_and(|t| t.as_str() == tool))
+                    .map(|a| a.model.clone())
+                    .unwrap_or_default();
+                (tool, modelo, entrada, saida)
+            })
+            .collect();
+        crate::cloud::enviar_uso_da_execucao(
+            app.clone(),
+            event_context.run_id.clone(),
+            totais_de_uso,
         );
         registro.status = match &resultado.outcome {
             RunState::Completed => "completed".into(),
@@ -1482,7 +1511,53 @@ fn salvar_registro_run(app: &AppHandle, registro: &agork_store::RunRecord) -> Re
     store.save_run(registro).map_err(|_| ())
 }
 
+/// Em repositórios Git, lê apenas os arquivos alterados/untracked via `git status` (respeitando
+/// `.gitignore`). Em pastas sem Git, faz a leitura completa como fallback (#101).
+fn snapshot_git_dirty_files(root: &PathBuf) -> Option<BTreeMap<String, String>> {
+    if !root.join(".git").exists() {
+        return None;
+    }
+    let out = std::process::Command::new("git")
+        .args(["status", "--porcelain", "-z", "-uall"])
+        .current_dir(root)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let mut result = BTreeMap::new();
+    let bytes = out.stdout;
+    let mut entries = bytes.split(|&b| b == 0).filter(|s| !s.is_empty());
+    while let Some(entry) = entries.next() {
+        if entry.len() < 4 {
+            continue;
+        }
+        let status = &entry[..2];
+        // Em renames/copies (`R`/`C`), o formato `-z` traz o caminho destino seguido do original.
+        let rel_bytes = &entry[3..];
+        if status[0] == b'R' || status[0] == b'C' {
+            let _ = entries.next();
+        }
+        let rel = String::from_utf8_lossy(rel_bytes).replace('\\', "/");
+        if rel.is_empty() {
+            continue;
+        }
+        let full = root.join(&rel);
+        if let Ok(meta) = fs::metadata(&full) {
+            if meta.is_file() && meta.len() <= 1_000_000 {
+                if let Ok(contents) = fs::read_to_string(&full) {
+                    result.insert(rel, contents);
+                }
+            }
+        }
+    }
+    Some(result)
+}
+
 fn snapshot_files(root: &PathBuf) -> BTreeMap<String, String> {
+    if let Some(git_snapshot) = snapshot_git_dirty_files(root) {
+        return git_snapshot;
+    }
     fn visit(root: &PathBuf, folder: &PathBuf, result: &mut BTreeMap<String, String>) {
         let Ok(entries) = fs::read_dir(folder) else {
             return;

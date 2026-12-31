@@ -52,11 +52,16 @@ impl std::fmt::Debug for TauriSudoApprover {
 
 impl SudoApprover for TauriSudoApprover {
     fn request_password(&self, command: &str) -> Option<String> {
-        // Sessão curta: reaproveita a senha já aprovada, mas o comando novo ainda é exibido ao
-        // usuário somente quando a sessão expira.
+        // Sessão curta: reaproveita a senha já aprovada, mas sempre notifica a UI sobre cada comando executado (#103).
         if let Ok(mut s) = sessao().lock() {
             match s.as_ref() {
-                Some((pw, t)) if t.elapsed() < VALIDADE_SESSAO => return Some(pw.to_string()),
+                Some((pw, t)) if t.elapsed() < VALIDADE_SESSAO => {
+                    let _ = self.app.emit(
+                        "sudo-executed",
+                        serde_json::json!({ "command": command, "cached": true }),
+                    );
+                    return Some(pw.to_string());
+                }
                 _ => *s = None,
             }
         }
@@ -76,6 +81,10 @@ impl SudoApprover for TauriSudoApprover {
         if let Ok(mut s) = sessao().lock() {
             *s = Some((Zeroizing::new(pw.clone()), Instant::now()));
         }
+        let _ = self.app.emit(
+            "sudo-executed",
+            serde_json::json!({ "command": command, "cached": false }),
+        );
         Some(pw)
     }
 

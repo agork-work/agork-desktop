@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -16,141 +16,198 @@ const STDOUT_QUEUE_CAPACITY: usize = 128;
 const STDOUT_MAX_LINE_BYTES: usize = 1024 * 1024;
 const STDERR_MAX_BYTES: usize = 256 * 1024;
 
-/// Instala temporariamente os MCPs efetivos no arquivo de workspace do Antigravity CLI e
-/// restaura o estado anterior ao final da execução.
+static ANTIGRAVITY_MCP_CONFIG_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn antigravity_mcp_lock() -> &'static Mutex<()> {
+    ANTIGRAVITY_MCP_CONFIG_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn antigravity_global_config_dir() -> Result<PathBuf, RunError> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            RunError::Protocol(
+                "variável HOME/USERPROFILE não definida; não é possível localizar ~/.gemini/config/mcp_config.json".into(),
+            )
+        })?;
+    Ok(PathBuf::from(home).join(".gemini").join("config"))
+}
+
+/// Instala temporariamente os MCPs efetivos no arquivo global do Antigravity CLI
+/// (`~/.gemini/config/mcp_config.json`) e restaura as entradas anteriores ao final da execução.
 pub struct ScopedAntigravityMcpConfig {
     path: PathBuf,
-    agents_dir: PathBuf,
-    original: Option<Vec<u8>>,
-    created_agents_dir: bool,
-    env_vars: Vec<(String, String)>,
+    config_dir: PathBuf,
+    existed: bool,
+    created_config_dir: bool,
+    previous_entries: Vec<(String, Option<serde_json::Value>)>,
 }
 
 impl ScopedAntigravityMcpConfig {
-    pub fn install(
-        project_root: &Path,
+    pub fn install(servers: &[agork_core::McpServerConfig]) -> Result<Self, RunError> {
+        let config_dir = antigravity_global_config_dir()?;
+        Self::install_in(&config_dir, servers)
+    }
+
+    pub fn install_in(
+        config_dir: &Path,
         servers: &[agork_core::McpServerConfig],
     ) -> Result<Self, RunError> {
-        let agents_dir = project_root.join(".agents");
-        if std::fs::symlink_metadata(&agents_dir)
+        let _lock = antigravity_mcp_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        if std::fs::symlink_metadata(config_dir)
             .is_ok_and(|metadata| metadata.file_type().is_symlink())
         {
             return Err(RunError::Protocol(
-                "a pasta .agents é um link simbólico; não é possível configurar MCPs com segurança"
+                "a pasta de configuração do Antigravity é um link simbólico; não é possível configurar MCPs com segurança"
                     .into(),
             ));
         }
-        let created_agents_dir = !agents_dir.exists();
-        std::fs::create_dir_all(&agents_dir).map_err(RunError::Spawn)?;
-        let path = agents_dir.join("mcp_config.json");
+        let created_config_dir = !config_dir.exists();
+        std::fs::create_dir_all(config_dir).map_err(RunError::Spawn)?;
+        let path = config_dir.join("mcp_config.json");
         if std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_symlink())
         {
-            if created_agents_dir {
-                let _ = std::fs::remove_dir(&agents_dir);
+            if created_config_dir {
+                let _ = std::fs::remove_dir(config_dir);
             }
-            return Err(RunError::Protocol(".agents/mcp_config.json é um link simbólico; não é possível configurar MCPs com segurança".into()));
+            return Err(RunError::Protocol(
+                "mcp_config.json do Antigravity é um link simbólico; não é possível configurar MCPs com segurança"
+                    .into(),
+            ));
         }
         let original = match std::fs::read(&path) {
             Ok(bytes) => Some(bytes),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => {
-                if created_agents_dir {
-                    let _ = std::fs::remove_dir(&agents_dir);
+                if created_config_dir {
+                    let _ = std::fs::remove_dir(config_dir);
                 }
                 return Err(RunError::Spawn(error));
             }
         };
-        let mut guard = Self {
-            path: path.clone(),
-            agents_dir: agents_dir.clone(),
-            original,
-            created_agents_dir,
-            env_vars: Vec::new(),
-        };
-        let mut config = match guard.original.as_deref() {
+        let mut config = match original.as_deref() {
             Some(bytes) => serde_json::from_slice::<serde_json::Value>(bytes).map_err(|error| {
                 RunError::Protocol(format!(
-                    ".agents/mcp_config.json não contém JSON válido: {error}"
+                    "mcp_config.json do Antigravity não contém JSON válido: {error}"
                 ))
             })?,
             None => serde_json::json!({}),
         };
         let object = config.as_object_mut().ok_or_else(|| {
-            RunError::Protocol("a raiz de .agents/mcp_config.json deve ser um objeto JSON".into())
+            RunError::Protocol(
+                "a raiz de mcp_config.json do Antigravity deve ser um objeto JSON".into(),
+            )
         })?;
         let entries = object
             .entry("mcpServers")
             .or_insert_with(|| serde_json::json!({}));
         let entries = entries.as_object_mut().ok_or_else(|| {
             RunError::Protocol(
-                "mcpServers em .agents/mcp_config.json deve ser um objeto JSON".into(),
+                "mcpServers em mcp_config.json do Antigravity deve ser um objeto JSON".into(),
             )
         })?;
+
+        let mut previous_entries = Vec::with_capacity(servers.len());
         for server in servers {
-            let mut env = serde_json::Map::new();
-            for (key, value) in &server.env {
-                let variable = mcp_environment_variable(&server.id, key);
-                guard.env_vars.push((variable.clone(), value.clone()));
-                env.insert(
-                    key.clone(),
-                    serde_json::Value::String(format!("${{{variable}}}")),
-                );
-            }
-            let mut headers = serde_json::Map::new();
-            for (key, value) in &server.headers {
-                let variable = mcp_environment_variable(&server.id, key);
-                guard.env_vars.push((variable.clone(), value.clone()));
-                headers.insert(
-                    key.clone(),
-                    serde_json::Value::String(format!("${{{variable}}}")),
-                );
-            }
             let value = if server.transport == "http" {
-                serde_json::json!({ "serverUrl": server.url, "headers": headers })
+                let mut obj = serde_json::Map::new();
+                if let Some(url) = server.url.as_deref() {
+                    obj.insert("url".into(), serde_json::Value::String(url.to_owned()));
+                }
+                if !server.headers.is_empty() {
+                    let headers = server
+                        .headers
+                        .iter()
+                        .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
+                        .collect::<serde_json::Map<_, _>>();
+                    obj.insert("headers".into(), serde_json::Value::Object(headers));
+                }
+                serde_json::Value::Object(obj)
             } else {
-                serde_json::json!({ "command": server.command, "args": server.args, "env": env })
+                let mut obj = serde_json::Map::new();
+                if let Some(command) = server.command.as_deref() {
+                    obj.insert(
+                        "command".into(),
+                        serde_json::Value::String(command.to_owned()),
+                    );
+                }
+                if !server.args.is_empty() {
+                    obj.insert("args".into(), serde_json::json!(server.args));
+                }
+                if !server.env.is_empty() {
+                    let env = server
+                        .env
+                        .iter()
+                        .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
+                        .collect::<serde_json::Map<_, _>>();
+                    obj.insert("env".into(), serde_json::Value::Object(env));
+                }
+                serde_json::Value::Object(obj)
             };
-            entries.insert(server.name.clone(), value);
+            let prev = entries.insert(server.name.clone(), value);
+            previous_entries.push((server.name.clone(), prev));
         }
+
         let bytes = serde_json::to_vec_pretty(&config)
             .map_err(|error| RunError::Protocol(error.to_string()))?;
         std::fs::write(&path, bytes).map_err(RunError::Spawn)?;
-        Ok(guard)
-    }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
 
-    pub fn environment(&self) -> Vec<(&str, &str)> {
-        self.env_vars
-            .iter()
-            .map(|(key, value)| (key.as_str(), value.as_str()))
-            .collect()
-    }
-}
-
-fn mcp_environment_variable(server_id: &str, key: &str) -> String {
-    format!("AGORK_MCP_{}_{}", server_id, key)
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() {
-                character.to_ascii_uppercase()
-            } else {
-                '_'
-            }
+        Ok(Self {
+            path,
+            config_dir: config_dir.to_path_buf(),
+            existed: original.is_some(),
+            created_config_dir,
+            previous_entries,
         })
-        .collect()
+    }
 }
 
 impl Drop for ScopedAntigravityMcpConfig {
     fn drop(&mut self) {
-        match &self.original {
-            Some(bytes) => {
-                let _ = std::fs::write(&self.path, bytes);
+        let _lock = antigravity_mcp_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        let Ok(bytes) = std::fs::read(&self.path) else {
+            return;
+        };
+        let Ok(mut config) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            return;
+        };
+        if let Some(entries) = config
+            .as_object_mut()
+            .and_then(|obj| obj.get_mut("mcpServers"))
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            for (name, prev) in self.previous_entries.iter().rev() {
+                match prev {
+                    Some(value) => {
+                        entries.insert(name.clone(), value.clone());
+                    }
+                    None => {
+                        entries.remove(name);
+                    }
+                }
             }
-            None => {
+            if !self.existed && entries.is_empty() {
                 let _ = std::fs::remove_file(&self.path);
+                if self.created_config_dir {
+                    let _ = std::fs::remove_dir(&self.config_dir);
+                }
+                return;
             }
         }
-        if self.created_agents_dir {
-            let _ = std::fs::remove_dir(&self.agents_dir);
+        if let Ok(updated) = serde_json::to_vec_pretty(&config) {
+            let _ = std::fs::write(&self.path, updated);
         }
     }
 }
@@ -682,5 +739,86 @@ mod bounded_process_tests {
         cancelador.join().expect("cancelador conclui");
         assert!(matches!(result, Err(RunError::Cancelled)));
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn scoped_antigravity_mcp_grava_env_real_e_restaura_config_existente() {
+        let dir = std::env::temp_dir().join(format!("agork-mcp-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("cria dir temp");
+        let path = dir.join("mcp_config.json");
+        std::fs::write(
+            &path,
+            serde_json::json!({
+                "mcpServers": {
+                    "existente": { "command": "echo", "args": ["ok"] }
+                }
+            })
+            .to_string(),
+        )
+        .expect("grava config inicial");
+
+        let mut env = std::collections::BTreeMap::new();
+        env.insert("JIRA_API_TOKEN".into(), "segredo-real".into());
+        env.insert("JIRA_URL".into(), "https://example.atlassian.net".into());
+        let servers = vec![
+            agork_core::McpServerConfig {
+                id: "jira-1".into(),
+                name: "jira".into(),
+                transport: "stdio".into(),
+                command: Some("uvx".into()),
+                args: vec!["mcp-atlassian".into()],
+                env,
+                url: None,
+                headers: std::collections::BTreeMap::new(),
+                enabled_globally: true,
+                project_roots: Vec::new(),
+            },
+            agork_core::McpServerConfig {
+                id: "remote-1".into(),
+                name: "remote".into(),
+                transport: "http".into(),
+                command: None,
+                args: Vec::new(),
+                env: std::collections::BTreeMap::new(),
+                url: Some("https://mcp.example.com/mcp".into()),
+                headers: std::collections::BTreeMap::from([(
+                    "Authorization".into(),
+                    "Bearer tok".into(),
+                )]),
+                enabled_globally: true,
+                project_roots: Vec::new(),
+            },
+        ];
+
+        {
+            let _guard =
+                ScopedAntigravityMcpConfig::install_in(&dir, &servers).expect("instala mcps");
+            let current: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).expect("le config"))
+                    .expect("json valido");
+            assert_eq!(current["mcpServers"]["existente"]["command"], "echo");
+            assert_eq!(current["mcpServers"]["jira"]["command"], "uvx");
+            assert_eq!(
+                current["mcpServers"]["jira"]["env"]["JIRA_API_TOKEN"],
+                "segredo-real"
+            );
+            assert_eq!(
+                current["mcpServers"]["remote"]["url"],
+                "https://mcp.example.com/mcp"
+            );
+            assert_eq!(
+                current["mcpServers"]["remote"]["headers"]["Authorization"],
+                "Bearer tok"
+            );
+        }
+
+        let restored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("le config restaurada"))
+                .expect("json valido");
+        assert_eq!(restored["mcpServers"]["existente"]["command"], "echo");
+        assert!(restored["mcpServers"].get("jira").is_none());
+        assert!(restored["mcpServers"].get("remote").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

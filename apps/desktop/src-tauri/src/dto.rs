@@ -111,6 +111,8 @@ pub struct ProjectInfoDto {
     #[serde(default)]
     pub appearance: Option<ProjectAppearance>,
     #[serde(default)]
+    pub allow_local_disk_search: bool,
+    #[serde(default)]
     pub description: Option<String>,
     /// Pastas do contexto fora da raiz.
     #[serde(default)]

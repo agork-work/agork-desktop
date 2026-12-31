@@ -51,7 +51,8 @@ export type OpenAiCompatibleProvider =
   | "groq"
   | "cerebras"
   | "muse-spark"
-  | "aws-bedrock";
+  | "aws-bedrock"
+  | "agork-cloud";
 
 export interface OpenAiCompatibleConfig {
   provider: OpenAiCompatibleProvider;

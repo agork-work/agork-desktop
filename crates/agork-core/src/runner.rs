@@ -53,6 +53,9 @@ pub struct RunRequest {
     pub env_vars: BTreeMap<String, String>,
     /// Resumo seguro do ambiente ativo e sua política de segurança (sem valores de segredos).
     pub environment_context: Option<String>,
+    /// Quando `false` (padrão), restringe o agente ao diretório do projeto (`working_dir`),
+    /// proibindo pesquisar no disco local fora dele.
+    pub allow_local_disk_search: bool,
     /// Sinalizado pelo usuário para cancelar a execução. Adaptadores devem verificar e encerrar
     /// o processo filho quando estiver `true`.
     pub cancel: Arc<AtomicBool>,

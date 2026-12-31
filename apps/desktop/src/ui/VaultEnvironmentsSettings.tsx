@@ -101,6 +101,17 @@ function formatError(err: unknown): string {
   return String(err);
 }
 
+function getAwsSsoProfile(env: EnvironmentProfile): string | null {
+  if (env.awsProfile?.trim()) return env.awsProfile.trim();
+  const awsAcc = (env.cloudAccounts ?? []).find(
+    (acc) =>
+      acc.provider === "aws" &&
+      acc.authMode === "sso" &&
+      Boolean(acc.profile?.trim()),
+  );
+  return awsAcc?.profile?.trim() ?? null;
+}
+
 export function VaultEnvironmentsSettings({ projects }: Props) {
   const t = useT();
   const confirmar = useConfirmar();
@@ -188,7 +199,7 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
         const profiles = Array.from(
           new Set(
             cfg.environments
-              .map((e) => e.awsProfile)
+              .map((e) => getAwsSsoProfile(e))
               .filter((p): p is string => Boolean(p)),
           ),
         );
@@ -699,8 +710,10 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                     )}
                   </Stack>
                   <Group gap={6} wrap="nowrap">
-                    {env.awsProfile && (() => {
-                      const st = awsSsoStatuses[env.awsProfile];
+                    {(() => {
+                      const awsProfile = getAwsSsoProfile(env);
+                      if (!awsProfile) return null;
+                      const st = awsSsoStatuses[awsProfile];
                       const active = st?.active === true;
                       return (
                         <Button
@@ -708,13 +721,13 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                           variant="light"
                           color={active ? "green" : "yellow"}
                           leftSection={active ? <IconCheck size={12} /> : undefined}
-                          loading={awsLoginBusy === env.awsProfile}
+                          loading={awsLoginBusy === awsProfile}
                           title={
                             active
                               ? [t("Sessão ativa. Clique para renovar."), st.account && t("Conta {account}", { account: st.account }), st.arn].filter(Boolean).join(" · ")
                               : st?.error || t("Clique para autenticar via AWS SSO")
                           }
-                          onClick={() => void loginAwsSso(env.awsProfile!)}
+                          onClick={() => void loginAwsSso(awsProfile)}
                         >
                           {active ? t("SSO ativo") : t("Login SSO")}
                         </Button>

@@ -100,6 +100,7 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
       "cerebras",
       "muse-spark",
       "aws-bedrock",
+      "agork-cloud",
     ];
     for (const id of known) {
       if (trimmed.startsWith(`${id}/`)) return id;
@@ -481,6 +482,7 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
                       { value: "cerebras", label: "Cerebras" },
                       { value: "muse-spark", label: "Muse Spark (Meta)" },
                       { value: "aws-bedrock", label: "AWS Bedrock (Amazon Nova)" },
+                      { value: "agork-cloud", label: "Gateway Agork (conta)" },
                     ]}
                   />
                   <Text size="xs" c="dimmed" ff="monospace">

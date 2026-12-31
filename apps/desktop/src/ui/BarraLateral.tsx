@@ -12,11 +12,12 @@ import {
   IconMessage,
   IconLayoutSidebarLeftCollapse,
   IconPlus,
+  IconReportAnalytics,
   IconRocket,
   IconRoute,
   IconSearch,
-  IconSettings,
   IconPuzzle,
+  IconSettings,
   IconTrash,
 } from "@tabler/icons-react";
 import type { ProjectInfo } from "../api/types";
@@ -74,6 +75,8 @@ interface Props {
   webAtivo?: boolean;
   onAbrirWeb?: () => void;
   onAbrirProjeto: (projeto: ProjectInfo) => void;
+  reportArtifactProjectRoot?: string | null;
+  onAbrirReportArtifact?: (projeto: ProjectInfo) => void;
   onAbrirThread: (projeto: ProjectInfo, threadId: string) => void;
   onRenomearThread?: (projeto: ProjectInfo, threadId: string, novoTitulo: string) => void;
   onAbrirChat: (chat: ChatSession) => void;
@@ -127,6 +130,8 @@ export function BarraLateral({
   webAtivo: _webAtivo = false,
   onAbrirWeb: _onAbrirWeb,
   onAbrirProjeto,
+  reportArtifactProjectRoot = null,
+  onAbrirReportArtifact,
   onAbrirThread,
   onRenomearThread,
   onAbrirChat,
@@ -550,9 +555,20 @@ export function BarraLateral({
                       type="button"
                       leftSection={<IconMessage size={16} stroke={1.6} />}
                       label={t("Chat do projeto")}
-                      active={!emOutraTela && !threadSelecionadaId}
+                      active={!emOutraTela && !threadSelecionadaId && reportArtifactProjectRoot !== projetoAtual.root}
                       onClick={() => onAbrirProjeto(projetoAtual)}
                     />
+                    {onAbrirReportArtifact && projetoAtual.kind !== "google-drive" && (
+                      <NavLink
+                        className="sidebar-list-item"
+                        component="button"
+                        type="button"
+                        leftSection={<IconReportAnalytics size={16} stroke={1.6} />}
+                        label={t("Report Artifact")}
+                        active={reportArtifactProjectRoot === projetoAtual.root}
+                        onClick={() => onAbrirReportArtifact(projetoAtual)}
+                      />
+                    )}
                     <Text size="xs" fw={600} c="dimmed" px={8} pt={8}>{t("Conversas")}</Text>
                     {threadsDoProjeto.length === 0 && (
                       <Text size="xs" c="dimmed" px={8}>{t("Nenhuma conversa ainda")}</Text>

@@ -42,6 +42,7 @@ export interface ProjectInfo {
   kind?: "local" | "google-drive";
   gitConfig: ProjectGitConfig | null;
   appearance: ProjectAppearance | null;
+  allowLocalDiskSearch?: boolean;
   description?: string | null;
   /** Pastas do contexto fora da raiz. */
   directories?: string[];
@@ -65,6 +66,7 @@ export interface ProjectAppearance {
   icon: string;
   color: string;
   displayName?: string | null;
+  chatTheme?: boolean;
 }
 
 export interface ProjectGitConfig {

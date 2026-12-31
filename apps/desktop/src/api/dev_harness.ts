@@ -36,6 +36,10 @@ export function executarDevChecks(
   return invoke<DevCheckResult[]>("run_project_dev_checks", { projectRoot, checks });
 }
 
+export function cancelarDevChecks(projectRoot: string): Promise<void> {
+  return invoke<void>("cancel_project_dev_checks", { projectRoot });
+}
+
 export interface TaskWorktreeInfo {
   path: string;
   branch: string;
@@ -60,8 +64,12 @@ export function criarWorktreeTarefa(
   return invoke<TaskWorktreeInfo>("create_task_worktree", { projectRoot, branchName });
 }
 
-export function removerWorktreeTarefa(projectRoot: string, worktreePath: string): Promise<void> {
-  return invoke<void>("remove_task_worktree", { projectRoot, worktreePath });
+export function removerWorktreeTarefa(
+  projectRoot: string,
+  worktreePath: string,
+  force = false,
+): Promise<void> {
+  return invoke<void>("remove_task_worktree", { projectRoot, worktreePath, force });
 }
 
 export function resumoDiffWorktree(worktreePath: string): Promise<WorktreeDiffSummary> {

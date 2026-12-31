@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { FileChange, FileEntry, ProjectGitConfig, ProjectInfo } from "./types";
+import type { FileChange, FileEntry, ProjectAppearance, ProjectGitConfig, ProjectInfo } from "./types";
 
 // Projetos recentes que ainda existem no disco, do mais recente para o mais antigo.
 export const listarProjetos = () => invoke<ProjectInfo[]>("list_projects");
@@ -38,6 +38,15 @@ export const salvarProjeto = (input: ProjectSetupInput) =>
   invoke<ProjectSetupResult>("save_project_setup", { input });
 export const cancelarClonagem = () => invoke<void>("cancel_project_setup");
 
+export const salvarConfiguracoesProjeto = (allowLocalDiskSearch: boolean) =>
+  invoke<ProjectInfo>("save_project_settings", { allowLocalDiskSearch });
+
+export const salvarAparenciaProjeto = (appearance: ProjectAppearance | null) =>
+  invoke<ProjectInfo>("save_project_appearance", { appearance });
+
+export const salvarConfiguracaoGitProjeto = (config: ProjectGitConfig | null) =>
+  invoke<ProjectInfo>("save_project_git_config", { config });
+
 // Abre o seletor nativo de pasta; null se o usuário cancelar.
 export const escolherPasta = () => invoke<string | null>("pick_folder");
 
@@ -45,21 +54,11 @@ export const escolherPasta = () => invoke<string | null>("pick_folder");
 export const listarDiretorio = (path: string) =>
   invoke<FileEntry[]>("list_dir", { path });
 
-export const listarImagensDoProjeto = () => invoke<FileEntry[]>("list_project_images");
 export const lerImagemDoProjeto = (path: string) => invoke<number[]>("read_project_image", { path });
 
 export const lerArquivo = (path: string) => invoke<string>("read_file", { path });
 
 export const gravarArquivo = (path: string, content: string) =>
   invoke<void>("write_file", { path, content });
-
-export const criarArquivoProjeto = (directory: string, name: string) =>
-  invoke<string>("create_project_file", { directory, name });
-
-export const excluirItemProjeto = (path: string) =>
-  invoke<void>("delete_project_item", { path });
-
-export const transferirItemProjeto = (source: string, destination: string, moveItem: boolean) =>
-  invoke<string>("transfer_project_item", { source, destination, moveItem });
 
 export const restaurarArquivos = (changes: FileChange[]) => invoke<void>("restore_files", { changes });

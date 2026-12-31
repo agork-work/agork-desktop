@@ -183,10 +183,20 @@ pub async fn backup_agork_settings(
         return Ok(None);
     };
 
-    let (agents_json, projects_json, roles_json, mcp_json) = {
+    let (
+        agents_json,
+        projects_json,
+        roles_json,
+        mcp_json,
+        workflows_json,
+        conversations_json,
+        environments_json,
+    ) = {
         let store = bloquear(&state.store)?;
         let agents = store.list_agents().map_err(erro_interno)?;
         let roles = store.roles().map_err(erro_interno)?;
+        let workflows = store.list_workflows().map_err(erro_interno)?;
+        let conversations = store.list_conversations(None).map_err(erro_interno)?;
         let projects_raw = store
             .setting(CHAVE_RECENTES)
             .map_err(erro_interno)?
@@ -195,11 +205,26 @@ pub async fn backup_agork_settings(
             .setting(CHAVE_MCP_SERVERS)
             .map_err(erro_interno)?
             .unwrap_or_else(|| "[]".to_string());
+
+        let mut env_map = std::collections::BTreeMap::new();
+        if let Ok(proj_list) = serde_json::from_str::<Vec<serde_json::Value>>(&projects_raw) {
+            for item in proj_list {
+                if let Some(root) = item.get("root").and_then(serde_json::Value::as_str) {
+                    if let Ok(envs) = store.project_environments(root) {
+                        env_map.insert(root.to_string(), envs);
+                    }
+                }
+            }
+        }
+
         (
             serde_json::to_vec_pretty(&agents).map_err(erro_interno)?,
             projects_raw.into_bytes(),
             serde_json::to_vec_pretty(&roles).map_err(erro_interno)?,
             mcp_raw.into_bytes(),
+            serde_json::to_vec_pretty(&workflows).map_err(erro_interno)?,
+            serde_json::to_vec_pretty(&conversations).map_err(erro_interno)?,
+            serde_json::to_vec_pretty(&env_map).map_err(erro_interno)?,
         )
     };
 
@@ -239,6 +264,9 @@ pub async fn backup_agork_settings(
             "agents.json",
             "projects.json",
             "roles.json",
+            "workflows.json",
+            "conversations.json",
+            "environments.json",
             "providers.json",
             "vault.json",
             "mcp.json",
@@ -252,6 +280,9 @@ pub async fn backup_agork_settings(
         ("agents.json", agents_json),
         ("projects.json", projects_json),
         ("roles.json", roles_json),
+        ("workflows.json", workflows_json),
+        ("conversations.json", conversations_json),
+        ("environments.json", environments_json),
         ("providers.json", providers_json),
         ("vault.json", vault_json),
         ("mcp.json", mcp_json),
@@ -260,6 +291,134 @@ pub async fn backup_agork_settings(
 
     fs::write(&dest_path, archive).map_err(erro_interno)?;
     Ok(Some(dest_path.to_string_lossy().to_string()))
+}
+
+fn parse_zip_archive(bytes: &[u8]) -> Result<std::collections::BTreeMap<String, Vec<u8>>, ErroApp> {
+    let mut entries = std::collections::BTreeMap::new();
+    let mut offset = 0usize;
+    while offset + 30 <= bytes.len() {
+        let sig = u32::from_le_bytes([
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ]);
+        if sig != 0x0403_4b50 {
+            break;
+        }
+        let compression = u16::from_le_bytes([bytes[offset + 8], bytes[offset + 9]]);
+        if compression != 0 {
+            return Err(ErroApp::new(
+                "backup.unsupported_compression",
+                "Apenas arquivos ZIP sem compressão gerados pelo Agork são suportados.",
+            ));
+        }
+        let comp_size = u32::from_le_bytes([
+            bytes[offset + 18],
+            bytes[offset + 19],
+            bytes[offset + 20],
+            bytes[offset + 21],
+        ]) as usize;
+        let name_len = u16::from_le_bytes([bytes[offset + 26], bytes[offset + 27]]) as usize;
+        let extra_len = u16::from_le_bytes([bytes[offset + 28], bytes[offset + 29]]) as usize;
+        let name_start = offset + 30;
+        let data_start = name_start + name_len + extra_len;
+        let data_end = data_start + comp_size;
+        if data_end > bytes.len() {
+            return Err(ErroApp::new(
+                "backup.corrupted",
+                "Arquivo de backup ZIP truncado ou corrompido.",
+            ));
+        }
+        let name = String::from_utf8_lossy(&bytes[name_start..name_start + name_len]).to_string();
+        entries.insert(name, bytes[data_start..data_end].to_vec());
+        offset = data_end;
+    }
+    Ok(entries)
+}
+
+#[tauri::command]
+pub async fn restore_agork_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, ErroApp> {
+    state.ensure_writable_store()?;
+    let source: Option<PathBuf> = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .add_filter("ZIP Archive", &["zip"])
+            .blocking_pick_file()
+            .and_then(|fp| fp.into_path().ok())
+    })
+    .await
+    .map_err(erro_interno)?;
+
+    let Some(source_path) = source else {
+        return Ok(None);
+    };
+    let bytes = fs::read(&source_path).map_err(erro_interno)?;
+    let entries = parse_zip_archive(&bytes)?;
+
+    let store = bloquear(&state.store)?;
+    let mut restored_parts: Vec<&'static str> = Vec::new();
+
+    if let Some(raw) = entries.get("agents.json") {
+        let agents: Vec<agork_core::Agent> = serde_json::from_slice(raw).map_err(erro_interno)?;
+        for agent in agents {
+            store.save_agent(&agent).map_err(erro_interno)?;
+        }
+        restored_parts.push("agentes");
+    }
+    if let Some(raw) = entries.get("workflows.json") {
+        let workflows: Vec<agork_core::Workflow> =
+            serde_json::from_slice(raw).map_err(erro_interno)?;
+        for wf in workflows {
+            store.save_workflow(&wf).map_err(erro_interno)?;
+        }
+        restored_parts.push("workflows");
+    }
+    if let Some(raw) = entries.get("roles.json") {
+        let roles: Vec<agork_core::Role> = serde_json::from_slice(raw).map_err(erro_interno)?;
+        store.set_roles(&roles).map_err(erro_interno)?;
+        restored_parts.push("papéis");
+    }
+    if let Some(raw) = entries.get("projects.json") {
+        let text = String::from_utf8(raw.clone()).map_err(erro_interno)?;
+        store
+            .set_setting(CHAVE_RECENTES, &text)
+            .map_err(erro_interno)?;
+        restored_parts.push("projetos");
+    }
+    if let Some(raw) = entries.get("mcp.json") {
+        let text = String::from_utf8(raw.clone()).map_err(erro_interno)?;
+        store
+            .set_setting(CHAVE_MCP_SERVERS, &text)
+            .map_err(erro_interno)?;
+        restored_parts.push("MCPs");
+    }
+    if let Some(raw) = entries.get("environments.json") {
+        let env_map: std::collections::BTreeMap<String, agork_core::ProjectEnvironments> =
+            serde_json::from_slice(raw).map_err(erro_interno)?;
+        for (root, envs) in env_map {
+            store
+                .set_project_environments(&root, &envs)
+                .map_err(erro_interno)?;
+        }
+        restored_parts.push("ambientes");
+    }
+    if let Some(raw) = entries.get("conversations.json") {
+        let convs: Vec<agork_store::ConversationRecord> =
+            serde_json::from_slice(raw).map_err(erro_interno)?;
+        for conv in convs {
+            store.upsert_conversation(&conv).map_err(erro_interno)?;
+        }
+        restored_parts.push("conversas");
+    }
+
+    Ok(Some(format!(
+        "Backup restaurado com sucesso ({}).",
+        restored_parts.join(", ")
+    )))
 }
 
 #[tauri::command]

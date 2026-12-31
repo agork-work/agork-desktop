@@ -55,6 +55,7 @@ import {
   IconMessageCircle,
 } from "@tabler/icons-react";
 import { ToolActivityCard } from "./ToolActivityCard";
+import { hasMarkdownSyntax } from "./composerMarkdown";
 import { DevelopmentProgressCard, summarizeLatestDevelopmentBatch } from "./DevelopmentProgressCard";
 import {
   analyzeContextUsage,
@@ -683,6 +684,22 @@ interface AtividadeThreadSnapshot {
 
 const atividadePorThread = new Map<string, AtividadeThreadSnapshot>();
 
+const ChatMessageRow = memo(function ChatMessageRow({
+  id,
+  role,
+  children,
+}: {
+  id: string;
+  role: ChatMessage["role"];
+  children: ReactNode;
+}) {
+  return (
+    <Paper component="blockquote" id={id} className={`chat-message chat-message--${role}`}>
+      {children}
+    </Paper>
+  );
+});
+
 export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOriginMessages, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, tasks = [], keepToolActivityInChat = true, splitAberto = false, onAlternarSplit, branchAtual = null, onAbrirGit, sidebarAberta = true, onExpandirSidebar, maximizado = false, onAlternarMaximizado, onFechar }: Props) {
   const t = useT();
   const confirmar = useConfirmar();
@@ -746,6 +763,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
   const [feedback, setFeedback] = useState("");
   const [deciding, setDeciding] = useState(false);
   const [modoPorPassos, setModoPorPassos] = useState(false);
+  const [modoPlano, setModoPlano] = useState(false);
   const [stepPlan, setStepPlan] = useState<StepPlanExecution | null>(null);
   const stepPlanRef = useRef<StepPlanExecution | null>(null);
   stepPlanRef.current = stepPlan;
@@ -792,15 +810,22 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
       return;
     }
     let ativo = true;
-    getProjectEnvironments(projetoAtual.root)
-      .then((envs) => {
-        if (ativo) setProjectEnvs(envs);
-      })
-      .catch(() => {
-        if (ativo) setProjectEnvs(null);
-      });
+    const carregarEnvs = () => {
+      getProjectEnvironments(projetoAtual.root)
+        .then((envs) => {
+          if (ativo) setProjectEnvs(envs);
+        })
+        .catch(() => {
+          if (ativo) setProjectEnvs(null);
+        });
+    };
+    carregarEnvs();
+    window.addEventListener("agork:environments-changed", carregarEnvs);
+    window.addEventListener("agork:agents-updated", carregarEnvs);
     return () => {
       ativo = false;
+      window.removeEventListener("agork:environments-changed", carregarEnvs);
+      window.removeEventListener("agork:agents-updated", carregarEnvs);
     };
   }, [chatOnly, projetoAtual?.root]);
   const [taskTitle, setTaskTitle] = useState("");
@@ -1564,11 +1589,22 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
           if (idx < 0 || current[idx]?.role !== "assistant") return current;
           const alvo = current[idx];
           const anterior = alvo.usage ?? { inputTokens: 0, outputTokens: 0 };
+          // `inputTokens` representa o tamanho da janela de contexto no passo atual (não soma cumulativa
+          // de múltiplos tool calls). Quando o resumo final (`total`) chega após deltas por turno,
+          // preservamos o último snapshot de contexto para evitar somatório inflado de sub-turnos.
+          const nextInputTokens =
+            event.mode === "delta"
+              ? (event.inputTokens > 0 ? event.inputTokens : anterior.inputTokens)
+              : (anterior.inputTokens > 0 ? anterior.inputTokens : event.inputTokens);
+          const nextOutputTokens =
+            event.mode === "delta"
+              ? anterior.outputTokens + event.outputTokens
+              : Math.max(anterior.outputTokens, event.outputTokens);
           return current.map((item, i) => i === idx ? {
             ...item,
             usage: {
-              inputTokens: event.mode === "delta" ? anterior.inputTokens + event.inputTokens : event.inputTokens,
-              outputTokens: event.mode === "delta" ? anterior.outputTokens + event.outputTokens : event.outputTokens,
+              inputTokens: nextInputTokens,
+              outputTokens: nextOutputTokens,
             },
           } : item);
         });
@@ -2043,11 +2079,61 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
         (_match, prefix: string) => `${prefix}[[agent:${agent.id}]]`,
       );
     }
+    const appendFormattedPlainText = (target: DocumentFragment, plain: string) => {
+      const lines = plain.split("\n");
+      lines.forEach((line, lineIdx) => {
+        if (lineIdx > 0) target.append(document.createTextNode("\n"));
+        if (!line) return;
+
+        const headingMatch = line.match(/^(#{1,6}\s+)(.*)$/);
+        if (headingMatch) {
+          const span = document.createElement("span");
+          span.className = "chat-composer-heading";
+          span.textContent = line;
+          target.append(span);
+          return;
+        }
+
+        const quoteMatch = line.match(/^(>\s?)(.*)$/);
+        if (quoteMatch) {
+          const span = document.createElement("span");
+          span.className = "chat-composer-quote";
+          span.textContent = line;
+          target.append(span);
+          return;
+        }
+
+        let rest = line;
+        const listMatch = line.match(/^(\s*(?:[-*+]|\d+\.)\s+)(.*)$/);
+        if (listMatch) {
+          const marker = document.createElement("span");
+          marker.className = "chat-composer-list-marker";
+          marker.textContent = listMatch[1];
+          target.append(marker);
+          rest = listMatch[2];
+        }
+
+        const inlineRe = /(\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g;
+        let lastInline = 0;
+        for (const m of rest.matchAll(inlineRe)) {
+          const idx = m.index ?? 0;
+          if (idx > lastInline) target.append(document.createTextNode(rest.slice(lastInline, idx)));
+          const token = m[0];
+          const span = document.createElement("span");
+          span.className = token.startsWith("**") ? "chat-composer-bold" : "chat-composer-italic";
+          span.textContent = token;
+          target.append(span);
+          lastInline = idx + token.length;
+        }
+        if (lastInline < rest.length) target.append(document.createTextNode(rest.slice(lastInline)));
+      });
+    };
+
     const tokenRegex = /```[\s\S]*?```|`[^`\n]+`|\[\[agent:([^\]]+)\]\]/g;
     let ultimo = 0;
     for (const match of valorRenderizado.matchAll(tokenRegex)) {
       const index = match.index ?? 0;
-      if (index > ultimo) fragment.append(document.createTextNode(valorRenderizado.slice(ultimo, index)));
+      if (index > ultimo) appendFormattedPlainText(fragment, valorRenderizado.slice(ultimo, index));
       const full = match[0];
       if (full.startsWith("```") && full.endsWith("```") && full.length >= 6) {
         const block = document.createElement("span");
@@ -2072,7 +2158,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
       }
       ultimo = index + full.length;
     }
-    if (ultimo < valorRenderizado.length) fragment.append(document.createTextNode(valorRenderizado.slice(ultimo)));
+    if (ultimo < valorRenderizado.length) appendFormattedPlainText(fragment, valorRenderizado.slice(ultimo));
     return fragment;
   };
 
@@ -2087,13 +2173,20 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
 
   const pasteImages = async (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const imageItems = Array.from(event.clipboardData.items).filter((item) => item.kind === "file" && item.type.startsWith("image/"));
-    if (!imageItems.length) return;
+    if (!imageItems.length) {
+      const plain = event.clipboardData.getData("text/plain");
+      if (!plain) return;
+      event.preventDefault();
+      const textToInsert = plain.replace(/\r\n?/g, "\n");
+      document.execCommand("insertText", false, textToInsert);
+      atualizarDraftComposer();
+      return;
+    }
     event.preventDefault();
     const pastedText = event.clipboardData.getData("text/plain");
     if (pastedText) {
-      const selection = window.getSelection();
-      const cursor = selection?.anchorOffset ?? draftRef.current.length;
-      atualizarDraft((current) => `${current.slice(0, cursor)}${pastedText}${current.slice(cursor)}`, true);
+      document.execCommand("insertText", false, pastedText.replace(/\r\n?/g, "\n"));
+      atualizarDraftComposer();
     }
     try {
       const added: string[] = [];
@@ -2426,10 +2519,8 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
     const anexos = override ? [...(override.attachments ?? [])] : [...files];
     const request = [text, anexos.length ? `\n\n${t("Arquivos anexados:")}\n${anexos.map((file) => `- ${file}`).join("\n")}` : ""].join("").trim();
     const usarModoPorPassos = modoPorPassos && !chatOnly && !parentThreadId && !override?.direct;
-    // Perguntas e comandos operacionais respondem diretamente sem travar em aprovação de plano;
-    // o fluxo de aprovação de plano só entra quando o usuário pedir explicitamente.
-    const pediuPlano = /\b(?:plano|planej\w*|proposta|especific\w*|arquitet\w*)\b/i.test(text);
-    const usarPlano = !usarModoPorPassos && !override?.direct && !chatOnly && pediuPlano;
+    // O modo plano só é ativado explicitamente pelo botão "Modo plano" (#102).
+    const usarPlano = modoPlano && !usarModoPorPassos && !override?.direct && !chatOnly;
     const promptExecucao = usarModoPorPassos ? montarPromptPlanejamentoPorPassos(request) : request;
     const threadId = parentThreadId ?? crypto.randomUUID();
     const runId = crypto.randomUUID();
@@ -3073,7 +3164,10 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                             onClick={() => {
                               if (!projetoAtual?.root) return;
                               void setActiveEnvironment(env.id, projetoAtual.root)
-                                .then(() => setProjectEnvs((cur) => (cur ? { ...cur, activeId: env.id } : cur)))
+                                .then(() => {
+                                  setProjectEnvs((cur) => (cur ? { ...cur, activeId: env.id } : cur));
+                                  window.dispatchEvent(new Event("agork:environments-changed"));
+                                })
                                 .catch(() => {});
                             }}
                           >
@@ -3308,7 +3402,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                 </Tooltip>
               );
               return (
-              <Paper component="blockquote" key={index} id={`chat-msg-${message.id ?? index}`} className={`chat-message chat-message--${message.role}`}>
+              <ChatMessageRow key={message.id ?? index} id={`chat-msg-${message.id ?? index}`} role={message.role}>
                 <Box className="chat-message__body">
                   <Group className="chat-message__row" align="flex-start" gap={8} wrap="nowrap" w="100%">
                     <Box className="chat-message__avatar" pt={2}>
@@ -3565,7 +3659,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                   {aberta && <Button size="compact-xs" variant="subtle" leftSection={<IconArrowBackUp size={14} />} onClick={() => { setThreadRespostaId(thread.id); composerRef.current?.focus(); }}>{t("Responder nesta thread")}</Button>}
                 </Group>}
                 </Box>
-              </Paper>
+              </ChatMessageRow>
               );
                   })}
                 </>
@@ -3891,8 +3985,8 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
             onInput={() => {
               atualizarDraftComposer();
               const hasAgentMention = agents.some((agent) => new RegExp(`(?:^|\\s)@${agent.name.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&")}(?=$|\\s|[,!?;:.])`, "i").test(draftRef.current));
-              const hasCodeSyntax = draftRef.current.includes("`") || Boolean(composerRef.current?.querySelector(".chat-composer-inline-code, .chat-composer-codeblock"));
-              if (hasAgentMention || hasCodeSyntax) {
+              const hasFormattedNodes = Boolean(composerRef.current?.querySelector(".chat-composer-inline-code, .chat-composer-codeblock, .chat-composer-heading, .chat-composer-quote, .chat-composer-list-marker, .chat-composer-bold, .chat-composer-italic"));
+              if (hasAgentMention || hasMarkdownSyntax(draftRef.current) || hasFormattedNodes) {
                 solicitarRenderComposer();
               }
             }}
@@ -3997,18 +4091,44 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                 </Menu.Dropdown>
               </Menu>
               {!chatOnly && !threadViewId && (
-                <Tooltip label={t("Planeja nesta thread e cria uma nova thread limpa para cada passo")} withArrow>
-                  <Button
-                    size="compact-xs"
-                    variant={modoPorPassos ? "light" : "subtle"}
-                    color={modoPorPassos ? "blue" : "gray"}
-                    leftSection={<IconListCheck size={14} />}
-                    onClick={() => setModoPorPassos((current) => !current)}
-                    disabled={!projetoAtual}
-                  >
-                    {t("Por passos")}
-                  </Button>
-                </Tooltip>
+                <>
+                  <Tooltip label={t("Ativa o fluxo de planejamento e aprovação antes de executar")} withArrow>
+                    <Button
+                      size="compact-xs"
+                      variant={modoPlano ? "light" : "subtle"}
+                      color={modoPlano ? "violet" : "gray"}
+                      leftSection={<IconListCheck size={14} />}
+                      onClick={() => {
+                        setModoPlano((current) => {
+                          const next = !current;
+                          if (next) setModoPorPassos(false);
+                          return next;
+                        });
+                      }}
+                      disabled={!projetoAtual}
+                    >
+                      {t("Modo plano")}
+                    </Button>
+                  </Tooltip>
+                  <Tooltip label={t("Planeja nesta thread e cria uma nova thread limpa para cada passo")} withArrow>
+                    <Button
+                      size="compact-xs"
+                      variant={modoPorPassos ? "light" : "subtle"}
+                      color={modoPorPassos ? "blue" : "gray"}
+                      leftSection={<IconListCheck size={14} />}
+                      onClick={() => {
+                        setModoPorPassos((current) => {
+                          const next = !current;
+                          if (next) setModoPlano(false);
+                          return next;
+                        });
+                      }}
+                      disabled={!projetoAtual}
+                    >
+                      {t("Por passos")}
+                    </Button>
+                  </Tooltip>
+                </>
               )}
               <Text size="xs" c="dimmed">{threadRespostaId ? `${t("Respondendo na thread")} · ${t("@ arquivos · / skills")}` : t("@ arquivos · / skills")}</Text>
             </Group>

@@ -53,6 +53,23 @@ impl AppState {
             aviso_banco,
         })
     }
+
+    /// Bloqueia operações de escrita quando o banco caiu para memória.
+    pub fn ensure_writable_store(&self) -> Result<(), ErroApp> {
+        if let Some(aviso) = &self.aviso_banco {
+            return Err(ErroApp::new(
+                "store.read_only",
+                format!("Edição bloqueada: {aviso}"),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Retorna o aviso caso o banco em disco não tenha aberto e o app esteja usando banco em memória.
+#[tauri::command]
+pub fn get_store_warning(state: tauri::State<'_, AppState>) -> Option<String> {
+    state.aviso_banco.clone()
 }
 
 /// Abre o banco em disco; em caso de falha, cai para um banco em memória e devolve o motivo.

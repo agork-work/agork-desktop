@@ -188,8 +188,14 @@ export const verificarDeviceFlowGitHub = (clientId: string, deviceCode: string, 
   invoke<GitHubDeviceFlowPoll>("github_app_poll_device_flow", { clientId, deviceCode, projectPath: projectPath?.trim() || null });
 export const desconectarGitHubApp = (projectPath?: string | null) =>
   invoke<void>("github_app_disconnect", { projectPath: projectPath?.trim() || null });
-export const criarGitHubAppNoNavegador = () =>
-  invoke<{ clientId: string; appUrl: string | null }>("github_app_create_via_manifest");
+export const listarContasGh = () => invoke<string[]>("gh_list_accounts");
+export const obterContaGhProjeto = (projectPath?: string | null) =>
+  invoke<string | null>("gh_get_project_account", { projectPath: projectPath?.trim() || null });
+export const salvarContaGhProjeto = (projectPath: string | null, account: string | null) =>
+  invoke<string | null>("gh_set_project_account", {
+    projectPath: projectPath?.trim() || null,
+    account: account?.trim() || null,
+  });
 // Sem `repo`, os comandos atuam na raiz do projeto.
 const repoPath = (repo?: string) => (repo && repo !== "." ? repo : null);
 export const carregarStatusDoRepositorio = (repo?: string) =>

@@ -6,6 +6,9 @@ import {
   carregarHistoricoRepositorio,
   carregarPainelGitHub,
   carregarStatusDoRepositorio,
+  commitarAlteracoesGit,
+  criarBranchGit,
+  enviarPushGit,
   desconectarGitHubApp,
   listarSubRepositoriosGit,
   statusGitHubApp,
@@ -73,6 +76,58 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
   const [error, setError] = useState<string | null>(null);
   const [githubStatus, setGithubStatus] = useState<GitHubAppStatus | null>(null);
   const [githubModalOpened, setGithubModalOpened] = useState(false);
+  const [gitActionBusy, setGitActionBusy] = useState(false);
+  const [gitActionNotice, setGitActionNotice] = useState<string | null>(null);
+  const [gitActionError, setGitActionError] = useState<string | null>(null);
+
+  const handleCreateBranch = async () => {
+    const name = window.prompt(t("Nome da nova branch:"));
+    if (!name?.trim()) return;
+    setGitActionBusy(true);
+    setGitActionError(null);
+    setGitActionNotice(null);
+    try {
+      const res = await criarBranchGit(name.trim());
+      setGitActionNotice(res.message || `Branch '${name.trim()}' criada.`);
+      await refreshAll();
+    } catch (e) {
+      setGitActionError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setGitActionBusy(false);
+    }
+  };
+
+  const handleCommit = async () => {
+    const message = window.prompt(t("Mensagem do commit:"));
+    if (!message?.trim()) return;
+    setGitActionBusy(true);
+    setGitActionError(null);
+    setGitActionNotice(null);
+    try {
+      const res = await commitarAlteracoesGit(message.trim());
+      setGitActionNotice(res.message || t("Commit criado com sucesso."));
+      await refreshAll();
+    } catch (e) {
+      setGitActionError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setGitActionBusy(false);
+    }
+  };
+
+  const handlePush = async () => {
+    setGitActionBusy(true);
+    setGitActionError(null);
+    setGitActionNotice(null);
+    try {
+      const res = await enviarPushGit();
+      setGitActionNotice(res.message || t("Push enviado para o remoto."));
+      await refreshAll();
+    } catch (e) {
+      setGitActionError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setGitActionBusy(false);
+    }
+  };
 
   const refreshAll = useCallback(async (repoPath?: string) => {
     const targetPath = repoPath ?? selectedSubRepo;
@@ -293,6 +348,28 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
                 {t("Criar PR com IA")}
               </Button>
             </Stack>
+          )}
+          <Divider my="xs" />
+          <Group gap={6} wrap="wrap">
+            <Button size="compact-xs" variant="light" loading={gitActionBusy} onClick={() => void handleCreateBranch()}>
+              {t("Criar branch")}
+            </Button>
+            <Button size="compact-xs" variant="light" loading={gitActionBusy} onClick={() => void handleCommit()}>
+              {t("Commit")}
+            </Button>
+            <Button size="compact-xs" variant="light" loading={gitActionBusy} onClick={() => void handlePush()}>
+              {t("Push")}
+            </Button>
+          </Group>
+          {gitActionNotice && (
+            <Alert mt="xs" color="green" variant="light" withCloseButton onClose={() => setGitActionNotice(null)}>
+              {gitActionNotice}
+            </Alert>
+          )}
+          {gitActionError && (
+            <Alert mt="xs" color="red" variant="light" withCloseButton onClose={() => setGitActionError(null)}>
+              {gitActionError}
+            </Alert>
           )}
         </Paper>
       </Box>

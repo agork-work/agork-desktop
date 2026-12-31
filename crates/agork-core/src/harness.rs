@@ -513,10 +513,29 @@ fn truncate_output(text: &str, max_chars: usize) -> String {
     format!("...[saída truncada]...\n{tail}")
 }
 
-/// Monta o bloco de instruções de sistema (harness base + ambiente + papel + skills, sem duplicação).
+/// Monta o bloco de instruções de sistema (harness base + escopo de diretório + ambiente + papel + skills, sem duplicação).
 pub fn system_instructions(request: &RunRequest) -> String {
-    let mut parts = Vec::with_capacity(4);
+    let mut parts = Vec::with_capacity(5);
     parts.push(BASE_HARNESS_PROMPT.to_string());
+
+    let project_root = request.working_dir.display();
+    if request.allow_local_disk_search {
+        parts.push(format!(
+            "## Acesso ao disco local\n\
+            O diretório principal deste projeto é `{project_root}`.\n\
+            A pesquisa no disco local fora do diretório do projeto está habilitada nas configurações deste projeto, \
+            mas só deve ser usada quando o usuário solicitar explicitamente."
+        ));
+    } else {
+        parts.push(format!(
+            "## Restrição de diretório do projeto\n\
+            Você está estritamente restrito ao diretório deste projeto: `{project_root}`.\n\
+            - NÃO pesquise, liste, leia, inspecione ou execute comandos que acessem arquivos ou diretórios fora de `{project_root}` no disco local \
+            (por exemplo, `..`, `/`, `~`, `$HOME`, outros projetos ou pastas do sistema), exceto arquivos temporários explicitamente anexados nesta conversa.\n\
+            - Se o usuário pedir algo que exija pesquisar no disco local fora do projeto, não execute a busca: informe que o projeto está restrito ao seu diretório \
+            e oriente o usuário a habilitar a opção \"Permitir pesquisa no disco local\" nas configurações do projeto."
+        ));
+    }
 
     if let Some(env_ctx) = request.environment_context.as_deref() {
         let trimmed = env_ctx.trim();
@@ -576,6 +595,7 @@ mod tests {
             mcp_servers: Vec::new(),
             env_vars: std::collections::BTreeMap::new(),
             environment_context: None,
+            allow_local_disk_search: false,
             cancel: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -584,7 +604,16 @@ mod tests {
     fn system_instructions_sempre_inclui_harness_base_compacto() {
         let req = sample_request();
         let sys = system_instructions(&req);
-        assert_eq!(sys, BASE_HARNESS_PROMPT);
+        assert!(sys.starts_with(BASE_HARNESS_PROMPT));
+        assert!(sys.contains("## Restrição de diretório do projeto"));
+        assert!(sys.contains("/tmp/proj"));
+
+        let mut req_allowed = sample_request();
+        req_allowed.allow_local_disk_search = true;
+        let sys_allowed = system_instructions(&req_allowed);
+        assert!(sys_allowed.starts_with(BASE_HARNESS_PROMPT));
+        assert!(sys_allowed.contains("## Acesso ao disco local"));
+        assert!(!sys_allowed.contains("## Restrição de diretório do projeto"));
     }
 
     #[test]

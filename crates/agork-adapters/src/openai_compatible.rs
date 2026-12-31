@@ -53,6 +53,8 @@ pub const KNOWN_PROVIDERS: &[(&str, &str)] = &[
         "aws-bedrock",
         "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1",
     ),
+    // Gateway de modelos do agork-server (#116). A URL real é gravada ao conectar a conta.
+    ("agork-cloud", "https://agork-server.invalid/v1"),
 ];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
