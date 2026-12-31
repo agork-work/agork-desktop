@@ -17,6 +17,7 @@ export interface InboxItem {
   threadId: string;
   agentName?: string;
   approvalId?: string;
+  runId?: string;
   steps?: PlannedStep[];
   changedFiles?: string[];
   feedback?: string;

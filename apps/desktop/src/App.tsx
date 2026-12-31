@@ -631,21 +631,35 @@ export default function App() {
         return;
       }
       if (payload.kind === "done") {
+        const doneRunId = payload.runId;
         setTarefasAguardandoLiberacao(false);
-        setPlanoPendente(null);
-        setApprovalIdPendente(null);
-        window.dispatchEvent(new CustomEvent("agork:approval-state", { detail: null }));
-        setInboxItems((atual) =>
-          atual.map((item) =>
-            item.status === "pending" && item.kind === "workflow-approval"
+        // Só limpa a aprovação pendente se pertencer à execução que terminou (#86).
+        setInboxItems((atual) => {
+          const matchingApproval = atual.find(
+            (item) =>
+              item.status === "pending" &&
+              item.kind === "workflow-approval" &&
+              (!doneRunId || !item.runId || item.runId === doneRunId),
+          );
+          if (matchingApproval) {
+            setPlanoPendente(null);
+            setApprovalIdPendente(null);
+            window.dispatchEvent(new CustomEvent("agork:approval-state", { detail: null }));
+          }
+          return atual.map((item) =>
+            item.status === "pending" &&
+            item.kind === "workflow-approval" &&
+            (!doneRunId || !item.runId || item.runId === doneRunId)
               ? { ...item, status: "completed", read: true, updatedAt: Date.now() }
               : item,
-          ),
-        );
+          );
+        });
         const finalStatus = payload.status === "completed" ? "completed" : payload.status === "cancelled" ? "cancelled" : "failed";
         setExecucoesAgentes((atual) =>
           atual.map((item) =>
-            item.status === "running" ? { ...item, status: finalStatus, finishedAt: Date.now() } : item,
+            item.status === "running" && (!doneRunId || !("runId" in item) || (item as { runId?: string }).runId === doneRunId)
+              ? { ...item, status: finalStatus, finishedAt: Date.now() }
+              : item,
           ),
         );
         return;

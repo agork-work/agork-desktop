@@ -231,7 +231,6 @@ fn main() {
             agork_desktop::aws_sso::aws_eks_detect_and_configure,
             agork_desktop::aws_sso::do_list_contexts,
             agork_desktop::aws_sso::kube_list_contexts,
-            agork_desktop::aws_sso::kube_use_context,
         ])
         .build(tauri::generate_context!());
 
@@ -242,5 +241,12 @@ fn main() {
             std::process::exit(1);
         }
     };
-    aplicativo.run(|_, _| {});
+    aplicativo.run(|_, event| {
+        if matches!(
+            event,
+            tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }
+        ) {
+            agork_desktop::dev_harness::stop_all_dev_servers();
+        }
+    });
 }

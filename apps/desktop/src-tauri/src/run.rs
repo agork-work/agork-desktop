@@ -477,24 +477,35 @@ impl AgorkSubagentDelegate {
         item: &SubagentTaskRequest,
     ) -> Result<String, RunError> {
         let wt_id = SUBAGENT_RUN_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let wt_path = std::env::temp_dir().join(format!("agork-wt-{wt_id}"));
-        let created = std::process::Command::new("git")
+        let unique = uuid::Uuid::new_v4().simple().to_string();
+        let wt_path = std::env::temp_dir().join(format!("agork-wt-{wt_id}-{}", &unique[..8]));
+        let create_out = std::process::Command::new("git")
             .arg("-C")
             .arg(&self.working_dir)
             .args(["worktree", "add", "--detach"])
             .arg(&wt_path)
             .arg("HEAD")
-            .output()
-            .is_ok_and(|out| out.status.success());
+            .output();
 
+        let created = create_out.as_ref().is_ok_and(|out| out.status.success());
         if !created {
-            return self.delegate_internal(
-                parent_role_or_name,
-                &item.agent_ref,
-                &item.task,
-                item.context.as_deref(),
-                false,
-            );
+            let reason = match create_out {
+                Ok(out) => String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                Err(err) => err.to_string(),
+            };
+            // Nunca executa na pasta principal sem isolamento quando a worktree falha (#90).
+            return Err(RunError::Failed {
+                code: None,
+                stderr: format!(
+                    "Não foi possível criar worktree isolada para o subagente '{}': {}",
+                    item.agent_ref,
+                    if reason.is_empty() {
+                        "erro desconhecido ao criar worktree Git".to_string()
+                    } else {
+                        reason
+                    }
+                ),
+            });
         }
 
         let isolated = AgorkSubagentDelegate {
@@ -1201,13 +1212,21 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
             return;
         }
         let before = snapshot_files(&pasta_de_trabalho);
+        let todos_agentes: Vec<Agent> = app
+            .state::<AppState>()
+            .store
+            .lock()
+            .ok()
+            .and_then(|store| store.list_agents().ok())
+            .filter(|list| !list.is_empty())
+            .unwrap_or_else(|| agentes.clone());
         let parent_map: HashMap<String, String> = app
             .state::<AppState>()
             .store
             .lock()
             .ok()
             .map(|store| {
-                agentes
+                todos_agentes
                     .iter()
                     .filter_map(|a| {
                         store
@@ -1220,9 +1239,10 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
                     .collect()
             })
             .unwrap_or_default();
+        // Passa todos os agentes disponíveis ao delegador sem colocá-los no workflow (#91).
         let subagent_delegate: Arc<dyn SubagentDelegate> = Arc::new(AgorkSubagentDelegate {
             app: app.clone(),
-            agentes: agentes.clone(),
+            agentes: todos_agentes,
             parent_map,
             working_dir: pasta_de_trabalho.clone(),
             mcp_servers: mcp_servers.clone(),

@@ -829,6 +829,13 @@ pub fn start_project_dev_server(
         c
     };
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Inicia o dev server em um grupo de processos próprio para encerrar toda a árvore (#88).
+        cmd.process_group(0);
+    }
+
     let mut child = cmd
         .current_dir(&root)
         .stdout(Stdio::piped())
@@ -884,14 +891,40 @@ pub fn start_project_dev_server(
     })
 }
 
+fn kill_process_tree(child: &mut Child) {
+    let pid = child.id();
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-9", &format!("-{pid}")])
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Encerra todos os dev servers ativos (chamado ao fechar o app, #88).
+pub fn stop_all_dev_servers() {
+    if let Ok(mut map) = dev_servers().lock() {
+        for (_, mut entry) in map.drain() {
+            kill_process_tree(&mut entry.child);
+        }
+    }
+}
+
 #[tauri::command]
 pub fn stop_project_dev_server(project_root: String) -> Result<(), ErroApp> {
     let mut map = dev_servers()
         .lock()
         .map_err(|_| ErroApp::new("dev_harness.lock", "erro interno ao parar dev server"))?;
     if let Some(mut entry) = map.remove(project_root.trim()) {
-        let _ = entry.child.kill();
-        let _ = entry.child.wait();
+        kill_process_tree(&mut entry.child);
     }
     Ok(())
 }

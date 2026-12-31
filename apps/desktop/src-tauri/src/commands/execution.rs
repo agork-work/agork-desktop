@@ -16,6 +16,7 @@ pub fn start_run(
     run_id: Option<String>,
     editor_mode: bool,
     editor_workspace_root: Option<String>,
+    worktree_path: Option<String>,
 ) -> Result<(), ErroApp> {
     let mut pedido = request.trim().to_string();
     if pedido.is_empty() {
@@ -60,7 +61,23 @@ pub fn start_run(
             "marque um agente com @ ou defina o agente padrão do chat em Configurações > Agentes",
         ));
     }
-    let raiz = if let Some(workspace_root) = editor_workspace_root {
+    let raiz = if let Some(wt_root) = worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        // Executa diretamente na worktree da thread quando informada (#89).
+        let caminho = PathBuf::from(wt_root)
+            .canonicalize()
+            .map_err(erro_interno)?;
+        if !caminho.is_dir() {
+            return Err(ErroApp::new(
+                "run.worktree_invalid",
+                "a worktree informada para a thread não existe",
+            ));
+        }
+        caminho
+    } else if let Some(workspace_root) = editor_workspace_root {
         let caminho = PathBuf::from(workspace_root)
             .canonicalize()
             .map_err(erro_interno)?;

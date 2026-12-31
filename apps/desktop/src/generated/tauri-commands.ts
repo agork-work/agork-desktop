@@ -83,7 +83,6 @@ export const TAURI_COMMANDS = [
   "install_marketplace_skill",
   "install_skills_from_repo",
   "kube_list_contexts",
-  "kube_use_context",
   "list_agents",
   "list_chat_images",
   "list_default_skills",

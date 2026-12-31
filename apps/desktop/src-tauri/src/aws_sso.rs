@@ -657,38 +657,7 @@ pub fn kube_list_contexts() -> Vec<String> {
         .collect()
 }
 
-/// Ativa um contexto do Kubernetes (`kubectl config use-context <context>`).
-#[tauri::command]
-pub fn kube_use_context(context: String) -> Result<String, ErroApp> {
-    let ctx = context.trim();
-    if ctx.is_empty() {
-        return Err(ErroApp::new(
-            "kube.empty_context",
-            "informe um contexto Kubernetes",
-        ));
-    }
-    let out = cli_command("kubectl")
-        .args(["config", "use-context", ctx])
-        .output()
-        .map_err(|e| {
-            ErroApp::new(
-                "kube.cli_missing",
-                format!("não foi possível executar `kubectl`: {e}"),
-            )
-        })?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(ErroApp::new(
-            "kube.use_context_failed",
-            if stderr.is_empty() {
-                format!("falha ao ativar contexto Kubernetes '{ctx}'")
-            } else {
-                stderr
-            },
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
+// `kube_use_context` foi removido (#92) para nunca alterar o contexto kubectl global do host.
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

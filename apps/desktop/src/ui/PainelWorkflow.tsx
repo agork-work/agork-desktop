@@ -268,6 +268,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
   const [lastAgentId, setLastAgentId] = useState<string | null>(null);
   const [expandedBubble, setExpandedBubble] = useState<{ title: string; text: string } | null>(null);
   const testCancelledRef = useRef(false);
+  const activeTestRunIdRef = useRef<string | null>(null);
   const agentsRef = useRef<Agent[]>(agents);
   agentsRef.current = agents;
 
@@ -707,9 +708,6 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
   const executarTesteFluxo = async (continuar = false) => {
     const prompt = testPrompt.trim();
     if (!prompt || testing) return;
-    if (!continuar) {
-      await cancelarExecucao().catch(() => {});
-    }
     const targetContinue = continuar && lastAgentId ? agents.find((a) => a.id === lastAgentId) : null;
     const startAgents = targetContinue
       ? [targetContinue]
@@ -768,7 +766,10 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
 
   const pararTesteFluxo = async () => {
     testCancelledRef.current = true;
-    await cancelarExecucao().catch(() => {});
+    const activeRunId = activeTestRunIdRef.current;
+    if (activeRunId) {
+      await cancelarExecucao(activeRunId).catch(() => {});
+    }
     setTesting(false);
   };
 

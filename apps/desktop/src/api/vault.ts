@@ -146,8 +146,7 @@ export const awsEksDetectAndConfigure = (
   });
 export const doListContexts = () => invoke<string[]>("do_list_contexts");
 export const kubeListContexts = () => invoke<string[]>("kube_list_contexts");
-export const kubeUseContext = (context: string) =>
-  invoke<string>("kube_use_context", { context });
+// `kube_use_context` removido (#92) para manter o isolamento de kubeconfig por ambiente.
 export const cloudSsoStatus = (account: CloudAccount) =>
   invoke<CloudAuthStatus>("cloud_sso_status", { account });
 export const cloudSsoLogin = (account: CloudAccount) =>

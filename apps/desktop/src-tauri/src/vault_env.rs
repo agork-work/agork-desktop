@@ -141,14 +141,8 @@ pub fn set_active_environment(
     let mut current = get_project_environments(project_root.clone(), state.clone())?;
     current.active_id = active_id;
     let saved = save_project_environments(project_root, current, state)?;
-    if let Some(kube_ctx) = saved
-        .active()
-        .and_then(|env| env.kube_context.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let _ = crate::aws_sso::kube_use_context(kube_ctx.to_string());
-    }
+    // Nunca altera o contexto Kubernetes global do computador (#92); o kubeconfig isolado é
+    // injetado apenas no processo do agente.
     Ok(saved)
 }
 
@@ -755,7 +749,7 @@ pub fn resolve_run_environment(
     }
     if let Some(kube_ctx) = default_kube_context {
         if !env_vars.contains_key("KUBECONFIG") {
-            let _ = crate::aws_sso::kube_use_context(kube_ctx.clone());
+            // Isolamento: não altera o contexto global do kubectl do host (#92).
         }
         env_vars
             .entry("KUBE_CONTEXT".to_string())

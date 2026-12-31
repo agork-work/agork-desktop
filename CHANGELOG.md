@@ -37,6 +37,14 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 - A barra de ícones deu lugar a uma coluna lateral única; no macOS e Windows, recolher a coluna não cria mais uma faixa no topo e o botão de reabrir fica na linha do cabeçalho, alinhado aos botões nativos (#120).
 
 ### Corrigido
+- Removido ouvinte duplicado de `agork:inbox-decision` que executava o passo 1 duas vezes ao aprovar plano por passos na Caixa de entrada (#85).
+- Evento `done` agora filtra aprovações pendentes e execuções por `runId`, evitando apagar a aprovação de outra execução ativa (#86).
+- Botão **Parar** em `ChatCentral` e `PainelWorkflow` agora envia `runId` ao `cancel_run`, evitando cancelar execuções de outras conversas/projetos (#87).
+- Dev server agora inicia em grupo de processos próprio e encerra toda a árvore ao parar e ao fechar o app (#88).
+- `start_run` agora aceita `worktreePath` para executar threads com worktree diretamente na pasta da worktree (#89).
+- Subagentes paralelos agora usam identificador único na worktree e retornam erro em vez de rodar sem isolamento na pasta principal quando a criação falha (#90).
+- Subagentes nativos agora são oferecidos também na conversa comum sem adicioná-los ao workflow (#91).
+- Ativar ambiente não altera mais o contexto Kubernetes global do computador; comando `kube_use_context` removido (#92).
 - Teste de servidores MCP HTTP agora realiza conexão real (JSON-RPC `initialize` + fallback SSE) e provedores de API avisam quando MCP HTTP não é suportado (#93).
 - Banner fixo e bloqueio de edição quando o SQLite cai para banco em memória (#94).
 - Erros na verificação de atualização deixam de ser ignorados em silêncio (#95).
