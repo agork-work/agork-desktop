@@ -1,5 +1,6 @@
 import { ActionIcon, Badge, Box, Stack, Text, Tooltip } from "@mantine/core";
-import { IconCheck, IconChevronDown, IconChevronRight, IconCircleCheckFilled, IconCopy } from "@tabler/icons-react";
+import { useT } from "./i18n";
+import { IconAlertCircleFilled, IconCheck, IconChevronDown, IconChevronRight, IconCircleCheckFilled, IconCopy } from "@tabler/icons-react";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import type { ToolActivityItem } from "./chat-types";
@@ -29,14 +30,15 @@ function shortLabel(tool: ToolActivityItem, projectRoot?: string): string {
 }
 
 function CopyButton({ value }: { value: string }) {
+  const t = useT();
   const [copied, setCopied] = useState(false);
   return (
-    <Tooltip label={copied ? "Copiado" : "Copiar"} withArrow position="left">
+    <Tooltip label={copied ? t("Copiado") : t("Copiar")} withArrow position="left">
       <ActionIcon
         size="xs"
         variant="subtle"
         color={copied ? "teal" : "gray"}
-        aria-label="Copiar"
+        aria-label={t("Copiar")}
         onClick={(event) => {
           event.stopPropagation();
           void navigator.clipboard.writeText(value).then(() => {
@@ -92,7 +94,7 @@ export function ToolActivityCard({ tools, projectRoot, t }: Props) {
         <Box style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
           {activeTool ? (
             <>
-              <Text size="xs" fw={500} c="dimmed">Executando</Text>
+              <Text size="xs" fw={500} c="dimmed">{t("Executando")}</Text>
               <Text size="xs" fw={600} c="var(--mantine-color-text)">{shortLabel(activeTool, projectRoot)}</Text>
               {elapsedMs > 0 && (
                 <Text size="xs" c="dimmed" style={{ fontVariantNumeric: "tabular-nums" }}>
@@ -114,7 +116,9 @@ export function ToolActivityCard({ tools, projectRoot, t }: Props) {
         </Box>
         <Box style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
           {!activeTool && tools.length > 0 && (
-            <IconCircleCheckFilled size={16} color="var(--mantine-color-green-5)" aria-label={t("Concluído")} />
+            tools.some((tool) => tool.status === "failed")
+              ? <IconAlertCircleFilled size={16} color="var(--mantine-color-red-6)" aria-label={t("Falhou")} />
+              : <IconCircleCheckFilled size={16} color="var(--mantine-color-green-5)" aria-label={t("Concluído")} />
           )}
           {cardOpen ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
         </Box>
@@ -169,8 +173,8 @@ export function ToolActivityCard({ tools, projectRoot, t }: Props) {
                       textAlign: "left",
                     }}
                   >
-                    <Text size="xs" c="dimmed" fw={500} style={{ flexShrink: 0 }}>
-                      {isRunning ? "Executando" : "Executou"}
+                    <Text size="xs" c={tool.status === "failed" ? "red" : "dimmed"} fw={500} style={{ flexShrink: 0 }}>
+                      {isRunning ? t("Executando") : tool.status === "failed" ? t("Falhou") : t("Executou")}
                     </Text>
                     <Text
                       size="xs"
@@ -205,7 +209,7 @@ export function ToolActivityCard({ tools, projectRoot, t }: Props) {
                           flexShrink: 0,
                         }}
                       >
-                        abrir
+                        {t("abrir")}
                       </Box>
                     )}
                   </Box>

@@ -7,7 +7,7 @@ import {
   type ImportedCliSession,
   type LocalCliSessionSummary,
 } from "../api/sessions";
-import { useT } from "./i18n";
+import { useLanguage, useT } from "./i18n";
 
 interface Props {
   opened: boolean;
@@ -17,6 +17,7 @@ interface Props {
 
 export function ImportLocalSessionModal({ opened, onClose, onImport }: Props) {
   const t = useT();
+  const idioma = useLanguage();
   const [sessions, setSessions] = useState<LocalCliSessionSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [importingPath, setImportingPath] = useState<string | null>(null);
@@ -122,7 +123,7 @@ export function ImportLocalSessionModal({ opened, onClose, onImport }: Props) {
                       <Text size="xs" c="dimmed">
                         {item.messageCount} {item.messageCount === 1 ? t("mensagem") : t("mensagens")}
                         {item.updatedAtMs
-                          ? ` · ${new Date(item.updatedAtMs).toLocaleString()}`
+                          ? ` · ${new Date(item.updatedAtMs).toLocaleString(idioma)}`
                           : ""}
                       </Text>
                     </Stack>

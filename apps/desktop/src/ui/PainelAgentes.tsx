@@ -135,7 +135,7 @@ export function PainelAgentes({ runs, tasks = [], onClearFinished }: Props) {
                 </Badge>
               </Group>
             </Group>
-            <Progress value={weightedPercent} size="sm" radius="xl" animated={hasRunning} color={weightedPercent >= 100 ? "green" : "blue"} />
+            <Progress aria-label={t("Progresso geral")} value={weightedPercent} size="sm" radius="xl" animated={hasRunning} color={weightedPercent >= 100 ? "green" : "blue"} />
             <Text size="xs" c="dimmed">
               {completedSteps} {t("de")} {totalSteps} {t("etapas concluídas")}
               {inProgressSteps > 0 ? ` · ${inProgressSteps} ${t("em andamento")}` : ""}

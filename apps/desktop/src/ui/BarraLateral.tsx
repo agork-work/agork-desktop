@@ -27,6 +27,7 @@ import {
 import type { ProjectInfo } from "../api/types";
 import type { SkillInfo } from "../api/skills";
 import { useT } from "./i18n";
+import { useConfirmar } from "./Confirmacao";
 import type { ChatSession } from "./chat-types";
 import type { InboxItem } from "./inbox-types";
 
@@ -129,6 +130,7 @@ export function BarraLateral({
   onAvancar,
 }: Props) {
   const t = useT();
+  const confirmar = useConfirmar();
   const [abertos, setAbertos] = useState<Record<string, boolean>>({});
   const [projetoHover, setProjetoHover] = useState<string | null>(null);
   const [menuProjetoAberto, setMenuProjetoAberto] = useState<string | null>(null);
@@ -209,7 +211,7 @@ export function BarraLateral({
             <IconArrowRight size={16} />
           </ActionIcon>
         </Tooltip>
-        <Tooltip label={`${t("Buscar mensagens")} (Ctrl+K)`} position="bottom">
+        <Tooltip label={t("{valor} (Ctrl+K)", { valor: t("Buscar mensagens") })} position="bottom">
           <ActionIcon variant="subtle" color="gray" size="sm" onClick={() => spotlight.open()} aria-label={t("Buscar mensagens")}>
             <IconSearch size={16} />
           </ActionIcon>
@@ -265,9 +267,8 @@ export function BarraLateral({
               <NavLink
                 className="sidebar-list-item"
                 leftSection={<IconPlus size={17} />}
-                label={t("New")}
+                label={t(skillsAtivo ? "Nova skill" : modoChatAtivo ? "Novo chat" : "Novo projeto")}
                 onClick={onAdicionar}
-                aria-label={t("New")}
               />
             </Tooltip>
           )}
@@ -385,11 +386,11 @@ export function BarraLateral({
                 const tituloLimpo = (chat.title || "").replace(/(?:^|\s)@[^\s]+/g, " ").replace(/\s+/g, " ").trim() || t("Novo chat");
                 const nomeAgente = chat.messages.find((m) => m.role === "assistant" && m.name)?.name;
                 const qtdMensagens = chat.messages.length;
-                const textoQtd = qtdMensagens === 1 ? "1 mensagem" : `${qtdMensagens} mensagens`;
+                const textoQtd = `${qtdMensagens} ${t(qtdMensagens === 1 ? "mensagem" : "mensagens")}`;
                 const subtitulo = nomeAgente ? `${nomeAgente} · ${textoQtd}` : textoQtd;
                 return (
+                <Box key={chat.id} className="sidebar-item">
                 <NavLink
-                  key={chat.id}
                   className="sidebar-list-item"
                   label={
                     <Text size="sm" truncate="end" title={tituloLimpo}>
@@ -403,8 +404,8 @@ export function BarraLateral({
                   }
                   active={chatAtualId === chat.id}
                   onClick={() => onAbrirChat(chat)}
-                  rightSection={
-                    <Box onClick={(event) => event.stopPropagation()}>
+                />
+                    <Box className="sidebar-item-menu">
                       <Menu position="bottom-end" withinPortal>
                         <Menu.Target>
                           <ActionIcon
@@ -420,15 +421,16 @@ export function BarraLateral({
                           <Menu.Item
                             color="red"
                             leftSection={<IconTrash size={14} />}
-                            onClick={() => onExcluirChat(chat)}
+                            onClick={() => void (async () => {
+                              if (await confirmar({ titulo: t("Excluir chat?"), texto: t("As mensagens de \"{nome}\" serão apagadas. Não dá para desfazer.", { nome: tituloLimpo }), acao: t("Excluir") })) onExcluirChat(chat);
+                            })()}
                           >
                             {t("Excluir chat")}
                           </Menu.Item>
                         </Menu.Dropdown>
                       </Menu>
                     </Box>
-                  }
-                />
+                </Box>
                 );
               })
             : (
@@ -498,11 +500,14 @@ export function BarraLateral({
                 const emHover = projetoHover === projeto.root;
                 return (
                   <Stack key={projeto.root} gap={1}>
+                  <Box
+                    className="sidebar-item"
+                    onMouseEnter={() => setProjetoHover(projeto.root)}
+                    onMouseLeave={() => setProjetoHover((atual) => (atual === projeto.root ? null : atual))}
+                  >
                   <NavLink
                     className="sidebar-list-item"
                     disableRightSectionRotation
-                    onMouseEnter={() => setProjetoHover(projeto.root)}
-                    onMouseLeave={() => setProjetoHover((atual) => (atual === projeto.root ? null : atual))}
                     leftSection={
                       <ProjectIcon
                         size={17}
@@ -518,8 +523,15 @@ export function BarraLateral({
                       onAbrirProjeto(projeto);
                     }}
                     rightSection={
-                      emHover || menuProjetoAberto === projeto.root ? (
-                        <Box onClick={(event) => event.stopPropagation()}>
+                      fixado && !emHover && menuProjetoAberto !== projeto.root ? (
+                          <IconPinnedFilled size={12} color="var(--mantine-color-blue-6)" />
+                        ) : undefined
+                    }
+                  />
+                        <Box
+                          className="sidebar-item-actions sidebar-item-menu"
+                          data-visible={emHover || menuProjetoAberto === projeto.root || undefined}
+                        >
                           <Menu
                             position="bottom-end"
                             withinPortal
@@ -555,18 +567,16 @@ export function BarraLateral({
                               <Menu.Item
                                 color="red"
                                 leftSection={<IconTrash size={14} />}
-                                onClick={() => onExcluirProjeto(projeto)}
+                                onClick={() => void (async () => {
+                                  if (await confirmar({ titulo: t("Remover projeto da lista?"), texto: t("\"{nome}\" sai da lista do Agork. Os arquivos da pasta continuam no computador.", { nome: projeto.appearance?.displayName || projeto.name }), acao: t("Remover") })) onExcluirProjeto(projeto);
+                                })()}
                               >
-                                {t("Excluir projeto")}
+                                {t("Remover da lista")}
                               </Menu.Item>
                             </Menu.Dropdown>
                           </Menu>
                         </Box>
-                      ) : fixado ? (
-                        <IconPinnedFilled size={12} color="var(--mantine-color-blue-6)" />
-                      ) : null
-                    }
-                  />
+                  </Box>
                   {temThreads && expandido && (
                     <Stack gap={1}>
                     {threadsVisiveis.map((thread) => {
@@ -579,6 +589,13 @@ export function BarraLateral({
                         key={thread.id}
                         className="sidebar-list-item"
                         style={{ paddingLeft: 37 }}
+                        component={editandoThread ? "div" : "button"}
+                        onKeyDown={(event: React.KeyboardEvent) => {
+                          if (event.key !== "F2" || editandoThread || !onRenomearThread) return;
+                          event.preventDefault();
+                          setThreadEmEdicao({ root: projeto.root, id: thread.id });
+                          setTituloThreadEdicao(thread.title);
+                        }}
                         label={
                           editandoThread ? (
                             <input
@@ -643,7 +660,8 @@ export function BarraLateral({
                           ) : (
                             <Tooltip label={t("Em progresso")} withinPortal>
                               <span
-                                aria-label="Em progresso"
+                                role="img"
+                                aria-label={t("Em progresso")}
                                 style={{
                                   display: "inline-block",
                                   width: 8,

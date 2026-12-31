@@ -44,6 +44,7 @@ export function McpServersSettings({ projects }: { projects: ProjectInfo[] }) {
   const [envText, setEnvText] = useState("{}");
   const [headersText, setHeadersText] = useState("{}");
   const [busy, setBusy] = useState(false);
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testNotice, setTestNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -129,6 +130,7 @@ export function McpServersSettings({ projects }: { projects: ProjectInfo[] }) {
   };
 
   const removeServer = async (id: string) => {
+    setConfirmRemoveId(null);
     setBusy(true);
     setError(null);
     setSavedNotice(false);
@@ -179,7 +181,7 @@ export function McpServersSettings({ projects }: { projects: ProjectInfo[] }) {
       )}
       {savedNotice && (
         <Alert color="green" variant="light" withCloseButton onClose={() => setSavedNotice(false)}>
-          Servidor MCP salvo com sucesso.
+          {t("Servidor MCP salvo com sucesso.")}
         </Alert>
       )}
       {testNotice && (
@@ -213,7 +215,7 @@ export function McpServersSettings({ projects }: { projects: ProjectInfo[] }) {
                       {server.enabledGlobally
                         ? t("Global")
                         : server.projectRoots.length
-                          ? t("{count} projects", { count: server.projectRoots.length })
+                          ? t(server.projectRoots.length === 1 ? "{count} project" : "{count} projects", { count: server.projectRoots.length })
                           : t("Disabled")}
                     </Badge>
                   </Group>
@@ -231,27 +233,38 @@ export function McpServersSettings({ projects }: { projects: ProjectInfo[] }) {
                     loading={testingId === server.id}
                     onClick={() => void testServer(server)}
                   >
-                    Conectar / Testar
+                    {t("Conectar / Testar")}
                   </Button>
                   <Button
                     size="compact-xs"
                     variant="subtle"
                     onClick={() => startEdit(server)}
                   >
-                    Editar
+                    {t("Editar")}
                   </Button>
-                  <Tooltip label={t("Remove server")}>
+                  {confirmRemoveId === server.id ? (
+                    <Button
+                      size="compact-xs"
+                      color="red"
+                      disabled={busy}
+                      autoFocus
+                      onBlur={() => setConfirmRemoveId(null)}
+                      onClick={() => void removeServer(server.id)}
+                    >
+                      {t("Remover servidor?")}
+                    </Button>
+                  ) : <Tooltip label={t("Remove server")}>
                     <ActionIcon
                       size="sm"
                       color="red"
                       variant="subtle"
                       disabled={busy}
-                      onClick={() => void removeServer(server.id)}
+                      onClick={() => setConfirmRemoveId(server.id)}
                       aria-label={t("Remove server")}
                     >
                       <IconTrash size={14} />
                     </ActionIcon>
-                  </Tooltip>
+                  </Tooltip>}
                 </Group>
               </Group>
             </Paper>
@@ -266,13 +279,13 @@ export function McpServersSettings({ projects }: { projects: ProjectInfo[] }) {
             <Stack gap="sm">
               <Text size="sm" fw={600}>
                 {servers.some((s) => s.id === editing.id)
-                  ? `Editar servidor MCP: ${editing.name || "Sem nome"}`
-                  : "Novo servidor MCP"}
+                  ? t("Editar servidor MCP: {valor}", { valor: editing.name || "Sem nome" })
+                  : t("Novo servidor MCP")}
               </Text>
               <TextInput
                 label={t("Server name")}
-                description="Use letras, números, hífen ou sublinhado (sem espaços)."
-                placeholder="ex.: atlassian-rovo"
+                description={t("Use letras, números, hífen ou sublinhado (sem espaços).")}
+                placeholder={t("ex.: atlassian-rovo")}
                 value={editing.name}
                 onChange={(event) =>
                   setEditing({ ...editing, name: event.currentTarget.value })
@@ -304,7 +317,7 @@ export function McpServersSettings({ projects }: { projects: ProjectInfo[] }) {
                   />
                   <Textarea
                     label={t("Arguments")}
-                    description="Um argumento por linha ou todos em uma linha separados por espaço."
+                    description={t("Um argumento por linha ou todos em uma linha separados por espaço.")}
                     placeholder="-y mcp-remote https://mcp.atlassian.com/v2/mcp"
                     minRows={2}
                     autosize
@@ -374,10 +387,10 @@ export function McpServersSettings({ projects }: { projects: ProjectInfo[] }) {
               </Stack>
               <Group justify="flex-end">
                 <Button variant="subtle" onClick={() => setEditing(null)}>
-                  Cancelar
+                  {t("Cancelar")}
                 </Button>
                 <Button size="sm" onClick={() => void saveEditing()} loading={busy}>
-                  Salvar servidor MCP
+                  {t("Salvar servidor MCP")}
                 </Button>
               </Group>
             </Stack>

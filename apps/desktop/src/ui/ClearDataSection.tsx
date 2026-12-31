@@ -25,7 +25,7 @@ import {
   type ClearDataModule,
 } from "../api/settings";
 import { vaultStatus as fetchVaultStatus, type VaultStatus } from "../api/vault";
-import { useTextoDoErro } from "./i18n";
+import { useTextoDoErro, useT } from "./i18n";
 
 interface ModuleItem {
   id: ClearDataModule;
@@ -46,44 +46,45 @@ const MODULES: ModuleItem[] = [
     id: "projects",
     label: "Configuração de projetos",
     description: "Limpa a lista de projetos recentes e históricos de chat de projetos em ~/.agork/project-chats/.",
-    cascadeWarning: "Os arquivos reais dos seus repositórios no disco NÃO são apagados, mas os históricos de conversas por projeto no Agork serão removidos.",
+    cascadeWarning: "Os arquivos reais dos seus repositórios no disco não são apagados, mas os históricos de conversas por projeto no Agork serão removidos.",
   },
   {
     id: "roles",
-    label: "Configuração de papéis (Roles)",
-    description: "Remove todos os papéis e a ordem de execução de workflow.",
-    cascadeWarning: "Agentes vinculados a esses papéis perderão o papel atribuído e as skills herdadas dele.",
+    label: "Configuração de funções",
+    description: "Remove todas as funções e a ordem de execução de workflow.",
+    cascadeWarning: "Os agentes com essas funções ficam sem função e perdem as skills herdadas dela.",
   },
   {
     id: "providers",
     label: "Configurações de provedores",
     description: "Remove chaves de API de provedores (OpenRouter, Groq, Cerebras, FreeAI, NVIDIA NIM, OpenAI, etc.).",
-    cascadeWarning: "Atenção (cascata): todos os agentes que dependem desses provedores e modelos deixarão de funcionar até que as chaves sejam reconfiguradas.",
+    cascadeWarning: "Todos os agentes que dependem desses provedores e modelos deixarão de funcionar até que as chaves sejam reconfiguradas.",
   },
   {
     id: "vault",
     label: "Vault (Cofre de segredos)",
     description: "Remove o cofre criptografado e todos os segredos armazenados.",
-    cascadeWarning: "Atenção (cascata): ambientes e agentes que dependem de segredos/variáveis do Vault deixarão de ter acesso a essas credenciais. Ação irreversível.",
+    cascadeWarning: "Ambientes e agentes que dependem de segredos/variáveis do Vault deixarão de ter acesso a essas credenciais. Ação irreversível.",
     requiresVaultPassword: true,
   },
   {
     id: "mcp",
     label: "MCP Servers",
     description: "Remove todos os servidores MCP cadastrados e seus tokens no cofre do sistema.",
-    cascadeWarning: "Atenção (cascata): agentes deixarão de ter acesso às ferramentas externas fornecidas pelos servidores MCP.",
+    cascadeWarning: "Agentes deixarão de ter acesso às ferramentas externas fornecidas pelos servidores MCP.",
   },
   {
     id: "skills",
     label: "Skills instaladas",
     description: "Remove todas as skills instaladas em ~/.agork/skills.",
-    cascadeWarning: "Atenção (cascata): papéis e agentes que referenciam essas skills não poderão mais carregá-las.",
+    cascadeWarning: "Funções e agentes que referenciam essas skills não poderão mais carregá-las.",
   },
 ];
 
 type PendingTarget = { kind: "module"; item: ModuleItem } | { kind: "all" };
 
 export function ClearDataSection({ onAllCleared }: { onAllCleared: () => void }) {
+  const t = useT();
   const textoDoErro = useTextoDoErro();
   const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
   const [pending, setPending] = useState<PendingTarget | null>(null);
@@ -119,7 +120,7 @@ export function ClearDataSection({ onAllCleared }: { onAllCleared: () => void })
     try {
       const savedPath = await exportarBackupConfiguracoes();
       if (savedPath) {
-        setFeedback(`Backup salvo com sucesso em: ${savedPath}`);
+        setFeedback(t("Backup salvo com sucesso em: {savedPath}", { savedPath }));
       }
     } catch (err) {
       setError(textoDoErro(err));
@@ -143,7 +144,7 @@ export function ClearDataSection({ onAllCleared }: { onAllCleared: () => void })
         return;
       }
       await limparModuloAgork(pending.item.id, pwd);
-      setFeedback(`"${pending.item.label}" limpo com sucesso.`);
+      setFeedback(t("\"{label}\" limpo com sucesso.", { label: t(pending.item.label) }));
       setPending(null);
       setVaultPassword("");
       if (pending.item.id === "vault") {
@@ -172,27 +173,28 @@ export function ClearDataSection({ onAllCleared }: { onAllCleared: () => void })
       <Paper p="md" radius="md" withBorder>
         <Group justify="space-between" align="center" wrap="nowrap" gap="md">
           <Stack gap={2} style={{ minWidth: 0 }}>
-            <Text size="sm" fw={600}>Backup das configurações (.zip)</Text>
+            <Text size="sm" fw={600}>{t("Backup das configurações (.zip)")}</Text>
             <Text size="xs" c="dimmed">
-              Exporta um arquivo ZIP contendo um JSON para cada módulo (agentes, projetos, papéis, provedores, Vault, MCP e skills).
+              {t("Exporta um arquivo ZIP contendo um JSON para cada módulo (agentes, projetos, funções, provedores, Vault, MCP e skills).")}
             </Text>
           </Stack>
           <Button
             size="xs"
             variant="light"
+            style={{ flexShrink: 0 }}
             leftSection={<IconDownload size={14} />}
             loading={backingUp}
             onClick={() => void handleBackup()}
           >
-            Exportar backup
+            {t("Exportar backup")}
           </Button>
         </Group>
       </Paper>
 
       <Stack gap="xs">
-        <Text size="sm" fw={600}>Limpeza granular por módulo</Text>
+        <Text size="sm" fw={600}>{t("Limpar por tipo de dado")}</Text>
         <Text size="xs" c="dimmed">
-          Escolha exatamente o que deseja limpar. Verifique o aviso de impacto em cascata antes de confirmar.
+          {t("Escolha o que limpar. O texto em laranja diz o que mais será afetado.")}
         </Text>
         <Stack gap="xs" mt={4}>
           {MODULES.map((item) => (
@@ -200,20 +202,22 @@ export function ClearDataSection({ onAllCleared }: { onAllCleared: () => void })
               <Group justify="space-between" align="flex-start" wrap="nowrap" gap="sm">
                 <Stack gap={4} style={{ minWidth: 0 }}>
                   <Group gap="xs">
-                    <Text size="sm" fw={550}>{item.label}</Text>
+                    <Text size="sm" fw={550}>{t(item.label)}</Text>
                     {item.requiresVaultPassword && vaultInitialized && (
                       <Badge size="xs" variant="light" color="orange" leftSection={<IconLock size={10} />}>
-                        Exige senha do Vault
+                        {t("Exige senha do Vault")}
                       </Badge>
                     )}
                   </Group>
-                  <Text size="xs" c="dimmed">{item.description}</Text>
-                  <Text size="xs" c="orange">{item.cascadeWarning}</Text>
+                  <Text size="xs" c="dimmed">{t(item.description)}</Text>
+                  <Text size="xs" c="orange">{t(item.cascadeWarning)}</Text>
                 </Stack>
                 <Button
                   size="xs"
                   variant="subtle"
                   color="red"
+                  style={{ flexShrink: 0 }}
+                  aria-label={t("Limpar: {label}", { label: t(item.label) })}
                   leftSection={<IconTrash size={14} />}
                   onClick={() => {
                     setError(null);
@@ -221,7 +225,7 @@ export function ClearDataSection({ onAllCleared }: { onAllCleared: () => void })
                     setPending({ kind: "module", item });
                   }}
                 >
-                  Limpar
+                  {t("Limpar")}
                 </Button>
               </Group>
             </Paper>
@@ -233,20 +237,21 @@ export function ClearDataSection({ onAllCleared }: { onAllCleared: () => void })
         <Group justify="space-between" align="center" wrap="nowrap" gap="md">
           <Stack gap={4} style={{ minWidth: 0 }}>
             <Group gap="xs">
-              <Text size="sm" fw={600} c="red">Limpar todos os dados</Text>
+              <Text size="sm" fw={600} c="red">{t("Limpar todos os dados")}</Text>
               {vaultInitialized && (
                 <Badge size="xs" variant="light" color="red" leftSection={<IconLock size={10} />}>
-                  Exige senha do Vault
+                  {t("Exige senha do Vault")}
                 </Badge>
               )}
             </Group>
             <Text size="xs" c="dimmed">
-              Remove permanentemente toda a pasta <code>~/.agork</code> (agentes, projetos, papéis, provedores, Vault, MCP, skills e históricos) e encerra o aplicativo.
+              {t("Remove permanentemente toda a pasta")} <code>~/.agork</code> ({t("agentes, projetos, funções, provedores, Vault, MCP, skills e históricos) e encerra o aplicativo.")}
             </Text>
           </Stack>
           <Button
             size="xs"
             color="red"
+            style={{ flexShrink: 0 }}
             leftSection={<IconDatabaseX size={14} />}
             onClick={() => {
               setError(null);
@@ -254,7 +259,7 @@ export function ClearDataSection({ onAllCleared }: { onAllCleared: () => void })
               setPending({ kind: "all" });
             }}
           >
-            Limpar tudo
+            {t("Limpar tudo")}
           </Button>
         </Group>
       </Paper>
@@ -268,21 +273,21 @@ export function ClearDataSection({ onAllCleared }: { onAllCleared: () => void })
             setError(null);
           }
         }}
-        title={pending?.kind === "all" ? "Confirmar exclusão total" : `Limpar: ${pending?.item.label ?? ""}`}
+        title={pending?.kind === "all" ? t("Confirmar exclusão total") : t("Limpar: {valor}", { valor: t(pending?.item.label ?? "") })}
         centered
       >
         <Stack gap="md">
-          <Alert color="orange" variant="light" icon={<IconAlertTriangle size={16} />} title="Aviso de impacto em cascata">
+          <Alert color="orange" variant="light" icon={<IconAlertTriangle size={16} />} title={t("O que mais será afetado")}>
             {pending?.kind === "all"
-              ? "Esta ação apagará permanentemente todas as configurações, agentes, projetos, papéis, provedores, Vault, MCP servers e skills em ~/.agork. O aplicativo será encerrado em seguida."
-              : pending?.item.cascadeWarning}
+              ? t("Esta ação apagará permanentemente todas as configurações, agentes, projetos, funções, provedores, Vault, MCP servers e skills em ~/.agork. O aplicativo será encerrado em seguida.")
+              : t(pending?.item.cascadeWarning ?? "")}
           </Alert>
 
           {needsVaultPassword(pending) && (
             <PasswordInput
-              label="Senha do Vault"
-              description="Digite a senha mestre do Vault para autorizar esta exclusão."
-              placeholder="Digite a senha do Vault"
+              label={t("Senha do Vault")}
+              description={t("Digite a senha mestre do Vault para autorizar esta exclusão.")}
+              placeholder={t("Digite a senha do Vault")}
               value={vaultPassword}
               onChange={(e) => {
                 const value = e.currentTarget.value;
@@ -308,7 +313,7 @@ export function ClearDataSection({ onAllCleared }: { onAllCleared: () => void })
                 setError(null);
               }}
             >
-              Cancelar
+              {t("Cancelar")}
             </Button>
             <Button
               color="red"
@@ -316,7 +321,7 @@ export function ClearDataSection({ onAllCleared }: { onAllCleared: () => void })
               disabled={needsVaultPassword(pending) && !vaultPassword.trim()}
               onClick={() => void handleConfirmClear()}
             >
-              {pending?.kind === "all" ? "Apagar tudo e fechar" : "Confirmar limpeza"}
+              {pending?.kind === "all" ? t("Apagar tudo e fechar") : t("Confirmar limpeza")}
             </Button>
           </Group>
         </Stack>

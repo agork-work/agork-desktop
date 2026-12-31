@@ -30,7 +30,8 @@ import { InboxWorkspace } from "./ui/InboxWorkspace";
 import { SudoPrompt } from "./ui/SudoPrompt";
 import { UpdateModal } from "./ui/UpdateModal";
 import { DEFAULT_PREFERENCES, type AppPreferences, type AppTheme } from "./ui/app-preferences";
-import { I18nProvider, TextoDoErro, useT, type Language } from "./ui/i18n";
+import { ConfirmacaoProvider } from "./ui/Confirmacao";
+import { I18nProvider, TextoDoErro, useT, type Language, traduzir } from "./ui/i18n";
 import "./ui/chat-central.css";
 
 const PainelTerminal = lazy(() => import("./ui/PainelTerminal").then((module) => ({ default: module.PainelTerminal })));
@@ -229,19 +230,16 @@ export default function App() {
       if (releaseNotes?.buildId && lastSeen !== releaseNotes.buildId) {
         localStorage.setItem("agork.lastSeenBuildId", releaseNotes.buildId);
         const now = Date.now();
-        const isEn = preferencias.language === "en-US";
+        const idioma = preferencias.language;
         const versionTag = `v${releaseNotes.version}`;
-        const title = isEn ? `Release notes ${versionTag}` : `Notas da versão ${versionTag}`;
-        const summary = isEn
-          ? `Build generated on ${new Date(releaseNotes.builtAt).toLocaleString("en-US")}.`
-          : releaseNotes.summary;
-        const body = isEn
-          ? releaseNotes.body
-              .replace("## Notas da versão", "## Release notes")
-              .replace("### O que mudou", "### What changed")
-              .replace("### Commits incluídos", "### Included commits")
-              .replace("### Prévia das mudanças de UI", "### UI changes preview")
-          : releaseNotes.body;
+        const title = `${traduzir(idioma, "Notas da versão")} ${versionTag}`;
+        const summary = idioma === "pt-BR"
+          ? releaseNotes.summary
+          : traduzir(idioma, "Versão gerada em {data}.", { data: new Date(releaseNotes.builtAt).toLocaleString(idioma) });
+        const body = ["Notas da versão", "O que mudou", "Commits incluídos", "Prévia das mudanças de UI"].reduce(
+          (texto, titulo) => texto.replace(`# ${titulo}`, `# ${traduzir(idioma, titulo)}`),
+          releaseNotes.body,
+        );
 
         setInboxItems((prev) => {
           // Remove duplicatas antigas da mesma versão e mantém apenas 1 entrada por versão.
@@ -523,12 +521,11 @@ export default function App() {
           },
         }));
         setApprovalIdPendente(payload.approvalId);
-        const isEn = preferencias.language === "en-US";
         invoke("send_os_notification", {
-          title: isEn ? "Agork · Approval required" : "Agork · Aprovação necessária",
+          title: traduzir(preferencias.language, "Agork · Aprovação necessária"),
           body: ehEntrevista
-            ? isEn ? "The agent has questions for you." : "O agente tem perguntas para você."
-            : isEn ? "A plan or step is waiting for your approval." : "Um plano ou etapa aguarda sua aprovação.",
+            ? traduzir(preferencias.language, "O agente tem perguntas para você.")
+            : traduzir(preferencias.language, "Um plano ou etapa aguarda sua aprovação."),
         }).catch(() => {});
         if (payload.stepApproval || ehEntrevista) return;
         setPlanoPendente(payload.plan);
@@ -540,10 +537,9 @@ export default function App() {
         setTarefasAguardandoLiberacao(true);
         setApprovalIdPendente(payload.approvalId);
         setPainelAberto("tasks");
-        const isEn = preferencias.language === "en-US";
         invoke("send_os_notification", {
-          title: isEn ? "Agork · Tasks awaiting release" : "Agork · Tarefas aguardando liberação",
-          body: isEn ? "Review and release the task board to continue." : "Revise e libere o quadro de tarefas para continuar.",
+          title: traduzir(preferencias.language, "Agork · Tarefas aguardando liberação"),
+          body: traduzir(preferencias.language, "Revise e libere o quadro de tarefas para continuar."),
         }).catch(() => {});
         return;
       }
@@ -1451,6 +1447,7 @@ export default function App() {
 
   return (
     <I18nProvider language={preferencias.language}>
+    <ConfirmacaoProvider>
       <SudoPrompt />
     <IconRail
       inboxAtivo={inboxAtivo}
@@ -1532,7 +1529,7 @@ export default function App() {
       data-agork-theme={preferencias.theme}
       style={{ fontFamily: "var(--agork-font-family)", fontSize: "var(--agork-font-size)" }}
     >
-      <AppShell.Header>
+      <AppShell.Header inert={!skillEditor}>
         <Cabecalho
           sidebarAberta={sidebarAberta}
           ocultarToggleSidebar={workflowAtivo || skillsAtivo}
@@ -1558,7 +1555,7 @@ export default function App() {
         />
       </AppShell.Header>
 
-      <AppShell.Navbar pt="md" pb="md" pl={8} pr={4} bg="var(--agork-sidebar-bg)">
+      <AppShell.Navbar inert={skillsAtivo || workflowAtivo || !sidebarAberta || preferencias.sidebarSide !== "left"} pt="md" pb="md" pl={8} pr={4} bg="var(--agork-sidebar-bg)">
         <BarraLateral
           projetos={projetos}
           chats={chats}
@@ -1632,7 +1629,7 @@ export default function App() {
       </AppShell.Navbar>
 
       {preferencias.sidebarSide === "right" && (
-        <AppShell.Aside pt="md" pb="md" pl={4} pr={8} bg="var(--agork-sidebar-bg)">
+        <AppShell.Aside inert={skillsAtivo || !sidebarAberta} pt="md" pb="md" pl={4} pr={8} bg="var(--agork-sidebar-bg)">
           <BarraLateral
             projetos={projetos}
             chats={chats}
@@ -1876,6 +1873,7 @@ export default function App() {
         if (skill.path) editarSkill({ path: skill.path, name: skill.name });
       }}
     />
+    </ConfirmacaoProvider>
     </I18nProvider>
   );
 }

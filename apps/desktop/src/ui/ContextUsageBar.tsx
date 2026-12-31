@@ -54,7 +54,7 @@ export interface ContextUsageAnalysis {
   displayPct: number;
   agents: AgentContextMetrics[];
   level: ContextConsumptionLevel;
-  reason: string | null;
+  reason: { texto: string; vars: Record<string, string | number> } | null;
   activeAgentName: string | null;
   activeModel: string | null;
   lastUsage: { inputTokens: number; outputTokens: number } | null;
@@ -230,26 +230,26 @@ export function analyzeContextUsage(params: {
     inputShare >= 0.75;
 
   let level: ContextConsumptionLevel = "normal";
-  let reason: string | null = null;
+  let reason: ContextUsageAnalysis["reason"] = null;
 
   if (displayPct >= 85) {
     level = "critical";
     reason =
       peakAgent && peakAgent.pct >= 85
-        ? `O agente ${peakAgent.agentName} atingiu ${peakAgent.pct}% da janela de contexto.`
-        : `O contexto atual atingiu ${displayPct}% da janela do modelo.`;
+        ? { texto: "O agente {name} atingiu {pct}% da janela de contexto.", vars: { name: peakAgent.agentName, pct: peakAgent.pct } }
+        : { texto: "O contexto atual atingiu {pct}% da janela do modelo.", vars: { pct: displayPct } };
   } else if (mensagensContexto.length >= 24 && totalAccumulatedInputTokens >= 60_000) {
     level = "critical";
-    reason = `O histórico acumulado (${mensagensContexto.length} mensagens) está gerando consumo muito alto de tokens de entrada.`;
+    reason = { texto: "O histórico acumulado ({count} mensagens) está gastando muitos tokens de entrada.", vars: { count: mensagensContexto.length } };
   } else if (displayPct >= 65) {
     level = "high";
     reason =
       peakAgent && peakAgent.pct >= 65
-        ? `O agente ${peakAgent.agentName} já usa ${peakAgent.pct}% da janela de contexto.`
-        : `O contexto atual já ocupa ${displayPct}% da janela do modelo.`;
+        ? { texto: "O agente {name} já usa {pct}% da janela de contexto.", vars: { name: peakAgent.agentName, pct: peakAgent.pct } }
+        : { texto: "O contexto atual já ocupa {pct}% da janela do modelo.", vars: { pct: displayPct } };
   } else if (highInputGrowth) {
     level = "high";
-    reason = `O tamanho do histórico (${mensagensContexto.length} mensagens) representa ${Math.round(inputShare * 100)}% dos tokens da última rodada.`;
+    reason = { texto: "O histórico ({count} mensagens) representa {pct}% dos tokens da última rodada.", vars: { count: mensagensContexto.length, pct: Math.round(inputShare * 100) } };
   }
 
   return {
@@ -367,7 +367,7 @@ export function ContextUsageBar({
         : "blue";
 
   return (
-    <Popover position="bottom-end" shadow="md" radius="md" withArrow width={320}>
+    <Popover position="bottom-end" shadow="md" radius="md" withArrow width={340}>
       <Popover.Target>
         <Tooltip
           label={
@@ -378,7 +378,7 @@ export function ContextUsageBar({
           withinPortal
         >
           <UnstyledButton
-            aria-label={`Contexto: ${analysis.displayPct}%`}
+            aria-label={t("Contexto: {displayPct}%", { displayPct: analysis.displayPct })}
             style={{ display: "flex", alignItems: "center", gap: 6, padding: "6px 2px", cursor: "pointer", flexShrink: 0 }}
           >
             {analysis.level !== "normal" && (
@@ -425,7 +425,7 @@ export function ContextUsageBar({
               <Text size="xs" ff="monospace">
                 {formatarTokens(analysis.totalAccumulatedTokens)}
                 {analysis.totalAccumulatedInputTokens + analysis.totalAccumulatedOutputTokens > 0
-                  ? ` (${formatarTokens(analysis.totalAccumulatedInputTokens)} in · ${formatarTokens(analysis.totalAccumulatedOutputTokens)} out)`
+                  ? t(" ({valor} in · {valor2} out)", { valor: formatarTokens(analysis.totalAccumulatedInputTokens), valor2: formatarTokens(analysis.totalAccumulatedOutputTokens) })
                   : ""}
               </Text>
             </Group>
@@ -478,7 +478,7 @@ export function ContextUsageBar({
 
           {analysis.level !== "normal" && analysis.reason && (
             <Alert color={corBarra} variant="light" p="xs" radius="md" icon={<IconAlertTriangle size={14} />}>
-              <Text size="xs">{t(analysis.reason)}</Text>
+              <Text size="xs">{t(analysis.reason.texto, analysis.reason.vars)}</Text>
             </Alert>
           )}
 
@@ -486,6 +486,7 @@ export function ContextUsageBar({
           <Group gap={6} grow>
             <Button
               size="compact-xs"
+              px={6}
               variant="light"
               color="blue"
               leftSection={<IconMinimize size={13} />}
@@ -496,6 +497,7 @@ export function ContextUsageBar({
             </Button>
             <Button
               size="compact-xs"
+              px={6}
               variant="light"
               color="grape"
               leftSection={<IconArrowsSplit2 size={13} />}
@@ -506,6 +508,7 @@ export function ContextUsageBar({
             </Button>
             <Button
               size="compact-xs"
+              px={6}
               variant="light"
               color="gray"
               leftSection={<IconFilePlus size={13} />}
@@ -568,7 +571,7 @@ export function ContextHighConsumptionBanner({
       title={t("Consumo alto de tokens pelo tamanho do contexto")}
     >
       <Stack gap="xs">
-        {analysis.reason && <Text size="xs">{t(analysis.reason)}</Text>}
+        {analysis.reason && <Text size="xs">{t(analysis.reason.texto, analysis.reason.vars)}</Text>}
         <Group gap="xs" wrap="wrap">
           <Button
             size="compact-xs"

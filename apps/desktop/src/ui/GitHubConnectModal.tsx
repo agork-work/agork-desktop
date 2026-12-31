@@ -18,7 +18,7 @@ import {
   type GitHubAppStatus,
   type GitHubDeviceFlowStart,
 } from "../api/git";
-import { useTextoDoErro } from "./i18n";
+import { useTextoDoErro, useT } from "./i18n";
 
 const DEFAULT_OAUTH_CLIENT_ID = "Ov23liHC7SVqJe2Yj18r";
 
@@ -37,6 +37,7 @@ export function GitHubConnectModal({
   projectName = null,
   onConnected,
 }: GitHubConnectModalProps) {
+  const t = useT();
   const textoDoErro = useTextoDoErro();
   const [authMode, setAuthMode] = useState<"device" | "pat">("device");
   const [pat, setPat] = useState("");
@@ -66,7 +67,7 @@ export function GitHubConnectModal({
         }
         if (res.status === "pending") return "pending";
         if (res.status === "slow_down") return "slow_down";
-        setError(res.message ?? "Autorização não concluída.");
+        setError(res.message ?? t("Autorização não concluída."));
         return "stop";
       } catch (err) {
         setError(textoDoErro(err));
@@ -105,15 +106,15 @@ export function GitHubConnectModal({
     <Modal
       opened={opened}
       onClose={handleClose}
-      title={projectName ? `Conectar GitHub — ${projectName}` : "Conectar GitHub (Cliente Agork)"}
+      title={projectName ? t("Conectar GitHub — {projectName}", { projectName }) : t("Conectar GitHub (Cliente Agork)")}
       centered
       size="md"
     >
       <Stack gap="md">
         <Text size="xs" c="dimmed">
           {projectName
-            ? `Esta conta do GitHub será usada exclusivamente no projeto "${projectName}".`
-            : "Cada projeto pode usar uma conta do GitHub diferente."}
+            ? t("Esta conta do GitHub será usada exclusivamente no projeto \"{projectName}\".", { projectName })
+            : t("Cada projeto pode usar uma conta do GitHub diferente.")}
         </Text>
 
         <SegmentedControl
@@ -123,7 +124,7 @@ export function GitHubConnectModal({
             setError(null);
           }}
           data={[
-            { value: "device", label: "Login no GitHub (OAuth)" },
+            { value: "device", label: t("Login no GitHub (OAuth)") },
             { value: "pat", label: "Personal Access Token" },
           ]}
         />
@@ -133,7 +134,7 @@ export function GitHubConnectModal({
             {!deviceFlow ? (
               <Stack gap="xs">
                 <Text size="xs" c="dimmed">
-                  Clique abaixo para abrir o GitHub no navegador, digitar o código de 8 caracteres e autorizar o Agork para este projeto.
+                  {t("Clique abaixo para abrir o GitHub no navegador, digitar o código de 8 caracteres e autorizar o Agork para este projeto.")}
                 </Text>
                 <Button
                   size="sm"
@@ -152,13 +153,13 @@ export function GitHubConnectModal({
                     }
                   }}
                 >
-                  Conectar com GitHub
+                  {t("Conectar com GitHub")}
                 </Button>
               </Stack>
             ) : (
               <Paper p="md" radius="md" withBorder>
                 <Stack gap="xs" align="center">
-                  <Text size="xs" c="dimmed">Digite este código no GitHub e clique em Authorize:</Text>
+                  <Text size="xs" c="dimmed">{t("Digite este código no GitHub e clique em Authorize")}:</Text>
                   <Text size="xl" fw={700} ff="monospace" style={{ letterSpacing: "0.14em" }}>
                     {deviceFlow.userCode}
                   </Text>
@@ -168,18 +169,18 @@ export function GitHubConnectModal({
                       variant="light"
                       onClick={() => void navigator.clipboard.writeText(deviceFlow.userCode)}
                     >
-                      Copiar código
+                      {t("Copiar código")}
                     </Button>
                     <Button
                       size="xs"
                       variant="default"
                       onClick={() => void invoke("open_external_url", { url: deviceFlow.verificationUri }).catch(() => {})}
                     >
-                      Abrir GitHub
+                      {t("Abrir GitHub")}
                     </Button>
                   </Group>
                   <Text size="xs" c="dimmed" ta="center">
-                    Aguardando autorização automaticamente…
+                    {t("Aguardando autorização automaticamente…")}
                   </Text>
                 </Stack>
               </Paper>
@@ -188,7 +189,7 @@ export function GitHubConnectModal({
         ) : (
           <Stack gap="sm">
             <Text size="xs" c="dimmed">
-              Cole um Personal Access Token (classic ou fine-grained) com escopos <code>repo</code>, <code>read:user</code>, <code>read:org</code>, <code>project</code> e <code>read:project</code>. O token fica salvo apenas para este projeto no cofre do sistema operacional.
+              {t("Cole um Personal Access Token (classic ou fine-grained) com escopos")} <code>repo</code>, <code>read:user</code>, <code>read:org</code>, <code>project</code> e <code>read:project</code>{t(". O token fica salvo apenas para este projeto no cofre do sistema operacional.")}
             </Text>
             <PasswordInput
               label="GitHub Token"
@@ -219,7 +220,7 @@ export function GitHubConnectModal({
                   }
                 }}
               >
-                Salvar e conectar
+                {t("Salvar e conectar")}
               </Button>
             </Group>
           </Stack>

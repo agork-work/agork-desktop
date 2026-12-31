@@ -83,6 +83,13 @@ function extractFolderFromSkillPath(path?: string | null): string | null {
   return parts[parts.length - 1] ?? null;
 }
 
+/** Gravidade e tipo do achado, como o verificador em Rust os devolve. */
+const rotuloAchado: Record<string, string> = {
+  critical: "Crítico", high: "Alto", medium: "Médio", low: "Baixo",
+  download: "Download", credential: "Credencial", execution: "Execução",
+  "prompt-injection": "Injeção de instruções", destructive: "Ação destrutiva",
+};
+
 export function SkillsMarketplaceWorkspace({
   installedSkills,
   editingSkill,
@@ -450,7 +457,7 @@ export function SkillsMarketplaceWorkspace({
                           <Group justify="space-between" align="flex-start" gap="xs" wrap="nowrap">
                             <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
                               {!submittedQuery && (
-                                <Badge size="xs" variant="filled" color="gray">
+                                <Badge size="xs" variant="light" color="gray">
                                   #{index + 1}
                                 </Badge>
                               )}
@@ -461,7 +468,7 @@ export function SkillsMarketplaceWorkspace({
                             <Group gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
                               {item.official && (
                                 <Badge size="xs" variant="light" color="teal">
-                                  Official
+                                  {t("Official")}
                                 </Badge>
                               )}
                               <Badge
@@ -505,6 +512,7 @@ export function SkillsMarketplaceWorkspace({
                               href={item.url}
                               target="_blank"
                               rel="noreferrer"
+                              aria-label={t("Abrir página de {name}", { name: item.name })}
                               size="xs"
                               c="dimmed"
                               style={{ display: "inline-flex", alignItems: "center", gap: 3 }}
@@ -785,6 +793,7 @@ export function SkillsMarketplaceWorkspace({
                           <Group gap="xs">
                             <Badge
                               size="xs"
+                              variant="light"
                               color={
                                 finding.severity === "critical"
                                   ? "red"
@@ -793,10 +802,10 @@ export function SkillsMarketplaceWorkspace({
                                     : "yellow"
                               }
                             >
-                              {finding.severity.toUpperCase()}
+                              {t(rotuloAchado[finding.severity] ?? finding.severity)}
                             </Badge>
                             <Badge size="xs" variant="outline" color="gray">
-                              {finding.category}
+                              {t(rotuloAchado[finding.category] ?? finding.category)}
                             </Badge>
                           </Group>
                           <Text size="xs" c="dimmed">

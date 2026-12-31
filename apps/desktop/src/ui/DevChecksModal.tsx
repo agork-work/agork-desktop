@@ -47,6 +47,7 @@ import {
   type TaskWorktreeInfo,
 } from "../api/dev_harness";
 import { useT } from "./i18n";
+import { useConfirmar } from "./Confirmacao";
 
 interface Props {
   opened: boolean;
@@ -68,6 +69,7 @@ export function DevChecksModal({
   onSendFailuresToAgent,
 }: Props) {
   const t = useT();
+  const confirmar = useConfirmar();
   const [stacks, setStacks] = useState<string[]>([]);
   const [checks, setChecks] = useState<DevCheckCommand[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -113,29 +115,29 @@ export function DevChecksModal({
   const DEV_TEMPLATES = [
     {
       id: "feature-full",
-      title: "Feature Completa (Planejador → Dev → Revisor → QA)",
-      description: "Planeja a arquitetura, implementa em etapas pequenas, revisa o diff e valida com testes.",
+      title: t("Feature Completa (Planejador → Dev → Revisor → QA)"),
+      description: t("Planeja a arquitetura, implementa em etapas pequenas, revisa o diff e valida com testes."),
       prompt:
         "Vamos implementar uma nova funcionalidade seguindo o fluxo completo de engenharia:\n1. **Planejamento:** proponha a arquitetura, arquivos afetados e critérios de aceite.\n2. **Implementação:** aplique as mudanças de forma incremental e limpa.\n3. **Revisão:** audite o diff buscando edge cases, segurança e clareza.\n4. **Quality Gate:** rode build, lint e testes até ficar tudo verde.\n\n**Objetivo da feature:** ",
     },
     {
       id: "bug-hunt",
-      title: "Bug Hunt & Correção com Teste de Regressão",
-      description: "Investiga causa raiz, corrige o bug e adiciona teste automatizado para evitar regressão.",
+      title: t("Bug Hunt & Correção com Teste de Regressão"),
+      description: t("Investiga causa raiz, corrige o bug e adiciona teste automatizado para evitar regressão."),
       prompt:
         "Investigue o bug abaixo seguindo depuração sistemática:\n1. Reproduza ou localize a causa raiz exata no código.\n2. Implemente a correção mínima e segura.\n3. Adicione um teste de regressão que falharia sem a correção.\n4. Rode os testes e o build para confirmar.\n\n**Sintoma / Bug:** ",
     },
     {
       id: "code-review",
-      title: "Code Review Rigoroso (Segurança + Performance + Qualidade)",
-      description: "Audita as alterações atuais da branch priorizando severidade e correções objetivas.",
+      title: t("Code Review Rigoroso (Segurança + Performance + Qualidade)"),
+      description: t("Audita as alterações atuais da branch priorizando severidade e correções objetivas."),
       prompt:
         "Faça um code review rigoroso das alterações atuais da branch (`git diff`), reportando achados por severidade (Crítico, Alto, Médio, Baixo) cobrindo:\n- Corretude e edge cases\n- Segurança e validação de entradas\n- Performance e vazamentos de estado/memória\n- Cobertura de testes e clareza do código",
     },
     {
       id: "safe-refactor",
-      title: "Refatoração Segura com Quality Gate",
-      description: "Simplifica e modulariza código preservando comportamento, validado por testes.",
+      title: t("Refatoração Segura com Quality Gate"),
+      description: t("Simplifica e modulariza código preservando comportamento, validado por testes."),
       prompt:
         "Vamos refatorar o trecho/módulo abaixo preservando 100% do comportamento atual:\n1. Mapeie dependências e testes existentes antes de alterar.\n2. Aplique simplificações focadas e coesas.\n3. Rode lint, typecheck e testes ao final.\n\n**Alvo da refatoração:** ",
     },
@@ -423,6 +425,7 @@ export function DevChecksModal({
                         <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
                           <Checkbox
                             size="xs"
+                            aria-label={t("Incluir {label}", { label: check.label })}
                             checked={checked}
                             onChange={(e) => {
                               const isChecked = e.currentTarget.checked;
@@ -448,7 +451,7 @@ export function DevChecksModal({
                               color={res.passed ? "green" : "red"}
                               leftSection={res.passed ? <IconCheck size={11} /> : <IconX size={11} />}
                             >
-                              {res.passed ? "OK" : `Falhou (${res.exitCode})`} · {(res.durationMs / 1000).toFixed(1)}s
+                              {res.passed ? "OK" : t("Falhou ({exitCode})", { exitCode: res.exitCode })} · {(res.durationMs / 1000).toFixed(1)}s
                             </Badge>
                           )}
                           <Button
@@ -582,7 +585,7 @@ export function DevChecksModal({
               <TextInput
                 size="xs"
                 style={{ flex: 1 }}
-                placeholder="ex.: feat/nova-funcionalidade"
+                placeholder={t("ex.: feat/nova-funcionalidade")}
                 value={newBranch}
                 onChange={(e) => setNewBranch(e.currentTarget.value)}
                 onKeyDown={(e) => {
@@ -664,7 +667,9 @@ export function DevChecksModal({
                             color="red"
                             aria-label={t("Remover worktree")}
                             disabled={wtBusy}
-                            onClick={() => void handleRemoveWorktree(wt.path)}
+                            onClick={() => void (async () => {
+                              if (await confirmar({ titulo: t("Remover worktree?"), texto: t("A pasta da branch \"{branch}\" será apagada, com as mudanças que não foram commitadas.", { branch: wt.branch }), acao: t("Remover") })) await handleRemoveWorktree(wt.path);
+                            })()}
                           >
                             <IconTrash size={14} />
                           </ActionIcon>
@@ -694,7 +699,7 @@ export function DevChecksModal({
               <TextInput
                 size="xs"
                 style={{ flex: 1 }}
-                placeholder="ex.: npm run dev"
+                placeholder={t("ex.: npm run dev")}
                 value={devServerCmd}
                 onChange={(e) => setDevServerCmd(e.currentTarget.value)}
               />

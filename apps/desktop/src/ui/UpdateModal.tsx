@@ -124,6 +124,7 @@ export function UpdateModal({
                     : t("Baixando e instalando atualização...")}
                 </Text>
                 <Progress
+                  aria-label={t("Baixando e instalando atualização...")}
                   value={progressPercent ?? 100}
                   animated={progressPercent === null}
                   striped={progressPercent === null}
