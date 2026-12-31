@@ -6,6 +6,10 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 
 ## [Não lançado]
 
+### Corrigido
+- Com vários repositórios no projeto, o painel de controle de versão lê branch e histórico do repositório selecionado, não da raiz, e "Criar PR com IA" diz ao agente em qual repositório abrir o PR.
+- Os comandos de branch, commit e push aceitam o repositório escolhido e usam a configuração de Git do projeto.
+
 ### Adicionado
 - Novo setup de projetos em três passos: **Projeto** (nome, descrição, ícone e cor), **Conexão** (perfil do Git, transporte e GitHub) e **Contexto** (pastas e repositórios) (#118, #75).
 - Contexto com várias pastas e com repositórios do GitHub: um, vários ou a organização inteira, clonados com progresso e cancelamento (#118).

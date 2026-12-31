@@ -81,8 +81,8 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
     try {
       const [ghResult, statusResult, historyResult, subReposResult, ghStatusResult] = await Promise.allSettled([
         carregarPainelGitHub(targetPath),
-        carregarStatusDoRepositorio(),
-        carregarHistoricoRepositorio(),
+        carregarStatusDoRepositorio(targetPath),
+        carregarHistoricoRepositorio(targetPath),
         listarSubRepositoriosGit(),
         statusGitHubApp(),
       ]);
@@ -95,12 +95,8 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
         setDashboard(null);
         setError(textoDoErro(ghResult.reason));
       }
-      if (statusResult.status === "fulfilled") {
-        setRepositoryStatus(statusResult.value);
-      }
-      if (historyResult.status === "fulfilled") {
-        setHistory(historyResult.value);
-      }
+      setRepositoryStatus(statusResult.status === "fulfilled" ? statusResult.value : null);
+      setHistory(historyResult.status === "fulfilled" ? historyResult.value : null);
       if (subReposResult.status === "fulfilled") {
         setSubRepos(subReposResult.value);
         // Raiz que só agrupa repositórios: mostra o primeiro em vez de um erro sobre a raiz.
@@ -151,7 +147,9 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
   const tagLabel = dashboard?.repository.latestTag ?? branchAtual;
 
   const criarPrComIa = () => {
-    const prompt = `Crie um Pull Request no GitHub para a branch atual \`${branchAtual}\` com título claro e resumo objetivo das alterações.`;
+    // Com vários repositórios, o agente precisa saber em qual abrir o PR.
+    const alvo = selectedSubRepo === "." ? "" : ` do repositório na pasta \`${selectedSubRepo}\``;
+    const prompt = `Crie um Pull Request no GitHub para a branch atual \`${branchAtual}\`${alvo} com título claro e resumo objetivo das alterações.`;
     window.dispatchEvent(new CustomEvent("agork:chat-prefill", { detail: { prompt } }));
   };
 
