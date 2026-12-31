@@ -46,6 +46,11 @@
   background: var(--mantine-primary-color-filled);
 }
 
+/* Continua no fluxo do teclado; só some da vista. */
+.sidebar-item-actions { opacity: 0; }
+.sidebar-item-actions[data-visible],
+.sidebar-item-actions:focus-within { opacity: 1; }
+
 .sidebar-list-item {
   border-radius: var(--mantine-radius-md);
   overflow: hidden;
@@ -77,6 +82,26 @@
   opacity: 0.35;
 }
 
+:root[data-mantine-color-scheme="light"] {
+  --mantine-color-dimmed: #5c636a;
+  --mantine-color-placeholder: #6b7279;
+  --mantine-primary-color-filled: #1971c2;
+  --mantine-primary-color-filled-hover: #1864ab;
+  --mantine-color-blue-filled: var(--mantine-primary-color-filled);
+  --mantine-color-blue-filled-hover: var(--mantine-primary-color-filled-hover);
+  --mantine-color-orange-text: #b54708;
+  --mantine-color-green-light-color: #1f6b2e;
+  --mantine-color-teal-light-color: #066649;
+  --mantine-color-orange-light-color: #9a3b05;
+  --mantine-color-yellow-light-color: #7a5200;
+  --mantine-color-gray-outline: #5c636a;
+}
+
+:root[data-mantine-color-scheme="dark"] {
+  --mantine-color-dimmed: #a6a6a6;
+  --mantine-color-placeholder: #969696;
+}
+
 :root[data-agork-theme="claude-light"] {
   color-scheme: light;
   --mantine-color-body: #f7f5f0;
@@ -85,11 +110,11 @@
   --mantine-color-default-hover: #f0eee8;
   --mantine-color-default-color: #292724;
   --mantine-color-default-border: #e5e1d8;
-  --mantine-color-dimmed: #77736d;
+  --mantine-color-dimmed: #5f5b55;
   --mantine-color-placeholder: #8a867e;
   --mantine-color-anchor: #b85d3e;
-  --mantine-primary-color-filled: #c76b4b;
-  --mantine-primary-color-filled-hover: #ad573a;
+  --mantine-primary-color-filled: #b2573a;
+  --mantine-primary-color-filled-hover: #99482e;
   --mantine-primary-color-light: #f4e4dc;
   --mantine-primary-color-light-hover: #eed8cc;
   --mantine-primary-color-light-color: #8e452c;
@@ -113,18 +138,18 @@
   --mantine-color-dimmed: #aaa79e;
   --mantine-color-placeholder: #8e8b83;
   --mantine-color-anchor: #e18a68;
-  --mantine-primary-color-filled: #d78361;
-  --mantine-primary-color-filled-hover: #e39574;
+  --mantine-primary-color-filled: #b05a3b;
+  --mantine-primary-color-filled-hover: #bd6546;
   --mantine-primary-color-light: #43332c;
   --mantine-primary-color-light-hover: #503a31;
   --mantine-primary-color-light-color: #f0b49a;
-  --mantine-color-blue-text: var(--mantine-primary-color-filled);
+  --mantine-color-blue-text: #d78361;
   --mantine-color-blue-filled: var(--mantine-primary-color-filled);
   --mantine-color-blue-filled-hover: var(--mantine-primary-color-filled-hover);
   --mantine-color-blue-light: var(--mantine-primary-color-light);
   --mantine-color-blue-light-hover: var(--mantine-primary-color-light-hover);
   --mantine-color-blue-light-color: var(--mantine-primary-color-light-color);
-  --mantine-color-blue-outline: var(--mantine-primary-color-filled);
+  --mantine-color-blue-outline: #d78361;
 }
 
 :root[data-agork-theme="codex-light"] {
@@ -135,11 +160,11 @@
   --mantine-color-default-hover: #eeeeef;
   --mantine-color-default-color: #242424;
   --mantine-color-default-border: #e3e3e5;
-  --mantine-color-dimmed: #6b6b6b;
+  --mantine-color-dimmed: #5f5f5f;
   --mantine-color-placeholder: #8b8b8b;
   --mantine-color-anchor: #087f5b;
-  --mantine-primary-color-filled: #0d8a63;
-  --mantine-primary-color-filled-hover: #087451;
+  --mantine-primary-color-filled: #0b7a57;
+  --mantine-primary-color-filled-hover: #086646;
   --mantine-primary-color-light: #e1f3ec;
   --mantine-primary-color-light-hover: #d2ecdf;
   --mantine-primary-color-light-color: #075c42;
@@ -163,18 +188,18 @@
   --mantine-color-dimmed: #a0a0a0;
   --mantine-color-placeholder: #777;
   --mantine-color-anchor: #45b78e;
-  --mantine-primary-color-filled: #10a37f;
-  --mantine-primary-color-filled-hover: #16b58d;
+  --mantine-primary-color-filled: #0b7d60;
+  --mantine-primary-color-filled-hover: #0d8a6a;
   --mantine-primary-color-light: #193c32;
   --mantine-primary-color-light-hover: #214b3e;
   --mantine-primary-color-light-color: #83d6b8;
-  --mantine-color-blue-text: var(--mantine-primary-color-filled);
+  --mantine-color-blue-text: #10a37f;
   --mantine-color-blue-filled: var(--mantine-primary-color-filled);
   --mantine-color-blue-filled-hover: var(--mantine-primary-color-filled-hover);
   --mantine-color-blue-light: var(--mantine-primary-color-light);
   --mantine-color-blue-light-hover: var(--mantine-primary-color-light-hover);
   --mantine-color-blue-light-color: var(--mantine-primary-color-light-color);
-  --mantine-color-blue-outline: var(--mantine-primary-color-filled);
+  --mantine-color-blue-outline: #10a37f;
 }
 
 :root[data-agork-theme="sublime-mariana"] {
@@ -185,21 +210,21 @@
   --mantine-color-default-hover: #394a53;
   --mantine-color-default-color: #d8dee9;
   --mantine-color-default-border: #40515a;
-  --mantine-color-dimmed: #9aa7b1;
+  --mantine-color-dimmed: #a5b2bc;
   --mantine-color-placeholder: #81919c;
   --mantine-color-anchor: #82aaff;
-  --mantine-primary-color-filled: #6699cc;
-  --mantine-primary-color-filled-hover: #79a8d5;
+  --mantine-primary-color-filled: #3f74a8;
+  --mantine-primary-color-filled-hover: #4a80b5;
   --mantine-primary-color-light: #344754;
   --mantine-primary-color-light-hover: #3c5261;
   --mantine-primary-color-light-color: #a9c5e5;
-  --mantine-color-blue-text: var(--mantine-primary-color-filled);
+  --mantine-color-blue-text: #6699cc;
   --mantine-color-blue-filled: var(--mantine-primary-color-filled);
   --mantine-color-blue-filled-hover: var(--mantine-primary-color-filled-hover);
   --mantine-color-blue-light: var(--mantine-primary-color-light);
   --mantine-color-blue-light-hover: var(--mantine-primary-color-light-hover);
   --mantine-color-blue-light-color: var(--mantine-primary-color-light-color);
-  --mantine-color-blue-outline: var(--mantine-primary-color-filled);
+  --mantine-color-blue-outline: #6699cc;
 }
 
 :root[data-agork-theme="claude-light"],

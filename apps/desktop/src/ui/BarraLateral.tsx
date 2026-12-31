@@ -265,9 +265,8 @@ export function BarraLateral({
               <NavLink
                 className="sidebar-list-item"
                 leftSection={<IconPlus size={17} />}
-                label={t("New")}
+                label={t(skillsAtivo ? "Nova skill" : modoChatAtivo ? "Novo chat" : "Novo projeto")}
                 onClick={onAdicionar}
-                aria-label={t("New")}
               />
             </Tooltip>
           )}
@@ -518,8 +517,15 @@ export function BarraLateral({
                       onAbrirProjeto(projeto);
                     }}
                     rightSection={
-                      emHover || menuProjetoAberto === projeto.root ? (
-                        <Box onClick={(event) => event.stopPropagation()}>
+                      <Group gap={2} wrap="nowrap">
+                        {fixado && !emHover && menuProjetoAberto !== projeto.root && (
+                          <IconPinnedFilled size={12} color="var(--mantine-color-blue-6)" />
+                        )}
+                        <Box
+                          className="sidebar-item-actions"
+                          data-visible={emHover || menuProjetoAberto === projeto.root || undefined}
+                          onClick={(event) => event.stopPropagation()}
+                        >
                           <Menu
                             position="bottom-end"
                             withinPortal
@@ -562,9 +568,7 @@ export function BarraLateral({
                             </Menu.Dropdown>
                           </Menu>
                         </Box>
-                      ) : fixado ? (
-                        <IconPinnedFilled size={12} color="var(--mantine-color-blue-6)" />
-                      ) : null
+                      </Group>
                     }
                   />
                   {temThreads && expandido && (
@@ -643,7 +647,8 @@ export function BarraLateral({
                           ) : (
                             <Tooltip label={t("Em progresso")} withinPortal>
                               <span
-                                aria-label="Em progresso"
+                                role="img"
+                                aria-label={t("Em progresso")}
                                 style={{
                                   display: "inline-block",
                                   width: 8,

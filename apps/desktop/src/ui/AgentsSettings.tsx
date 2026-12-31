@@ -65,7 +65,7 @@ function AvatarAgente({ value, size = "md" }: { value: string; size?: "md" | "lg
   const option = avatarOptions.find((avatar) => avatar.id === avatarValue) ?? avatarOptions[0];
   const importedImage = avatarValue.startsWith("data:image/");
   return (
-    <Avatar size={size} radius="xl" color={option.color} aria-label={importedImage ? t("Imported avatar") : t(option.label)}>
+    <Avatar size={size} radius="xl" color={option.color} role="img" aria-label={importedImage ? t("Imported avatar") : t(option.label)}>
       {importedImage
         ? <img src={avatarValue} alt="" draggable={false} style={{ display: "block", width: "100%", height: "100%", objectFit: "cover" }} />
         : <AgentAvatarGlyph id={option.id} size={size === "lg" ? 22 : 16} />}

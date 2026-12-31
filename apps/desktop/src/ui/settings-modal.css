@@ -44,6 +44,8 @@
   border-bottom: 1px solid var(--mantine-color-default-border);
 }
 
+.settings-group:last-child { border-bottom: none; }
+
 .settings-group:last-child { border-bottom: 0; }
 .settings-row { min-height: 44px; }
 

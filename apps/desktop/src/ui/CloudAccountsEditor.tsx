@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useT } from "./i18n";
 import {
   ActionIcon,
   Autocomplete,
@@ -174,6 +175,7 @@ export function CloudAccountsEditor({
   vaultKeys,
   onKubeContextsRefresh,
 }: Props) {
+  const t = useT();
   const [editing, setEditing] = useState<CloudAccount | null>(null);
   const [statusById, setStatusById] = useState<Record<string, CloudAuthStatus>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -334,7 +336,8 @@ export function CloudAccountsEditor({
                     <ActionIcon
                       size="sm"
                       variant="subtle"
-                      title="Verificar status SSO"
+                      title={t("Verificar status SSO")}
+                      aria-label={t("Verificar status SSO")}
                       disabled={isBusy}
                       onClick={() => void handleSsoAction(acc, "status")}
                     >
@@ -352,10 +355,10 @@ export function CloudAccountsEditor({
                     EKS
                   </Button>
                 )}
-                <ActionIcon size="sm" variant="subtle" onClick={() => setEditing({ ...acc })}>
+                <ActionIcon size="sm" variant="subtle" aria-label={t("Editar conta")} onClick={() => setEditing({ ...acc })}>
                   <IconEdit size={13} />
                 </ActionIcon>
-                <ActionIcon size="sm" variant="subtle" color="red" onClick={() => handleRemove(acc.id)}>
+                <ActionIcon size="sm" variant="subtle" color="red" aria-label={t("Remover conta")} onClick={() => handleRemove(acc.id)}>
                   <IconTrash size={13} />
                 </ActionIcon>
               </Group>

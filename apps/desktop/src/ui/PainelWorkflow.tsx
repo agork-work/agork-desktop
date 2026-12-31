@@ -489,13 +489,14 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
               <Group gap={2} wrap="nowrap" data-no-drag="true">
                 {onEditAgent && (
                   <Tooltip label={t("Editar agente")}>
-                    <ActionIcon size="xs" variant="subtle" onClick={() => onEditAgent(agent.id)}>
+                    <ActionIcon size="xs" variant="subtle" aria-label={`${t("Editar agente")}: ${agent.name}`} onClick={() => onEditAgent(agent.id)}>
                       <IconEdit size={13} />
                     </ActionIcon>
                   </Tooltip>
                 )}
-                <Tooltip label="Remover do fluxo">
+                <Tooltip label={t("Remover do fluxo")}>
                   <ActionIcon
+                    aria-label={`${t("Remover do fluxo")}: ${agent.name}`}
                     size="xs"
                     variant="subtle"
                     color="gray"
@@ -826,7 +827,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
           }}
         >
           <Text size="xs" fw={600} c="dimmed" mb="xs">
-            AGENTES DISPONÍVEIS ({availableAgents.length})
+            Agentes disponíveis ({availableAgents.length})
           </Text>
           <ScrollArea flex={1} type="auto">
             <Stack gap="xs">
@@ -864,8 +865,9 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
                           )}
                         </Stack>
                       </Group>
-                      <Tooltip label="Adicionar ao início do fluxo">
+                      <Tooltip label={t("Adicionar ao início do fluxo")}>
                         <ActionIcon
+                          aria-label={`${t("Adicionar ao início do fluxo")}: ${agent.name}`}
                           size="xs"
                           variant="light"
                           data-no-drag="true"

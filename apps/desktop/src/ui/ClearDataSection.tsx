@@ -50,9 +50,9 @@ const MODULES: ModuleItem[] = [
   },
   {
     id: "roles",
-    label: "Configuração de papéis (Roles)",
-    description: "Remove todos os papéis e a ordem de execução de workflow.",
-    cascadeWarning: "Agentes vinculados a esses papéis perderão o papel atribuído e as skills herdadas dele.",
+    label: "Configuração de funções",
+    description: "Remove todas as funções e a ordem de execução de workflow.",
+    cascadeWarning: "Os agentes com essas funções ficam sem função e perdem as skills herdadas dela.",
   },
   {
     id: "providers",
@@ -174,12 +174,13 @@ export function ClearDataSection({ onAllCleared }: { onAllCleared: () => void })
           <Stack gap={2} style={{ minWidth: 0 }}>
             <Text size="sm" fw={600}>Backup das configurações (.zip)</Text>
             <Text size="xs" c="dimmed">
-              Exporta um arquivo ZIP contendo um JSON para cada módulo (agentes, projetos, papéis, provedores, Vault, MCP e skills).
+              Exporta um arquivo ZIP contendo um JSON para cada módulo (agentes, projetos, funções, provedores, Vault, MCP e skills).
             </Text>
           </Stack>
           <Button
             size="xs"
             variant="light"
+            style={{ flexShrink: 0 }}
             leftSection={<IconDownload size={14} />}
             loading={backingUp}
             onClick={() => void handleBackup()}
@@ -190,9 +191,9 @@ export function ClearDataSection({ onAllCleared }: { onAllCleared: () => void })
       </Paper>
 
       <Stack gap="xs">
-        <Text size="sm" fw={600}>Limpeza granular por módulo</Text>
+        <Text size="sm" fw={600}>Limpar por tipo de dado</Text>
         <Text size="xs" c="dimmed">
-          Escolha exatamente o que deseja limpar. Verifique o aviso de impacto em cascata antes de confirmar.
+          Escolha o que limpar. O texto em laranja diz o que mais será afetado.
         </Text>
         <Stack gap="xs" mt={4}>
           {MODULES.map((item) => (
@@ -214,6 +215,8 @@ export function ClearDataSection({ onAllCleared }: { onAllCleared: () => void })
                   size="xs"
                   variant="subtle"
                   color="red"
+                  style={{ flexShrink: 0 }}
+                  aria-label={`Limpar: ${item.label}`}
                   leftSection={<IconTrash size={14} />}
                   onClick={() => {
                     setError(null);
@@ -241,12 +244,13 @@ export function ClearDataSection({ onAllCleared }: { onAllCleared: () => void })
               )}
             </Group>
             <Text size="xs" c="dimmed">
-              Remove permanentemente toda a pasta <code>~/.agork</code> (agentes, projetos, papéis, provedores, Vault, MCP, skills e históricos) e encerra o aplicativo.
+              Remove permanentemente toda a pasta <code>~/.agork</code> (agentes, projetos, funções, provedores, Vault, MCP, skills e históricos) e encerra o aplicativo.
             </Text>
           </Stack>
           <Button
             size="xs"
             color="red"
+            style={{ flexShrink: 0 }}
             leftSection={<IconDatabaseX size={14} />}
             onClick={() => {
               setError(null);
@@ -272,9 +276,9 @@ export function ClearDataSection({ onAllCleared }: { onAllCleared: () => void })
         centered
       >
         <Stack gap="md">
-          <Alert color="orange" variant="light" icon={<IconAlertTriangle size={16} />} title="Aviso de impacto em cascata">
+          <Alert color="orange" variant="light" icon={<IconAlertTriangle size={16} />} title="O que mais será afetado">
             {pending?.kind === "all"
-              ? "Esta ação apagará permanentemente todas as configurações, agentes, projetos, papéis, provedores, Vault, MCP servers e skills em ~/.agork. O aplicativo será encerrado em seguida."
+              ? "Esta ação apagará permanentemente todas as configurações, agentes, projetos, funções, provedores, Vault, MCP servers e skills em ~/.agork. O aplicativo será encerrado em seguida."
               : pending?.item.cascadeWarning}
           </Alert>
 

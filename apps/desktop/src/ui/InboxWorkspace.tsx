@@ -27,7 +27,7 @@ import {
 } from "@tabler/icons-react";
 import type { InboxItem } from "./inbox-types";
 import type { PlannedStep } from "./step-plan";
-import { useT } from "./i18n";
+import { useLanguage, useT } from "./i18n";
 
 interface Props {
   item: InboxItem | null;
@@ -181,6 +181,7 @@ export function InboxWorkspace({
   onDelete,
 }: Props) {
   const t = useT();
+  const language = useLanguage();
   const [editedSteps, setEditedSteps] = useState<PlannedStep[]>([]);
   const [feedback, setFeedback] = useState("");
   const [copiedId, setCopiedId] = useState(false);
@@ -297,12 +298,12 @@ export function InboxWorkspace({
             {t("Abrir no chat")}
           </Button>
           <Tooltip label={item.read ? t("Marcar como não lida") : t("Marcar como lida")}>
-            <ActionIcon variant="subtle" color="gray" size="sm" onClick={() => onToggleRead(item.id)}>
+            <ActionIcon variant="subtle" color="gray" size="sm" aria-label={item.read ? t("Marcar como não lida") : t("Marcar como lida")} onClick={() => onToggleRead(item.id)}>
               {item.read ? <IconMail size={16} /> : <IconMailOpened size={16} />}
             </ActionIcon>
           </Tooltip>
           <Tooltip label={t("Remover da caixa de entrada")}>
-            <ActionIcon variant="subtle" color="red" size="sm" onClick={() => onDelete(item.id)}>
+            <ActionIcon variant="subtle" color="red" size="sm" aria-label={t("Remover da caixa de entrada")} onClick={() => onDelete(item.id)}>
               <IconTrash size={16} />
             </ActionIcon>
           </Tooltip>
@@ -310,12 +311,12 @@ export function InboxWorkspace({
       </Group>
 
       {/* Corpo do plano / entrega */}
-      <ScrollArea flex={1} mih={0} type="auto" px="md" py="md">
+      <ScrollArea flex={1} mih={0} type="auto" px="md" py="md" viewportProps={{ tabIndex: 0, role: "region", "aria-label": item.title }}>
         <Stack gap="md" maw={820} mx="auto">
           <Group gap="xs" c="dimmed">
             <Text size="xs" fw={600}>{item.projectName}</Text>
             {item.agentName && <Text size="xs">· @{item.agentName}</Text>}
-            <Text size="xs">· {new Date(item.createdAt).toLocaleString()}</Text>
+            <Text size="xs">· {new Date(item.createdAt).toLocaleString(language, { dateStyle: "short", timeStyle: "short" })}</Text>
           </Group>
 
           {item.summary && (

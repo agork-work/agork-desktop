@@ -150,11 +150,11 @@ export function SkillEditorWorkspace({ initialSkill, onClose }: Props) {
         </Group>
         {error && <Alert color="red" variant="light" m="sm" withCloseButton onClose={() => setError(null)}>{error}</Alert>}
         <Group px="md" py="xs" gap={4} style={{ borderBottom: "1px solid var(--mantine-color-default-border)" }}>
-          <Tooltip label={t("Heading")}><ActionIcon variant="subtle" onClick={() => insertMarkdown("## ", "")}><IconHeading size={17} /></ActionIcon></Tooltip>
-          <Tooltip label={t("Bold")}><ActionIcon variant="subtle" onClick={() => insertMarkdown("**", "**")}><IconBold size={16} /></ActionIcon></Tooltip>
-          <Tooltip label={t("Bullet list")}><ActionIcon variant="subtle" onClick={() => insertMarkdown("- ", "")}><IconList size={16} /></ActionIcon></Tooltip>
-          <Tooltip label={t("Code block")}><ActionIcon variant="subtle" onClick={() => insertMarkdown("```\n", "\n```\n")}><IconCode size={16} /></ActionIcon></Tooltip>
-          <Tooltip label={t("Link")}><ActionIcon variant="subtle" onClick={() => insertMarkdown("[", "](https://) ")}><IconLink size={16} /></ActionIcon></Tooltip>
+          <Tooltip label={t("Heading")}><ActionIcon aria-label={t("Heading")} variant="subtle" onClick={() => insertMarkdown("## ", "")}><IconHeading size={17} /></ActionIcon></Tooltip>
+          <Tooltip label={t("Bold")}><ActionIcon aria-label={t("Bold")} variant="subtle" onClick={() => insertMarkdown("**", "**")}><IconBold size={16} /></ActionIcon></Tooltip>
+          <Tooltip label={t("Bullet list")}><ActionIcon aria-label={t("Bullet list")} variant="subtle" onClick={() => insertMarkdown("- ", "")}><IconList size={16} /></ActionIcon></Tooltip>
+          <Tooltip label={t("Code block")}><ActionIcon aria-label={t("Code block")} variant="subtle" onClick={() => insertMarkdown("```\n", "\n```\n")}><IconCode size={16} /></ActionIcon></Tooltip>
+          <Tooltip label={t("Link")}><ActionIcon aria-label={t("Link")} variant="subtle" onClick={() => insertMarkdown("[", "](https://) ")}><IconLink size={16} /></ActionIcon></Tooltip>
           <Text size="xs" c="dimmed" ml="xs">{t("Markdown text · save changes to update the skill")}</Text>
         </Group>
         <Box p="md" style={{ flex: 1, minHeight: 0 }}>

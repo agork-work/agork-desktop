@@ -626,7 +626,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
               return (
                 <Box key={id}>
                   {showGroupHeader && (
-                    <Text size="xs" fw={600} c="dimmed" tt="uppercase" px="xs" pt="sm" pb={4} style={{ letterSpacing: "0.05em" }}>
+                    <Text size="xs" fw={600} c="dimmed" px="xs" pt="sm" pb={4}>
                       {group}
                     </Text>
                   )}
@@ -732,6 +732,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                     hint={t("Por padrão, apenas conversas em progresso aparecem como subitens do projeto.")}
                   >
                     <Switch
+                      aria-label={t("Mostrar conversas concluídas no menu lateral")}
                       checked={Boolean(preferences.showCompletedThreadsInSidebar)}
                       onChange={(event) => setPreference("showCompletedThreadsInSidebar", event.currentTarget.checked)}
                     />
@@ -741,6 +742,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                     hint={t("Quando desativado, as atividades aparecem durante a execução e são ocultadas ao concluir.")}
                   >
                     <Switch
+                      aria-label={t("Manter atividade de ferramentas no chat")}
                       checked={preferences.keepToolActivityInChat !== false}
                       onChange={(event) => setPreference("keepToolActivityInChat", event.currentTarget.checked)}
                     />
@@ -798,7 +800,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                             <Text size="xs" fw={active ? 600 : 500} truncate="end">
                               {t(option.label)}
                             </Text>
-                            {active && <Badge size="xs" variant="light" color="blue">{t("Active")}</Badge>}
+                            {active && <Badge size="xs" variant="light" color="blue" style={{ flexShrink: 0 }}>{t("Active")}</Badge>}
                           </Group>
                         </button>
                       );
@@ -879,8 +881,6 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                     })}
                   </Box>
                 </PreferenceGroup>
-
-                <Divider />
 
                 <PreferenceGroup title="Provedores configurados (API)" description={t("Conecte serviços compatíveis com OpenAI usando sua própria chave de API.")}>
                   <Stack gap="sm">
@@ -1073,7 +1073,6 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                 <PreferenceGroup title="Configured agents" description="Agents pair an enabled harness and model with a required role.">
                   <AgentsSettings agents={agents} onAgentsChange={setAgents} skills={skills} roles={roles} roleNames={roles.map((role) => role.name)} toolStatuses={toolStatuses} onEditingChange={setEditingAgent} initialEditAgentId={editAgentId} onInitialEditHandled={onAgentEditHandled} />
                 </PreferenceGroup>
-                <Divider />
                 <PreferenceGroup title="Chat" description="Choose the default agent used when chatting without @mentioning another agent.">
                   <SettingRow label="Default chat agent" hint={t("You can still talk to any agent in chat using @name.")}>
                     <Select
@@ -1097,7 +1096,6 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                     />
                   </SettingRow>
                 </PreferenceGroup>
-                <Divider />
                 <PreferenceGroup title="Defaults for new agents" description="New agents start with these values. Each agent can change them.">
                   <SettingRow label="Tool">
                     <Select w={220} aria-label={t("Default tool")} placeholder={t("None")} clearable data={FERRAMENTAS.map(({ valor, rotulo }) => ({ value: valor, label: rotulo }))} value={agentDefaults.tool} onChange={(value) => {
@@ -1261,15 +1259,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
 
             {activeSection === "mcp" && (
               <Stack gap="lg" className="settings-section">
-                <Paper p="md" radius="md" withBorder>
-                  <Stack gap="sm">
-                    <Box>
-                      <Text size="sm" fw={600}>Servidores MCP</Text>
-                      <Text size="xs" c="dimmed">Conecte servidores Model Context Protocol (Jira, GitHub, Postgres, Cloudflare, AWS) disponíveis para os agentes. Você pode vincular MCPs específicos a cada ambiente em Vault &amp; Ambientes.</Text>
-                    </Box>
-                    <McpServersSettings projects={projects} />
-                  </Stack>
-                </Paper>
+                <McpServersSettings projects={projects} />
               </Stack>
             )}
 

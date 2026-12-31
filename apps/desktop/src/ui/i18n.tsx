@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useMemo, type ReactNode } from "react";
+import { MantineThemeProvider } from "@mantine/core";
 import type { ErroBackend } from "../api/types";
 
 export type Language = "pt-BR" | "es-US" | "en-US";
@@ -333,7 +334,7 @@ const errorMessages: Record<Language, Record<string, string>> = {
     "error.engine.no_start_node": "O fluxo de trabalho não tem etapa inicial: toda etapa tem uma ligação de entrada.", "error.engine.runner_missing": "Não há integração de execução para a ferramenta {tool}.", "error.engine.agent_failed": "O agente \"{name}\" falhou: {cause}", "error.engine.plan_rejected_limit": "O plano foi reprovado {max} vez(es), o limite de revisões. A execução parou.", "error.engine.loop_limit": "A volta de \"{from}\" para \"{to}\" chegou ao limite de {max} vez(es).", "error.engine.too_many_steps": "O fluxo de trabalho passou de {limit} etapas; provavelmente há um laço sem limite.", "error.engine.ambiguous_edge": "A etapa \"{node}\" tem mais de uma saída possível.",
     "error.tool.not_installed": "{tool} não está instalado ou não está no PATH.", "error.tool.spawn_failed": "não foi possível iniciar a ferramenta ({detail})", "error.tool.exit_code": "a ferramenta terminou com código {code}: {detail}", "error.tool.killed": "a ferramenta foi interrompida: {detail}", "error.tool.cancelled": "execução cancelada", "error.tool.protocol": "saída inesperada da ferramenta: {detail}",
     // Avisos durante a execução (evento `notice`).
-    "event.run.waiting_approval": "Plano aguardando sua aprovação", "event.run.agent_limit": "⚠ Aviso de limite da ferramenta: {message}", "event.run.agent_error": "✖ Erro da ferramenta: {message}",
+    "event.run.waiting_approval": "Plano aguardando sua aprovação", "event.run.agent_limit": "Aviso de limite da ferramenta: {message}", "event.run.agent_error": "✖ Erro da ferramenta: {message}",
   },
   "en-US": {
     "error.internal": "Internal error: {detail}", "error.state.unavailable": "The internal state is unavailable. Restart Agork.", "error.home.missing": "The HOME variable is not set.",
@@ -354,7 +355,7 @@ const errorMessages: Record<Language, Record<string, string>> = {
     "Erro ao iniciar o terminal: {erro}": "Couldn't start the terminal: {erro}",
     "error.engine.no_start_node": "The workflow has no starting step: every step has an incoming connection.", "error.engine.runner_missing": "There's no run integration for the {tool} tool.", "error.engine.agent_failed": "The agent \"{name}\" failed: {cause}", "error.engine.plan_rejected_limit": "The plan was rejected {max} time(s), the revision limit. The run stopped.", "error.engine.loop_limit": "The loop from \"{from}\" to \"{to}\" reached its limit of {max} time(s).", "error.engine.too_many_steps": "The workflow went past {limit} steps; there's probably a loop without a limit.", "error.engine.ambiguous_edge": "The step \"{node}\" has more than one possible way out.",
     "error.tool.not_installed": "{tool} isn't installed or isn't on the PATH.", "error.tool.spawn_failed": "couldn't start the tool ({detail})", "error.tool.exit_code": "the tool exited with code {code}: {detail}", "error.tool.killed": "the tool was interrupted: {detail}", "error.tool.cancelled": "run cancelled", "error.tool.protocol": "unexpected tool output: {detail}",
-    "event.run.waiting_approval": "Plan waiting for your approval", "event.run.agent_limit": "⚠ Tool limit warning: {message}", "event.run.agent_error": "✖ Tool error: {message}",
+    "event.run.waiting_approval": "Plan waiting for your approval", "event.run.agent_limit": "Tool limit warning: {message}", "event.run.agent_error": "✖ Tool error: {message}",
     "Execução concluída": "Run completed", "Execução cancelada": "Run cancelled", "Execução falhou: {reason}": "Run failed: {reason}", "(avisos: {warnings})": "(warnings: {warnings})",
   },
   "es-US": {
@@ -376,7 +377,7 @@ const errorMessages: Record<Language, Record<string, string>> = {
     "Erro ao iniciar o terminal: {erro}": "No se pudo iniciar la terminal: {erro}",
     "error.engine.no_start_node": "El flujo de trabajo no tiene paso inicial: todos los pasos tienen una conexión de entrada.", "error.engine.runner_missing": "No hay integración de ejecución para la herramienta {tool}.", "error.engine.agent_failed": "El agente \"{name}\" falló: {cause}", "error.engine.plan_rejected_limit": "El plan fue rechazado {max} vez/veces, el límite de revisiones. La ejecución se detuvo.", "error.engine.loop_limit": "El regreso de \"{from}\" a \"{to}\" alcanzó su límite de {max} vez/veces.", "error.engine.too_many_steps": "El flujo de trabajo superó {limit} pasos; probablemente hay un ciclo sin límite.", "error.engine.ambiguous_edge": "El paso \"{node}\" tiene más de una salida posible.",
     "error.tool.not_installed": "{tool} no está instalado o no está en el PATH.", "error.tool.spawn_failed": "no se pudo iniciar la herramienta ({detail})", "error.tool.exit_code": "la herramienta terminó con el código {code}: {detail}", "error.tool.killed": "la herramienta fue interrumpida: {detail}", "error.tool.cancelled": "ejecución cancelada", "error.tool.protocol": "salida inesperada de la herramienta: {detail}",
-    "event.run.waiting_approval": "Plan esperando tu aprobación", "event.run.agent_limit": "⚠ Aviso de límite de la herramienta: {message}", "event.run.agent_error": "✖ Error de la herramienta: {message}",
+    "event.run.waiting_approval": "Plan esperando tu aprobación", "event.run.agent_limit": "Aviso de límite de la herramienta: {message}", "event.run.agent_error": "✖ Error de la herramienta: {message}",
     "Execução concluída": "Ejecución completada", "Execução cancelada": "Ejecución cancelada", "Execução falhou: {reason}": "La ejecución falló: {reason}", "(avisos: {warnings})": "(avisos: {warnings})",
   },
 };
@@ -477,12 +478,58 @@ Object.assign(messages["es-US"], {
   "Execution progress": "Progreso de ejecución", "Description": "Descripción", "Request context": "Contexto de la solicitud", "Completion log": "Registro de finalización",
 });
 
+Object.assign(messages["pt-BR"], {
+  "Papéis": "Funções", "Defina responsabilidades e skills associadas a cada papel.": "Defina responsabilidades e skills de cada função.",
+  "Active": "Ativo", "Choose the default agent used when chatting without @mentioning another agent.": "Escolha quem responde quando você não menciona um agente com @.",
+  "Default chat agent": "Agente padrão do chat", "Select an agent": "Selecione um agente",
+  "You can still talk to any agent in chat using @name.": "Você ainda pode falar com qualquer agente usando @nome.",
+  "Delete all Agork data stored in your home folder.": "Apague dados do Agork salvos na sua pasta pessoal.",
+  "Edited {count} files": "{count} arquivos editados", "Undo": "Desfazer", "Show fewer files": "Mostrar menos arquivos", "Show {count} more files": "Mostrar mais {count} arquivos",
+  "View changes": "Ver alterações", "Diff is available until this chat is closed.": "As diferenças ficam disponíveis até este chat ser fechado.",
+  "Environment": "Ambiente", "Update available: {version}": "Atualização disponível: {version}", "Split": "Dividir", "Fazer split": "Dividir contexto",
+  "Connector": "Conector", "OpenRouter via OpenCode": "OpenRouter pelo OpenCode", "OpenRouter connector": "Conector OpenRouter",
+  "Save an OpenRouter API key before adding this connector to an agent.": "Salve uma chave de API do OpenRouter antes de usar este conector em um agente.",
+  "Choose an OpenRouter model before saving this agent.": "Escolha um modelo do OpenRouter antes de salvar este agente.",
+  "Choose or search an OpenRouter model": "Escolha ou busque um modelo do OpenRouter",
+  "API key saved": "Chave de API salva", "API key required": "Chave de API necessária", "Replace API key": "Substituir chave de API", "OpenRouter API key": "Chave de API do OpenRouter",
+  "Save key": "Salvar chave", "Create a key at": "Crie uma chave em",
+});
+Object.assign(messages["en-US"], {
+  "Adicionar ao início do fluxo": "Add to the start of the flow", "Remover do fluxo": "Remove from flow", "Verificar status SSO": "Check SSO status",
+  "Editar conta": "Edit account", "Remover conta": "Remove account", "Mensagem para o agente": "Message to the agent",
+  "Remover servidor?": "Remove server?",
+});
+Object.assign(messages["es-US"], {
+  "Adicionar ao início do fluxo": "Agregar al inicio del flujo", "Remover do fluxo": "Quitar del flujo", "Verificar status SSO": "Comprobar estado de SSO",
+  "Editar conta": "Editar cuenta", "Remover conta": "Quitar cuenta", "Mensagem para o agente": "Mensaje para el agente",
+  "Remover servidor?": "¿Quitar servidor?",
+});
+
 for (const language of Object.keys(errorMessages) as Language[]) Object.assign(messages[language], errorMessages[language]);
 
 const LanguageContext = createContext<Language>("pt-BR");
 
 export function I18nProvider({ language, children }: { language: Language; children: ReactNode }) {
-  return <LanguageContext.Provider value={language}>{children}</LanguageContext.Provider>;
+  // Nome acessível do X de fechar e selos sem caixa alta valem para o app inteiro.
+  const theme = useMemo(() => {
+    const closeButtonProps = { "aria-label": messages[language]["Fechar"] ?? "Fechar" };
+    return {
+      components: {
+        Modal: { defaultProps: { closeButtonProps } },
+        Alert: { defaultProps: { closeButtonLabel: closeButtonProps["aria-label"] } },
+        Badge: { defaultProps: { tt: "none" } },
+      },
+    };
+  }, [language]);
+  return (
+    <LanguageContext.Provider value={language}>
+      <MantineThemeProvider theme={theme}>{children}</MantineThemeProvider>
+    </LanguageContext.Provider>
+  );
+}
+
+export function useLanguage() {
+  return useContext(LanguageContext);
 }
 
 /** Valores para os marcadores `{nome}` do texto. */

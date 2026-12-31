@@ -1880,6 +1880,18 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
   };
 
   useEffect(() => {
+    if (chatOnly || compact) return;
+    const preencher = (event: Event) => {
+      const prompt = (event as CustomEvent<{ prompt?: string }>).detail?.prompt;
+      if (!prompt) return;
+      atualizarDraft((current) => [current.trim(), prompt].filter(Boolean).join("\n\n"), true);
+      composerRef.current?.focus();
+    };
+    window.addEventListener("agork:chat-prefill", preencher);
+    return () => window.removeEventListener("agork:chat-prefill", preencher);
+  }, [chatOnly, compact]);
+
+  useEffect(() => {
     setSuggestion(token ? (token.trigger === "@" ? "file" : "skill") : null);
   }, [token]);
 
@@ -3487,7 +3499,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                 )}
                 {mostrarBotaoThread && <Group className="chat-thread-actions" gap="xs">
                   {running && threadEmExecucao.current === thread.id ? (
-                    <Loader size={14} aria-label={t("In progress")} />
+                    <Loader size={14} role="status" aria-label={t("In progress")} />
                   ) : (() => {
                     const isDone = message.threadStatus === "done";
                     const toggleStatus = () => {
@@ -3709,7 +3721,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                           size="compact-xs"
                           variant="subtle"
                           color="gray"
-                          onClick={() => window.dispatchEvent(new CustomEvent("agork:open-thread", { detail: stepThreadId }))}
+                          onClick={() => window.dispatchEvent(new CustomEvent("agork:thread-open", { detail: stepThreadId }))}
                         >
                           {t("Abrir thread")}
                         </Button>
@@ -3864,6 +3876,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
             suppressContentEditableWarning
             role="textbox"
             aria-multiline="true"
+            aria-label={t("Mensagem para o agente")}
             data-placeholder={threadViewId ? t("Escreva uma mensagem nesta thread…") : chatOnly ? t("Escreva sua mensagem e use @ para escolher um agente…") : projetoAtual ? t("Envie uma mensagem para o Agork…") : t("Abra um projeto para começar")}
             onInput={() => {
               atualizarDraftComposer();

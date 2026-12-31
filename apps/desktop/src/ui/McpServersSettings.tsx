@@ -44,6 +44,7 @@ export function McpServersSettings({ projects }: { projects: ProjectInfo[] }) {
   const [envText, setEnvText] = useState("{}");
   const [headersText, setHeadersText] = useState("{}");
   const [busy, setBusy] = useState(false);
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testNotice, setTestNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -129,6 +130,7 @@ export function McpServersSettings({ projects }: { projects: ProjectInfo[] }) {
   };
 
   const removeServer = async (id: string) => {
+    setConfirmRemoveId(null);
     setBusy(true);
     setError(null);
     setSavedNotice(false);
@@ -240,18 +242,29 @@ export function McpServersSettings({ projects }: { projects: ProjectInfo[] }) {
                   >
                     Editar
                   </Button>
-                  <Tooltip label={t("Remove server")}>
+                  {confirmRemoveId === server.id ? (
+                    <Button
+                      size="compact-xs"
+                      color="red"
+                      disabled={busy}
+                      autoFocus
+                      onBlur={() => setConfirmRemoveId(null)}
+                      onClick={() => void removeServer(server.id)}
+                    >
+                      {t("Remover servidor?")}
+                    </Button>
+                  ) : <Tooltip label={t("Remove server")}>
                     <ActionIcon
                       size="sm"
                       color="red"
                       variant="subtle"
                       disabled={busy}
-                      onClick={() => void removeServer(server.id)}
+                      onClick={() => setConfirmRemoveId(server.id)}
                       aria-label={t("Remove server")}
                     >
                       <IconTrash size={14} />
                     </ActionIcon>
-                  </Tooltip>
+                  </Tooltip>}
                 </Group>
               </Group>
             </Paper>
