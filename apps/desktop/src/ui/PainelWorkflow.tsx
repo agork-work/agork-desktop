@@ -593,6 +593,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
   const runSingleAgent = (agent: Agent, promptText: string): Promise<{ ok: boolean; text: string }> =>
     new Promise((resolve) => {
       const runId = `wf-test-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      activeTestRunIdRef.current = runId;
       let deltaText = "";
       let logText = "";
       let settled = false;
@@ -603,6 +604,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
       const finish = (ok: boolean, text: string, errMsg?: string) => {
         if (settled) return;
         settled = true;
+        if (activeTestRunIdRef.current === runId) activeTestRunIdRef.current = null;
         unlisten?.();
         setPendingApproval((cur) => (cur?.agentId === agent.id ? null : cur));
         const finalBody = text.trim() || errMsg || (ok ? "Concluído." : "Erro na execução");

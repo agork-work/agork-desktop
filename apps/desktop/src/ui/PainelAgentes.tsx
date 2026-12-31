@@ -20,6 +20,8 @@ import { useT } from "./i18n";
 
 export interface TrackedAgentRun {
   id: string;
+  /** Execução (`run_id`) à qual o item pertence; usado para parar e encerrar só esta execução. */
+  runId?: string;
   kind: "coordinator" | "subagent";
   agentId: string;
   agentName: string;
@@ -236,7 +238,7 @@ export function PainelAgentes({ runs, tasks = [], onClearFinished }: Props) {
                                 if (item.kind === "subagent") {
                                   void cancelarSubagente(item.id).catch(() => {});
                                 } else {
-                                  void cancelarExecucao().catch(() => {});
+                                  void cancelarExecucao(item.runId).catch(() => {});
                                 }
                               }}
                             >

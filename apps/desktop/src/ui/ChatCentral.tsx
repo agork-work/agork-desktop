@@ -2178,16 +2178,15 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
           .map((item) => formatarInboxItemParaAgente(item))
           .join("\n\n---\n\n")
       : "";
-    const contextoWorktree = activeWorktreeRef.current
-      ? `[Worktree ativa: trabalhe exclusivamente no diretório "${activeWorktreeRef.current.path}" (branch "${activeWorktreeRef.current.branch}")]`
-      : "";
-    const contextualPrompt = [extraContextAtual.current, contextoWorktree, instructions, contextoSubagentes, contextoInbox, prompt].filter(Boolean).join("\n\n");
+    // A worktree ativa vira o diretório de trabalho da execução (`worktreePath`), em vez de
+    // aparecer apenas no texto do prompt (#89).
+    const contextualPrompt = [extraContextAtual.current, instructions, contextoSubagentes, contextoInbox, prompt].filter(Boolean).join("\n\n");
     if (threadEmExecucao.current) {
       window.dispatchEvent(new CustomEvent("agork:thread-status", {
         detail: { threadId: threadEmExecucao.current, status: "running" },
       }));
     }
-    await iniciarExecucao(contextualPrompt, agentId, isChatOnly, isPlanMode, attachments, threadEmExecucao.current ?? undefined, runId);
+    await iniciarExecucao(contextualPrompt, agentId, isChatOnly, isPlanMode, attachments, threadEmExecucao.current ?? undefined, runId, activeWorktreeRef.current?.path);
   };
 
   executarProximoPassoRef.current = (plan, stepIndex) => {

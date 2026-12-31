@@ -576,6 +576,7 @@ export default function App() {
             ...atual,
             {
               id: runKey,
+              runId: payload.runId,
               kind: "coordinator",
               agentId: payload.id,
               agentName: payload.name,
@@ -657,7 +658,7 @@ export default function App() {
         const finalStatus = payload.status === "completed" ? "completed" : payload.status === "cancelled" ? "cancelled" : "failed";
         setExecucoesAgentes((atual) =>
           atual.map((item) =>
-            item.status === "running" && (!doneRunId || !("runId" in item) || (item as { runId?: string }).runId === doneRunId)
+            item.status === "running" && (!doneRunId || !item.runId || item.runId === doneRunId)
               ? { ...item, status: finalStatus, finishedAt: Date.now() }
               : item,
           ),
