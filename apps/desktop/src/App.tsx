@@ -2009,6 +2009,8 @@ export default function App() {
           repositorios={repositorios}
           reposDaConversa={reposUsados}
           onAbrirRepositorio={abrirRepositorio}
+          qualityResults={quality.results}
+          onOpenQuality={setQualityGateId}
           onAbrirProjeto={(projeto) => void abrir(projeto)}
           painelAberto={painelAberto}
           onAlternarPainel={alternarPainel}

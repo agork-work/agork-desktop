@@ -8,7 +8,7 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 
 ### Alterado
 - A coluna lateral não tem mais o seletor Chat/Código. "Chat (sem projeto)" é a primeira opção do seletor de projeto, com ícone; escolher um projeto entra no modo dele (#164).
-- Repositórios saem da coluna lateral. Branch, PRs abertos e pipeline de cada repositório ficam num botão no cabeçalho da conversa (#164).
+- Repositórios saem da coluna lateral. Branch, PRs abertos, pipeline e Quality Gate de cada repositório ficam num botão no cabeçalho da conversa (#164).
 
 ## [v0.6.0] - 2026-12-31
 
