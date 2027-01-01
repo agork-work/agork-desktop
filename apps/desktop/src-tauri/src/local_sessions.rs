@@ -20,6 +20,7 @@ pub struct LocalCliSessionSummary {
     pub title: String,
     pub updated_at_ms: u64,
     pub message_count: usize,
+    pub message_count_complete: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -92,10 +93,10 @@ fn extract_text_from_content(content: &Value) -> String {
 }
 
 fn parse_session_jsonl(path: &Path) -> Vec<ImportedCliMessage> {
-    parse_session_jsonl_limited(path, None, None)
+    parse_session_jsonl_limited(path, None, None).0
 }
 
-fn parse_session_jsonl_head(path: &Path) -> Vec<ImportedCliMessage> {
+fn parse_session_jsonl_head(path: &Path) -> (Vec<ImportedCliMessage>, bool) {
     // Lê apenas o início do arquivo (até 64 KB ou 80 linhas) para montar a lista sem travar.
     parse_session_jsonl_limited(path, Some(64 * 1024), Some(80))
 }
@@ -104,9 +105,9 @@ fn parse_session_jsonl_limited(
     path: &Path,
     max_bytes: Option<usize>,
     max_lines: Option<usize>,
-) -> Vec<ImportedCliMessage> {
+) -> (Vec<ImportedCliMessage>, bool) {
     let Ok(file) = fs::File::open(path) else {
-        return Vec::new();
+        return (Vec::new(), true);
     };
     parse_session_jsonl_reader(file, max_bytes, max_lines)
 }
@@ -115,30 +116,28 @@ fn parse_session_jsonl_reader(
     reader: impl Read,
     max_bytes: Option<usize>,
     max_lines: Option<usize>,
-) -> Vec<ImportedCliMessage> {
+) -> (Vec<ImportedCliMessage>, bool) {
     // Limita também uma única linha muito grande antes de alocá-la.
-    let reader = BufReader::new(reader.take(max_bytes.map_or(u64::MAX, |n| n as u64)));
+    let reader =
+        BufReader::new(reader.take(max_bytes.map_or(u64::MAX, |n| n.saturating_add(1) as u64)));
     let mut messages = Vec::new();
     let mut bytes_read = 0usize;
+    let mut complete = true;
 
     for (idx, line) in reader.lines().map_while(Result::ok).enumerate() {
         let lines_read = idx + 1;
-        bytes_read += line.len() + 1;
+        bytes_read = bytes_read.saturating_add(line.len() + 1);
+        if max_lines.is_some_and(|limit| lines_read > limit)
+            || max_bytes.is_some_and(|limit| bytes_read > limit)
+        {
+            complete = false;
+            break;
+        }
         let trimmed = line.trim();
         if trimmed.is_empty() {
-            if max_bytes.is_some_and(|limit| bytes_read >= limit)
-                || max_lines.is_some_and(|limit| lines_read >= limit)
-            {
-                break;
-            }
             continue;
         }
         let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
-            if max_bytes.is_some_and(|limit| bytes_read >= limit)
-                || max_lines.is_some_and(|limit| lines_read >= limit)
-            {
-                break;
-            }
             continue;
         };
 
@@ -160,11 +159,6 @@ fn parse_session_jsonl_reader(
                         text,
                     });
                 }
-                if max_bytes.is_some_and(|limit| bytes_read >= limit)
-                    || max_lines.is_some_and(|limit| lines_read >= limit)
-                {
-                    break;
-                }
                 continue;
             }
         }
@@ -185,15 +179,9 @@ fn parse_session_jsonl_reader(
                 }
             }
         }
-
-        if max_bytes.is_some_and(|limit| bytes_read >= limit)
-            || max_lines.is_some_and(|limit| lines_read >= limit)
-        {
-            break;
-        }
     }
 
-    messages
+    (messages, complete)
 }
 
 fn derive_title(path: &Path, messages: &[ImportedCliMessage]) -> String {
@@ -265,7 +253,7 @@ fn list_local_cli_sessions_sync(
 
     let mut out = Vec::new();
     for (source, path, updated_at_ms) in candidates {
-        let messages = parse_session_jsonl_head(&path);
+        let (messages, message_count_complete) = parse_session_jsonl_head(&path);
         if messages.is_empty() {
             continue;
         }
@@ -282,6 +270,7 @@ fn list_local_cli_sessions_sync(
             title,
             updated_at_ms,
             message_count: messages.len(),
+            message_count_complete,
         });
     }
 
@@ -362,9 +351,11 @@ mod tests {
     #[test]
     fn session_preview_never_reads_past_byte_limit_for_a_large_line() {
         let mut input = Cursor::new(vec![b'x'; 1_000_000]);
-        let messages = parse_session_jsonl_reader(&mut input, Some(64 * 1024), Some(80));
+        let (messages, complete) =
+            parse_session_jsonl_reader(&mut input, Some(64 * 1024), Some(80));
         assert!(messages.is_empty());
-        assert_eq!(input.position(), 64 * 1024);
+        assert!(!complete);
+        assert_eq!(input.position(), 64 * 1024 + 1);
     }
 
     #[test]

@@ -60,7 +60,7 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 - Migração automática de workflows legados (`workflow_order`) para workflows salvos no SQLite e remoção de `api/workflow.ts` (#111).
 - Chaves de provedores migradas de `secrets.json` em texto puro para `~/.agork/secrets.enc` criptografado com AES-256-GCM + Argon2id (#106).
 - Snapshot de arquivos alterados agora usa `git status --porcelain` em repositórios Git (#101).
-- Comandos longos (Quality Gate com progresso e cancelamento, worktrees, instalação/scan de skills e listagem de sessões CLI lendo só o início do arquivo) movidos para `spawn_blocking` fora da thread da janela (#97).
+- Comandos longos (Quality Gate com progresso e cancelamento, worktrees, instalação/scan de skills e listagem de sessões CLI lendo só o início do arquivo) movidos para `spawn_blocking` fora da thread da janela; contagens de sessões parciais agora são indicadas na lista (#97).
 - Otimização de streaming com store externo (`chatStreamStore`), callbacks estáveis na busca global e linha de mensagem memoizada (#98).
 - A barra de ícones deu lugar a uma coluna lateral única; no macOS e Windows, recolher a coluna não cria mais uma faixa no topo e o botão de reabrir fica na linha do cabeçalho, alinhado aos botões nativos (#120).
 
