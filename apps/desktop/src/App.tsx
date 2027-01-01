@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type KeyboardEvent, type PointerEvent, type SetStateAction } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type KeyboardEvent, type PointerEvent, type SetStateAction } from "react";
 import { AppShell, Alert, Box } from "@mantine/core";
 import { Spotlight, type SpotlightActionGroupData } from "@mantine/spotlight";
 import { IconFolder, IconMessage, IconPuzzle, IconSearch } from "@tabler/icons-react";
@@ -29,6 +29,7 @@ import { SplitWorkspaceView } from "./ui/SplitWorkspaceView";
 import { PainelLateral } from "./ui/PainelLateral";
 import type { SkillSelection } from "./ui/SkillEditorWorkspace";
 import { carregarMensagensProjeto, gerarTituloThread, salvarMensagensProjeto, semImagensEmbutidas, type ChatMessage, type ChatSession } from "./ui/chat-types";
+import { getChatMessages, initializeChatMessages, replaceChatMessages, updateChatMessages } from "./ui/chat-message-store";
 import { carregarInboxItems, gerarProximoInboxId, salvarInboxItems, type InboxItem } from "./ui/inbox-types";
 import releaseNotes from "./generated/release-notes.json";
 import { InboxWorkspace } from "./ui/InboxWorkspace";
@@ -1089,9 +1090,8 @@ export default function App() {
         )}
         {painelAberto === "thread" && threadSelecionadaId && (() => {
           const mensagensAtuais = chatOnly ? mensagensChat : mensagensProjeto;
-          const mensagensDaThread = mensagensAtuais.filter((message) => message.id === threadSelecionadaId || message.threadId === threadSelecionadaId);
           const atualizarThread = (atualizar: SetStateAction<ChatMessage[]>) => {
-            const atualizarMensagens = chatOnly ? setMensagensChat : atualizarMensagensProjeto;
+            const atualizarMensagens = chatOnly ? atualizarMensagensChat : atualizarMensagensProjeto;
             atualizarMensagens((atuais) => {
               const outrasMensagens = atuais.filter((message) => message.id !== threadSelecionadaId && message.threadId !== threadSelecionadaId);
               const threadAtual = atuais.filter((message) => message.id === threadSelecionadaId || message.threadId === threadSelecionadaId);
@@ -1099,7 +1099,7 @@ export default function App() {
               return [...outrasMensagens, ...threadAtualizada];
             });
           };
-          return <ChatCentral key={`thread:${threadSelecionadaId}`} compact threadViewId={threadSelecionadaId} externalRunning={threadStatusPorId[threadSelecionadaId] === "running"} projetoAtual={chatOnly ? null : projetoAtual} chatOnly={chatOnly} messages={mensagensDaThread} setMessages={atualizarThread} keepToolActivityInChat={preferencias.keepToolActivityInChat !== false} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} />;
+          return <ChatCentral key={`thread:${threadSelecionadaId}`} compact threadViewId={threadSelecionadaId} externalRunning={threadStatusPorId[threadSelecionadaId] === "running"} projetoAtual={chatOnly ? null : projetoAtual} chatOnly={chatOnly} messageStoreKey={chatOnly ? (chatAtualId ? `chat:${chatAtualId}` : null) : projetoAtual && historicoProjetoCarregado === projetoAtual.root ? `project:${projetoAtual.root}` : null} messages={mensagensAtuais} setMessages={atualizarThread} keepToolActivityInChat={preferencias.keepToolActivityInChat !== false} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} />;
         })()}
       </PainelLateral>
       {!maximizado && (
@@ -1164,6 +1164,16 @@ export default function App() {
   const mensagensProjetoPorRootRef = useRef<Map<string, ChatMessage[]>>(new Map());
   const chatAtualIdRef = useRef<string | null>(chatAtualId);
   chatAtualIdRef.current = chatAtualId;
+  const chatsRef = useRef(chats);
+  chatsRef.current = chats;
+  const mensagensChatRef = useRef(mensagensChat);
+  mensagensChatRef.current = mensagensChat;
+  const mensagensProjetoRef = useRef(mensagensProjeto);
+  mensagensProjetoRef.current = mensagensProjeto;
+  const sincronizarMensagensProjetoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sincronizarMensagensChatTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const salvarMensagensProjetoTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const sincronizarChatsTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const projetoAtualRef = useRef<ProjectInfo | null>(projetoAtual);
   projetoAtualRef.current = projetoAtual;
   const historicoProjetoCarregadoRef = useRef<string | null>(historicoProjetoCarregado);
@@ -1178,6 +1188,7 @@ export default function App() {
     }
     const emMemoria = mensagensProjetoPorRootRef.current.get(root);
     if (emMemoria) {
+      initializeChatMessages(`project:${root}`, emMemoria);
       setMensagensProjeto(emMemoria);
       setHistoricoProjetoCarregado(root);
       return;
@@ -1187,11 +1198,13 @@ export default function App() {
     carregarMensagensProjeto(root).then((messages) => {
       if (!ativo) return;
       mensagensProjetoPorRootRef.current.set(root, messages);
+      replaceChatMessages(`project:${root}`, messages);
       setMensagensProjeto(messages);
       setHistoricoProjetoCarregado(root);
     }).catch((failure) => {
       if (!ativo) return;
       console.error("agork: não foi possível restaurar o histórico do projeto", failure);
+      replaceChatMessages(`project:${root}`, []);
       setMensagensProjeto([]);
       setHistoricoProjetoCarregado(root);
     });
@@ -1245,6 +1258,7 @@ export default function App() {
       projetosParaCarregar.map(async (projeto) => {
         const msgs = await carregarMensagensProjeto(projeto.root).catch(() => []);
         mensagensProjetoPorRootRef.current.set(projeto.root, msgs);
+        initializeChatMessages(`project:${projeto.root}`, msgs);
         const threads: ProjectThreadItem[] = msgs
           .filter((msg) => msg.role === "user" && !msg.threadId && msg.id && msg.text.trim())
           .map((msg) => ({
@@ -1307,15 +1321,42 @@ export default function App() {
       .catch(() => {});
   };
 
-  const atualizarMensagensProjeto: Dispatch<SetStateAction<ChatMessage[]>> = (update) => {
-    if (!projetoAtual || projetoAtual.kind === "google-drive" || historicoProjetoCarregado !== projetoAtual.root) return;
-    const root = projetoAtual.root;
-    setMensagensProjeto((atuais) => {
-      const proximo = typeof update === "function" ? update(atuais) : update;
-      mensagensProjetoPorRootRef.current.set(root, proximo);
-      return proximo;
-    });
-  };
+  const atualizarMensagensProjeto = useCallback<Dispatch<SetStateAction<ChatMessage[]>>>((update) => {
+    const root = projetoAtualRef.current?.root;
+    if (!root || projetoAtualRef.current?.kind === "google-drive" || historicoProjetoCarregadoRef.current !== root) return;
+    const key = `project:${root}`;
+    initializeChatMessages(key, mensagensProjetoPorRootRef.current.get(root) ?? mensagensProjetoRef.current);
+    const proximo = updateChatMessages(key, update);
+    mensagensProjetoPorRootRef.current.set(root, proximo);
+    if (sincronizarMensagensProjetoTimer.current) clearTimeout(sincronizarMensagensProjetoTimer.current);
+    sincronizarMensagensProjetoTimer.current = setTimeout(() => {
+      sincronizarMensagensProjetoTimer.current = null;
+      const latest = getChatMessages(key);
+      if (projetoAtualRef.current?.root === root) {
+        setMensagensProjeto(latest);
+      } else {
+        void salvarMensagensProjeto(root, latest).catch(() => {});
+      }
+    }, 1000);
+  }, []);
+
+  const atualizarMensagensChat = useCallback<Dispatch<SetStateAction<ChatMessage[]>>>((update) => {
+    const id = chatAtualIdRef.current;
+    if (!id) return;
+    const key = `chat:${id}`;
+    const chat = chatsRef.current.find((item) => item.id === id);
+    initializeChatMessages(key, mensagensChatRef.current.length ? mensagensChatRef.current : chat?.messages ?? []);
+    updateChatMessages(key, update);
+    if (sincronizarMensagensChatTimer.current) clearTimeout(sincronizarMensagensChatTimer.current);
+    sincronizarMensagensChatTimer.current = setTimeout(() => {
+      sincronizarMensagensChatTimer.current = null;
+      const latest = getChatMessages(key);
+      if (chatAtualIdRef.current === id) setMensagensChat(latest);
+      setChats((current) => current.map((item) => item.id === id
+        ? { ...item, messages: latest, updatedAt: Date.now() }
+        : item));
+    }, 1000);
+  }, []);
 
   const atualizarMensagensDeOrigem = (
     origin: { chatOnly: boolean; projectRoot: string | null; chatId: string | null },
@@ -1323,17 +1364,25 @@ export default function App() {
   ) => {
     if (origin.chatOnly) {
       if (origin.chatId && origin.chatId === chatAtualIdRef.current) {
-        setMensagensChat(update);
+        atualizarMensagensChat(update);
       } else if (origin.chatId) {
-        setChats((atuais) =>
-          atuais.map((chat) => {
-            if (chat.id !== origin.chatId) return chat;
-            const proximo = typeof update === "function" ? update(chat.messages) : update;
-            return { ...chat, messages: proximo, updatedAt: Date.now() };
-          }),
-        );
+        const id = origin.chatId;
+        const chat = chatsRef.current.find((item) => item.id === id);
+        if (!chat) return;
+        const key = `chat:${id}`;
+        initializeChatMessages(key, chat.messages);
+        updateChatMessages(key, update);
+        const existing = sincronizarChatsTimers.current.get(id);
+        if (existing) clearTimeout(existing);
+        sincronizarChatsTimers.current.set(id, setTimeout(() => {
+          sincronizarChatsTimers.current.delete(id);
+          const latest = getChatMessages(key);
+          setChats((atual) => atual.map((item) => item.id === id
+            ? { ...item, messages: latest, updatedAt: Date.now() }
+            : item));
+        }, 1000));
       } else {
-        setMensagensChat(update);
+        atualizarMensagensChat(update);
       }
       return;
     }
@@ -1343,17 +1392,19 @@ export default function App() {
       return;
     }
     if (projetoAtualRef.current?.root === root && historicoProjetoCarregadoRef.current === root) {
-      setMensagensProjeto((atuais) => {
-        const proximo = typeof update === "function" ? update(atuais) : update;
-        mensagensProjetoPorRootRef.current.set(root, proximo);
-        return proximo;
-      });
+      atualizarMensagensProjeto(update);
       return;
     }
-    const atuais = mensagensProjetoPorRootRef.current.get(root) ?? [];
-    const proximo = typeof update === "function" ? update(atuais) : update;
+    const key = `project:${root}`;
+    initializeChatMessages(key, mensagensProjetoPorRootRef.current.get(root) ?? []);
+    const proximo = updateChatMessages(key, update);
     mensagensProjetoPorRootRef.current.set(root, proximo);
-    void salvarMensagensProjeto(root, proximo).catch(() => {});
+    const existing = salvarMensagensProjetoTimers.current.get(root);
+    if (existing) clearTimeout(existing);
+    salvarMensagensProjetoTimers.current.set(root, setTimeout(() => {
+      salvarMensagensProjetoTimers.current.delete(root);
+      void salvarMensagensProjeto(root, getChatMessages(key)).catch(() => {});
+    }, 1000));
   };
 
   const abrir = async (projeto: ProjectInfo) => {
@@ -1690,6 +1741,55 @@ export default function App() {
     if (projeto) propsSidebar.onAbrirProjeto(projeto);
   };
 
+  const globalSpotlightHandlers = useRef({
+    abrirProjeto: (_projeto: ProjectInfo) => {},
+    abrirThread: (_projeto: ProjectInfo, _threadId: string) => {},
+    abrirChat: (_chat: ChatSession) => {},
+    abrirSkill: (_skill: SkillInfo) => {},
+  });
+  globalSpotlightHandlers.current = {
+    abrirProjeto: (projeto) => {
+      setSkillEditor(null);
+      if (painelAberto === "thread") setPainelAberto(null);
+      setThreadSelecionadaId(null);
+      void abrir(projeto);
+    },
+    abrirThread: (projeto, threadId) => {
+      setSkillEditor(null);
+      void abrirThreadDoProjeto(projeto, threadId);
+    },
+    abrirChat: (chat) => {
+      setSkillEditor(null);
+      abrirChat(chat);
+    },
+    abrirSkill: (skill) => {
+      if (skill.path) editarSkill({ path: skill.path, name: skill.name });
+    },
+  };
+  const abrirProjetoNoSpotlight = useCallback((projeto: ProjectInfo) => globalSpotlightHandlers.current.abrirProjeto(projeto), []);
+  const abrirThreadNoSpotlight = useCallback((projeto: ProjectInfo, threadId: string) => globalSpotlightHandlers.current.abrirThread(projeto, threadId), []);
+  const abrirChatNoSpotlight = useCallback((chat: ChatSession) => globalSpotlightHandlers.current.abrirChat(chat), []);
+  const abrirSkillNoSpotlight = useCallback((skill: SkillInfo) => globalSpotlightHandlers.current.abrirSkill(skill), []);
+  const mainMessageStoreKey = chatOnly
+    ? (chatAtualId ? `chat:${chatAtualId}` : null)
+    : projetoAtual && projetoAtual.kind !== "google-drive" && historicoProjetoCarregado === projetoAtual.root
+      ? `project:${projetoAtual.root}`
+      : null;
+  const mainMessagesSeedRef = useRef<{ key: string | null; messages: ChatMessage[] }>({ key: null, messages: [] });
+  if (mainMessagesSeedRef.current.key !== mainMessageStoreKey) {
+    mainMessagesSeedRef.current = { key: mainMessageStoreKey, messages: chatOnly ? mensagensChat : mensagensProjeto };
+  }
+  const mainMessagesSeed = mainMessagesSeedRef.current.messages;
+  const atualizarMensagensDeOrigemRef = useRef(atualizarMensagensDeOrigem);
+  atualizarMensagensDeOrigemRef.current = atualizarMensagensDeOrigem;
+  const atualizarOrigemEstavel = useCallback((origin: { chatOnly: boolean; projectRoot: string | null; chatId: string | null }, update: SetStateAction<ChatMessage[]>) => {
+    atualizarMensagensDeOrigemRef.current(origin, update);
+  }, []);
+  const alternarPainelRef = useRef(alternarPainel);
+  alternarPainelRef.current = alternarPainel;
+  const alternarSplitEstavel = useCallback(() => alternarPainelRef.current("split"), []);
+  const abrirGitEstavel = useCallback(() => alternarPainelRef.current("git"), []);
+
   return (
     <I18nProvider language={preferencias.language}>
     <ConfirmacaoProvider>
@@ -1877,15 +1977,16 @@ export default function App() {
                   projetoAtual={chatOnly ? null : projetoAtual}
                   chatOnly={chatOnly}
                   chatId={chatOnly ? chatAtualId : null}
-                  onUpdateOriginMessages={atualizarMensagensDeOrigem}
-                  messages={chatOnly ? mensagensChat : mensagensProjeto}
-                  setMessages={chatOnly ? setMensagensChat : atualizarMensagensProjeto}
+                  onUpdateOriginMessages={atualizarOrigemEstavel}
+                  messageStoreKey={mainMessageStoreKey}
+                  messages={mainMessagesSeed}
+                  setMessages={chatOnly ? atualizarMensagensChat : atualizarMensagensProjeto}
                   tasks={chatOnly ? undefined : quadroTarefas.tasks}
                   keepToolActivityInChat={preferencias.keepToolActivityInChat !== false}
                   splitAberto={painelAberto === "split"}
-                  onAlternarSplit={() => alternarPainel("split")}
+                  onAlternarSplit={alternarSplitEstavel}
                   branchAtual={chatOnly ? null : branchAtual}
-                  onAbrirGit={chatOnly ? undefined : () => alternarPainel("git")}
+                  onAbrirGit={chatOnly ? undefined : abrirGitEstavel}
                 />
               </Box>
               {inboxAtivo || workflowAtivo ? null : skillsAtivo ? (
@@ -1947,23 +2048,10 @@ export default function App() {
       mensagensPorProjeto={mensagensPorProjeto}
       chats={chats}
       skills={skillsLista}
-      onAbrirProjeto={(projeto) => {
-        setSkillEditor(null);
-        if (painelAberto === "thread") setPainelAberto(null);
-        setThreadSelecionadaId(null);
-        void abrir(projeto);
-      }}
-      onAbrirThread={(projeto, threadId) => {
-        setSkillEditor(null);
-        void abrirThreadDoProjeto(projeto, threadId);
-      }}
-      onAbrirChat={(chat) => {
-        setSkillEditor(null);
-        abrirChat(chat);
-      }}
-      onAbrirSkill={(skill) => {
-        if (skill.path) editarSkill({ path: skill.path, name: skill.name });
-      }}
+      onAbrirProjeto={abrirProjetoNoSpotlight}
+      onAbrirThread={abrirThreadNoSpotlight}
+      onAbrirChat={abrirChatNoSpotlight}
+      onAbrirSkill={abrirSkillNoSpotlight}
     />}
     </Box>
     <AvisoBancoEmMemoria aviso={avisoBancoAtual} />

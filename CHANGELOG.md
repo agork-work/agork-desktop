@@ -7,6 +7,7 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 ## [Não lançado]
 
 ### Corrigido
+- O streaming atualiza as mensagens em um store externo; o shell sincroniza o histórico em lote, as linhas inalteradas ficam memorizadas e o Spotlight mantém ações estáveis (#98).
 - A remoção de worktrees lista arquivos não commitados antes da confirmação e cancela se o conteúdo mudar depois da prévia (#96).
 - Quando o banco em disco não abre, o app mostra o motivo em um aviso fixo e bloqueia a interface em modo somente leitura para evitar alterações que seriam perdidas ao fechar (#94).
 - Servidores MCP por HTTP agora são sinalizados como não suportados nos provedores de API, sem tentar conectá-los como se estivessem disponíveis (#93).
