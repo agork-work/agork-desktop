@@ -7,6 +7,8 @@ import {
 const PAGE_SIZE = 100;
 const snapshots = new Map<string, Map<string, string>>();
 const titles = new Map<string, string>();
+const cursors = new Map<string, number | null>();
+const initialLoads = new Map<string, Promise<ChatMessage[]>>();
 const queues = new Map<string, Promise<unknown>>();
 const temporaryIds = new WeakMap<ChatMessage, string>();
 
@@ -43,21 +45,36 @@ export async function migrarConversa(conversation: ConversationRecord, messages:
 
 export const conversaMigrada = dbHistoryMigrated;
 
-/** Lê páginas em ordem para preservar as threads e a busca existentes. */
+/** Carrega somente a página mais recente. As anteriores são solicitadas sob demanda. */
 export async function carregarConversa(id: string, conversation?: ConversationRecord): Promise<ChatMessage[]> {
-  return enqueue(id, async () => {
-    let cursor: number | null = null;
-    const pages: MessageRecord[][] = [];
-    for (;;) {
-      const page = await dbListMessagesPage(id, cursor, PAGE_SIZE);
-      pages.push(page);
-      if (page.length < PAGE_SIZE) break;
-      cursor = page[0].seq;
-    }
-    const rows = pages.reverse().flat();
+  const pending = initialLoads.get(id);
+  if (pending) return pending;
+  const request = enqueue(id, async () => {
+    const rows = await dbListMessagesPage(id, null, PAGE_SIZE);
     const messages = rows.map((row) => JSON.parse(row.payload) as ChatMessage);
     snapshots.set(id, new Map(rows.map((row) => [row.id, row.payload])));
+    cursors.set(id, rows.length === PAGE_SIZE ? rows[0].seq : null);
     if (conversation) titles.set(id, conversation.title);
+    return messages;
+  });
+  initialLoads.set(id, request);
+  void request.finally(() => { if (initialLoads.get(id) === request) initialLoads.delete(id); }).catch(() => {});
+  return request;
+}
+
+export const temPaginaAnterior = (id: string) => cursors.get(id) != null;
+
+/** Retorna apenas a página anterior. Mensagens ainda não carregadas nunca entram no diff de gravação. */
+export function carregarPaginaAnterior(id: string): Promise<ChatMessage[]> {
+  return enqueue(id, async () => {
+    const cursor = cursors.get(id);
+    if (cursor == null) return [];
+    const rows = await dbListMessagesPage(id, cursor, PAGE_SIZE);
+    const previous = snapshots.get(id) ?? new Map<string, string>();
+    const older = rows.filter(row => !previous.has(row.id));
+    const messages = older.map(row => JSON.parse(row.payload) as ChatMessage);
+    snapshots.set(id, new Map([...older.map(row => [row.id, row.payload] as const), ...previous]));
+    cursors.set(id, rows.length === PAGE_SIZE ? rows[0].seq : null);
     return messages;
   });
 }
@@ -95,5 +112,6 @@ export function excluirConversa(id: string): Promise<void> {
     await dbDeleteConversation(id);
     snapshots.delete(id);
     titles.delete(id);
+    cursors.delete(id);
   });
 }

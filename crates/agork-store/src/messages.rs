@@ -244,15 +244,17 @@ impl Store {
             if observed != expected_order {
                 return Err(StoreError::HistoryConflict);
             }
-            for (index, id) in after
-                .iter()
-                .chain(
-                    existing
-                        .iter()
-                        .filter(|id| !after_set.contains(id.as_str())),
-                )
-                .enumerate()
-            {
+            // Uma página carregada pode conter apenas parte da conversa. Preserve as
+            // posições das mensagens fora dela ao reordenar o subconjunto conhecido.
+            let mut ordered = after.iter();
+            let reordered = existing.iter().map(|id| {
+                if after_set.contains(id.as_str()) {
+                    ordered.next().unwrap_or(id)
+                } else {
+                    id
+                }
+            });
+            for (index, id) in reordered.enumerate() {
                 tx.execute("UPDATE messages SET seq = ?1 WHERE id = ?2 AND conversation_id = ?3 AND seq != ?1",
                     params![index as i64 + 1, id, conv.id])?;
             }
@@ -762,6 +764,54 @@ mod tests {
         );
         assert_eq!(page[0].payload, edited.payload);
         assert!(page.iter().all(|message| message.id != "new"));
+    }
+
+    #[test]
+    fn pagina_parcial_preserva_mensagens_anteriores_ao_editar_e_reordenar() {
+        use std::collections::BTreeMap;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        let conv = conversa_teste();
+        let mut store = Store::open(&path).unwrap();
+        let original: Vec<_> = ["a", "b", "c", "d", "e"]
+            .into_iter()
+            .map(mensagem_teste)
+            .collect();
+        assert!(store
+            .apply_conversation_changes(&conv, &original, &[], true)
+            .unwrap());
+        assert!(!store
+            .apply_conversation_changes(&conv, &original, &[], true)
+            .unwrap());
+        let page = store.list_messages_page(&conv.id, None, 2).unwrap();
+        assert_eq!(
+            page.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["d", "e"]
+        );
+        let mut edited = page[0].clone();
+        edited.payload = r#"{"text":"editada"}"#.into();
+        let expected = BTreeMap::from([(edited.id.clone(), page[0].payload.clone())]);
+        let before = vec!["d".into(), "e".into()];
+        let after = vec!["e".into(), "d".into()];
+        store
+            .apply_conversation_changes_checked(
+                &conv,
+                &[edited],
+                &[],
+                false,
+                Some(&expected),
+                Some((&before, &after)),
+            )
+            .unwrap();
+        drop(store);
+        let reopened = Store::open(&path).unwrap();
+        let all = reopened.list_messages_page(&conv.id, None, 10).unwrap();
+        assert_eq!(
+            all.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["a", "b", "c", "e", "d"]
+        );
+        assert_eq!(all[4].payload, r#"{"text":"editada"}"#);
+        assert!(reopened.history_migrated(&conv.id).unwrap());
     }
 
     #[test]

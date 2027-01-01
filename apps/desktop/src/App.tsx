@@ -25,6 +25,8 @@ import { lerPerfil } from "./api/settings";
 import { CartaoQualityGate } from "./ui/CartaoQualityGate";
 import type { PlannedStep } from "./ui/step-plan";
 import { carregarHistoricoChat, carregarHistoricoLegado, salvarHistoricoChat } from "./api/chat";
+import { temPaginaAnterior } from "./api/history-store";
+import { carregarHistoricoCompleto } from "./ui/history-ui";
 import { listarSkills, type SkillInfo } from "./api/skills";
 import { sincronizarSkillsPadrao } from "./api/defaultSkills";
 import type { Profile, ProjectInfo, RunEvent, WorkflowTask } from "./api/types";
@@ -1149,6 +1151,52 @@ export default function App() {
   historicoProjetoCarregadoRef.current = historicoProjetoCarregado;
 
   useEffect(() => {
+    const onPage = (event: Event) => {
+      const { key, messages } = (event as CustomEvent<{ key: string; messages: ChatMessage[] }>).detail;
+      if (key.startsWith("project:")) {
+        const root = key.slice(8);
+        mensagensProjetoPorRootRef.current.set(root, messages);
+        const threads = threadsDoHistorico(messages);
+        threadsPorProjetoRef.current = { ...threadsPorProjetoRef.current, [root]: threads };
+        setThreadsPorProjeto(threadsPorProjetoRef.current);
+        setMensagensPorProjeto(old => ({ ...old, [root]: messages }));
+      } else if (key.startsWith("chat:")) {
+        setChats(old => old.map(chat => chat.id === key.slice(5) ? { ...chat, messages } : chat));
+      }
+    };
+    window.addEventListener("agork:history-page", onPage);
+    return () => window.removeEventListener("agork:history-page", onPage);
+  }, []);
+
+  const carregarCompletoProjeto = useCallback(async (root: string) => {
+    const key = chaveProjeto(root);
+    if (!mensagensStore.has(key)) {
+      const messages = mensagensProjetoPorRootRef.current.get(root) ?? await carregarMensagensProjeto(root);
+      if (!mensagensStore.has(key)) mensagensStore.hydrate(key, messages);
+    }
+    await carregarHistoricoCompleto(key);
+  }, []);
+  const buscaHistoricoPendente = useRef<Promise<void> | null>(null);
+  const carregarHistoricoBusca = useCallback(() => {
+    if (buscaHistoricoPendente.current) return;
+    const request = Promise.all([
+      ...projetos.filter(project => project.kind !== "google-drive").map(project => carregarCompletoProjeto(project.root)),
+      ...chatsAtuaisRef.current.map(chat => carregarHistoricoCompleto(chaveChat(chat.id))),
+    ]).then(() => undefined);
+    buscaHistoricoPendente.current = request;
+    void request.catch(setErro).finally(() => { if (buscaHistoricoPendente.current === request) buscaHistoricoPendente.current = null; });
+  }, [projetos, carregarCompletoProjeto]);
+  const [relatorioCompleto, setRelatorioCompleto] = useState<string | null>(null);
+  useEffect(() => {
+    if (!reportArtifactProject) return;
+    let active = true;
+    const root = reportArtifactProject.root;
+    void carregarCompletoProjeto(root).then(() => { if (active) setRelatorioCompleto(root); })
+      .catch(error => { if (active) setErro(error); });
+    return () => { active = false; };
+  }, [reportArtifactProject, carregarCompletoProjeto]);
+
+  useEffect(() => {
     const root = projetoAtual?.root;
     if (!root || projetoAtual?.kind === "google-drive") {
       setMensagensProjeto([]);
@@ -1244,14 +1292,14 @@ export default function App() {
         const first = atuais.find(m => m.role === "user")?.text.trim() ?? "";
         const title = (first.replace(/(?:^|\s)@[^\s]+/g, " ").replace(/\s+/g, " ").trim() || first).slice(0, 52);
         const chat = chatsAtuaisRef.current.find(item => item.id === id);
-        if (chat && chat.title !== title) {
+        if (chat && !temPaginaAnterior(key) && chat.title !== title) {
           setChats(old => old.map(item => item.id === id ? { ...item, title } : item));
         }
         timerBusca(key, () => {
           const first = mensagensStore.get(key).find(m => m.role === "user")?.text.trim() ?? "";
           const title = (first.replace(/(?:^|\s)@[^\s]+/g, " ").replace(/\s+/g, " ").trim() || first).slice(0, 52);
           setChats(old => old.map(chat => chat.id === id
-            ? { ...chat, title, messages: mensagensStore.get(key), updatedAt: Date.now() } : chat));
+            ? { ...chat, title: temPaginaAnterior(key) ? chat.title : title, messages: mensagensStore.get(key), updatedAt: Date.now() } : chat));
         });
       }
     });
@@ -1310,9 +1358,11 @@ export default function App() {
       );
       return;
     }
-    void carregarMensagensProjeto(projeto.root)
-      .then((msgs) => {
+    void carregarCompletoProjeto(projeto.root)
+      .then(() => {
+        const msgs = mensagensStore.get(chaveProjeto(projeto.root));
         const atualizadas = msgs.map((msg) => (msg.id === threadId ? { ...msg, threadTitle: limpo } : msg));
+        mensagensStore.hydrate(chaveProjeto(projeto.root), atualizadas);
         mensagensProjetoPorRootRef.current.set(projeto.root, atualizadas);
         setMensagensPorProjeto((atual) => ({ ...atual, [projeto.root]: atualizadas }));
         setThreadsPorProjeto((atual) => ({
@@ -2040,7 +2090,7 @@ export default function App() {
                       qualityResults={quality.results}
                       threads={threadsPorProjeto[reportArtifactProject.root] ?? []}
                       messages={mensagensPorProjeto[reportArtifactProject.root] ?? []}
-                      loaded={Object.hasOwn(mensagensPorProjeto, reportArtifactProject.root)}
+                      loaded={relatorioCompleto === reportArtifactProject.root}
                       onOpenThread={(id) => { sairDasTelas(); void abrirThreadDoProjeto(reportArtifactProject, id); }}
                       onOpenChat={() => { sairDasTelas(); setPainelAberto(null); setThreadSelecionadaId(null); setChatOnly(false); }}
                       onConnectGitHub={() => { setSettingsInitialSection("projects"); abrirSettings(); }}
@@ -2143,6 +2193,7 @@ export default function App() {
       threadsPorProjeto={threadsPorProjeto}
       mensagensPorProjeto={mensagensPorProjeto}
       chats={chats}
+      onCarregarHistorico={carregarHistoricoBusca}
       skills={skillsLista}
       onAbrirProjeto={onSpotlightAbrirProjeto}
       onAbrirThread={onSpotlightAbrirThread}
@@ -2168,6 +2219,7 @@ const GlobalSpotlight = memo(function GlobalSpotlight({
   onAbrirSkill,
   onVerifyQuality,
   onViewQuality,
+  onCarregarHistorico,
 }: {
   projetos: ProjectInfo[];
   threadsPorProjeto: Record<string, ProjectThreadItem[]>;
@@ -2180,6 +2232,7 @@ const GlobalSpotlight = memo(function GlobalSpotlight({
   onAbrirSkill: (skill: SkillInfo) => void;
   onVerifyQuality?: () => void;
   onViewQuality?: () => void;
+  onCarregarHistorico: () => void;
 }) {
   const t = useT();
   const grupos = useMemo<SpotlightActionGroupData[]>(() => {
@@ -2223,7 +2276,6 @@ const GlobalSpotlight = memo(function GlobalSpotlight({
     const projectName = projeto.appearance?.displayName || projeto.name;
     return msgs
       .filter((msg) => msg.text.trim().length > 0 && (msg.threadId || msg.id))
-      .slice(-120)
       .reverse()
       .map((msg, idx) => {
         const targetThreadId = msg.threadId ?? msg.id!;
@@ -2243,7 +2295,6 @@ const GlobalSpotlight = memo(function GlobalSpotlight({
   const chatMessageActions = chats.flatMap((chat) =>
     chat.messages
       .filter((msg) => msg.text.trim().length > 0)
-      .slice(-60)
       .reverse()
       .map((msg, idx) => {
         const chatTitle = chat.title || t("Novo chat");
@@ -2292,6 +2343,7 @@ const GlobalSpotlight = memo(function GlobalSpotlight({
   return (
     <Spotlight
       actions={grupos}
+      onQueryChange={query => { if (query.trim()) onCarregarHistorico(); }}
       shortcut={["mod + K", "/"]}
       nothingFound={t("Nenhum resultado")}
       scrollable
