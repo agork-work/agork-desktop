@@ -393,7 +393,24 @@ pub fn start_run(
             _ => nota_github.to_owned(),
         });
     }
-    let mcp_servers = resolved_env.mcp_servers.clone();
+    let mut mcp_servers = resolved_env.mcp_servers.clone();
+    // Jira conectado: os agentes recebem o MCP dele. Um servidor "jira" configurado à mão
+    // continua valendo no lugar (#149).
+    if !mcp_servers
+        .iter()
+        .any(|s| s.name.eq_ignore_ascii_case("jira"))
+    {
+        if let Some(jira) = crate::jira::servidor_para_agentes() {
+            if let Some(token) = jira.headers.get("Authorization") {
+                resolved_env
+                    .secret_values
+                    .push(token.trim_start_matches("Bearer ").to_owned());
+            }
+            mcp_servers.push(jira);
+        }
+    }
+    // O delegado de subagentes e o executor usam a lista do ambiente resolvido.
+    resolved_env.mcp_servers = mcp_servers.clone();
     let qualidade_correcao = run_id
         .as_deref()
         .is_some_and(crate::quality_fix::is_fix_run);

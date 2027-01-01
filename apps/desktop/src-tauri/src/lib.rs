@@ -11,6 +11,7 @@ pub mod dto;
 pub mod erro;
 pub mod files;
 pub mod github;
+pub mod jira;
 pub mod local_sessions;
 pub mod messages_db;
 pub mod os_notify;

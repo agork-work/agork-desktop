@@ -32,6 +32,9 @@ import { BarraLateral, type ProjectThreadItem } from "./ui/BarraLateral";
 import { Cabecalho, type PainelId } from "./ui/Cabecalho";
 import { ALTURA_BARRA_JANELA, BarraJanela, BotaoReabrirColuna } from "./ui/BarraJanela";
 import { plataforma } from "./ui/plataforma";
+import { useJira } from "./ui/jira";
+import { PainelTickets } from "./ui/PainelTickets";
+import { reposDaConversa, useRepositorios } from "./ui/repositorios";
 import { lerFixados, ordenarProjetos } from "./ui/projetos-fixados";
 import { getProjectLocalSettings, hasProjectLocalSettings, loadProfiles } from "./ui/project-settings-store";
 import { saveProjectWorkProfile } from "./api/work-profiles";
@@ -507,6 +510,9 @@ export default function App() {
   }, []);
   const [maximizado, setMaximizado] = useState(false);
   const [threadSelecionadaId, setThreadSelecionadaId] = useState<string | null>(null);
+  const jira = useJira();
+  // Repositório que o painel Git deve abrir; `seq` repete o pedido ao clicar de novo.
+  const [repoDoPainel, setRepoDoPainel] = useState<{ path: string; seq: number } | null>(null);
   const [threadsPorProjeto, setThreadsPorProjeto] = useState<Record<string, ProjectThreadItem[]>>({});
   const threadsPorProjetoRef = useRef(threadsPorProjeto);
   threadsPorProjetoRef.current = threadsPorProjeto;
@@ -950,8 +956,9 @@ export default function App() {
     thread: "Thread",
     split: "Painel dividido",
     agents: "Agentes e subagentes",
+    tickets: "Tickets",
   };
-  const ladoPainel = painelAberto && painelAberto !== "thread" && painelAberto !== "tasks" && painelAberto !== "split" && painelAberto !== "agents" ? preferencias.panelSides[painelAberto] : "right";
+  const ladoPainel = painelAberto && painelAberto !== "thread" && painelAberto !== "tasks" && painelAberto !== "split" && painelAberto !== "agents" && painelAberto !== "tickets" ? preferencias.panelSides[painelAberto] : "right";
 
   const painel = !skillEditor && painelAberto && (
     <Box className={`workspace-side-panel${maximizado ? " workspace-side-panel--maximized" : ""}${painelAberto === "split" ? " workspace-side-panel--split-tabs" : ""}`} style={{ width: maximizado ? undefined : `min(${preferencias.panelWidth}px, 100%)` }}>
@@ -1013,7 +1020,7 @@ export default function App() {
                 );
               }
               if (kind === "git") {
-                return <PainelGit maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} initialRepo={gitInitialRepo} projectRoot={projetoAtual?.root ?? null} />;
+                return <PainelGit repoAlvo={repoDoPainel} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} initialRepo={gitInitialRepo} projectRoot={projetoAtual?.root ?? null} />;
               }
               return null;
             }}
@@ -1042,7 +1049,15 @@ export default function App() {
           await decidirPlano(true, "", liberacaoTarefas.approvalId, liberacaoTarefas.runId);
           concluirAprovacao(liberacaoTarefas.approvalId);
         }} />}
-        {painelAberto === "git" && <PainelGit maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} initialRepo={gitInitialRepo} projectRoot={projetoAtual?.root ?? null} />}
+        {painelAberto === "tickets" && <PainelTickets jira={jira} onComecar={projetoAtual ? (ticket) => {
+          setChatOnly(false);
+          setThreadSelecionadaId(null);
+          // Depois do render: o chat do projeto precisa estar montado para receber o texto.
+          window.setTimeout(() => window.dispatchEvent(new CustomEvent("agork:chat-prefill", {
+            detail: { prompt: `Vamos trabalhar no ticket ${ticket.key} do Jira: ${ticket.summary}\n${ticket.url}` },
+          })), 0);
+        } : undefined} />}
+        {painelAberto === "git" && <PainelGit repoAlvo={repoDoPainel} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} initialRepo={gitInitialRepo} projectRoot={projetoAtual?.root ?? null} />}
         {painelAberto === "agents" && (
           <PainelAgentes
             runs={execucoesAgentes}
@@ -1636,6 +1651,21 @@ export default function App() {
   const onSpotlightAbrirSkill = useCallback((skill: SkillInfo) => {
     spotlightHandlersRef.current.abrirSkill(skill);
   }, []);
+  const repositorios = useRepositorios(
+    projetoAtual,
+    Object.entries(threadStatusPorId).filter(([, status]) => status === "running").map(([id]) => id).join(),
+  );
+  const reposUsados = useMemo(
+    () => reposDaConversa(
+      // Continua valendo com o painel Git aberto a partir da conversa.
+      threadSelecionadaId
+        ? (mensagensPorProjeto[projetoAtual?.root ?? ""] ?? []).filter((message) => message.id === threadSelecionadaId || message.threadId === threadSelecionadaId)
+        : [],
+      repositorios,
+      projetoAtual?.root ?? "",
+    ),
+    [threadSelecionadaId, mensagensPorProjeto, repositorios, projetoAtual?.root],
+  );
 
   // Sair de qualquer tela cheia antes de navegar pela coluna lateral.
   const sairDasTelas = () => {
@@ -1791,6 +1821,20 @@ export default function App() {
         );
         return restantes;
       });
+    },
+    repositorios,
+    reposDaConversa: reposUsados,
+    onAbrirRepositorio: (path: string) => {
+      sairDasTelas();
+      setChatOnly(false);
+      setRepoDoPainel((atual) => ({ path, seq: (atual?.seq ?? 0) + 1 }));
+      setPainelAberto("git");
+      setMaximizado(false);
+    },
+    tickets: jira.conectado ? jira.tickets.length : null,
+    onAbrirTickets: () => {
+      sairDasTelas();
+      alternarPainel("tickets");
     },
     onAbrirProjeto: (projeto: ProjectInfo) => {
       sairDasTelas();

@@ -184,6 +184,15 @@ export interface ResolvedIssuesReport {
 }
 export const contarIssuesResolvidas = (paths: string[], refresh = false) =>
   invoke<ResolvedIssuesReport>("github_resolved_issues_count", { paths, refresh });
+export interface GitRepoStatus {
+  path: string;
+  pipelineBroken: boolean;
+  branchPr: number | null;
+  openPrs: number;
+}
+
+export const carregarStatusDosRepositorios = (paths: string[]) =>
+  invoke<GitRepoStatus[]>("github_repos_status", { paths });
 export const statusGitHubApp = (projectPath?: string | null) =>
   invoke<GitHubAppStatus>("github_app_status", { projectPath: projectPath?.trim() || null });
 export const listarDonosGitHub = (projectPath: string) =>

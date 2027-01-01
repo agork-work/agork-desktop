@@ -10,6 +10,7 @@ import {
   IconCode,
   IconInbox,
   IconMessage,
+  IconTicket,
   IconLayoutSidebarLeftCollapse,
   IconPlus,
   IconReportAnalytics,
@@ -33,6 +34,8 @@ import { IconeEstadoThread, rotuloEstadoThread } from "./EstadoThreadBarra";
 import type { InboxItem } from "./inbox-types";
 import { ControlesJanela } from "./BarraJanela";
 import { plataforma } from "./plataforma";
+import { BlocoRepositorios } from "./BlocoRepositorios";
+import type { Repositorio } from "./repositorios";
 import { SeletorProjeto, type AvisoDoProjeto } from "./SeletorProjeto";
 import { gravarFixados, lerFixados } from "./projetos-fixados";
 import { estadoDoGate, seloDaThread, type ResumoGate } from "./estado-quality-gate";
@@ -102,6 +105,13 @@ interface Props {
   onAbrirChat: (chat: ChatSession) => void;
   onExcluirChat: (chat: ChatSession) => void;
   onExcluirProjeto: (projeto: ProjectInfo) => void;
+  onEditarProjeto?: (projeto: ProjectInfo) => void;
+  repositorios: Repositorio[];
+  reposDaConversa: Set<string>;
+  onAbrirRepositorio: (path: string) => void;
+  /** Tickets abertos no Jira; `null` quando o plugin não está conectado. */
+  tickets: number | null;
+  onAbrirTickets: () => void;
   onConfiguracoes: () => void;
   onMinimizarSidebar?: () => void;
   podeVoltar?: boolean;
@@ -160,6 +170,12 @@ export function BarraLateral({
   onAbrirChat,
   onExcluirChat,
   onExcluirProjeto,
+  onEditarProjeto,
+  repositorios,
+  reposDaConversa,
+  onAbrirRepositorio,
+  tickets,
+  onAbrirTickets,
   onConfiguracoes,
   onMinimizarSidebar,
   podeVoltar = false,
@@ -385,6 +401,7 @@ export function BarraLateral({
               onSelecionar={onAbrirProjeto}
               onNovo={onAdicionar}
               onAlternarPin={alternarPin}
+          onEditar={onEditarProjeto}
               onExcluir={onExcluirProjeto}
             />
           </>
@@ -743,6 +760,23 @@ export function BarraLateral({
             )}
         </Stack>
       </ScrollArea>
+
+      {comSeletor && !inboxAtivo && tickets !== null && (
+        <NavLink
+          component="button"
+          type="button"
+          className="sidebar-list-item"
+          style={{ flexShrink: 0 }}
+          leftSection={<IconTicket size={16} stroke={1.6} />}
+          rightSection={tickets > 0 ? <Text size="xs" c="dimmed">{tickets}</Text> : undefined}
+          label="Tickets"
+          onClick={onAbrirTickets}
+        />
+      )}
+
+      {comSeletor && !inboxAtivo && (
+        <BlocoRepositorios key={projetoAtual?.root} repos={repositorios} daConversa={reposDaConversa} onAbrir={onAbrirRepositorio} />
+      )}
 
       <Group gap={4} wrap="nowrap" pt={6} style={{ flexShrink: 0, borderTop: "1px solid var(--mantine-color-default-border)" }}>
         <NavLink
