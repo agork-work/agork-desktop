@@ -146,3 +146,35 @@ pub async fn register_device(
         .unwrap_or("registered")
         .to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cloud_device_code_and_session_roundtrip() {
+        let start_json = r#"{
+            "deviceCode": "dev-123",
+            "userCode": "ABCD-1234",
+            "verificationUri": "https://agork.example/device",
+            "expiresIn": 600,
+            "interval": 5
+        }"#;
+        let parsed: CloudDeviceCodeStart =
+            serde_json::from_str(start_json).expect("deserializa start");
+        assert_eq!(parsed.device_code, "dev-123");
+        assert_eq!(parsed.user_code, "ABCD-1234");
+        assert_eq!(parsed.interval, 5);
+
+        let session_json = r#"{
+            "accessToken": "tok-xyz",
+            "accountEmail": "dev@agork.work",
+            "deviceId": "mac-01"
+        }"#;
+        let session: CloudSession =
+            serde_json::from_str(session_json).expect("deserializa session");
+        assert_eq!(session.access_token, "tok-xyz");
+        assert_eq!(session.account_email.as_deref(), Some("dev@agork.work"));
+        assert_eq!(session.device_id.as_deref(), Some("mac-01"));
+    }
+}
