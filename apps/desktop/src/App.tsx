@@ -520,6 +520,7 @@ export default function App() {
   const [pendingUpdate, setPendingUpdate] = useState<Update | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
   const [quadroTarefas, setQuadroTarefas] = useState<{ batchId: string | null; tasks: WorkflowTask[] }>({ batchId: null, tasks: [] });
   const [execucoesAgentes, setExecucoesAgentes] = useState<TrackedAgentRun[]>([]);
   const tarefasProjetoCarregado = useRef<string | null>(null);
@@ -733,6 +734,10 @@ export default function App() {
 
   const verificarAtualizacao = async (isCancelled?: () => boolean) => {
     setCheckingUpdate(true);
+    setUpdateCheckError(null);
+    setPendingUpdate(null);
+    setUpdateVersion(null);
+    let erroUpdater: string | null = null;
     try {
       let instalada = releaseNotes?.version ?? null;
       try {
@@ -748,23 +753,36 @@ export default function App() {
         if (update?.available) {
           setPendingUpdate(update);
           setUpdateVersion(update.version.replace(/^v/, ""));
+          setUpdateCheckError(null);
           return;
         }
         setPendingUpdate(null);
-      } catch {
+        setUpdateVersion(null);
+        setUpdateCheckError(null);
+        return;
+      } catch (erro) {
         if (!isCancelled?.()) setPendingUpdate(null);
+        erroUpdater = erro instanceof Error ? erro.message : String(erro);
       }
 
-      if (!instalada) return;
+      if (!instalada) throw new Error(erroUpdater ?? "A versão instalada não pôde ser identificada.");
       const response = await fetch(RELEASES_API, { headers: { Accept: "application/vnd.github+json" } });
-      if (!response.ok || isCancelled?.()) return;
+      if (!response.ok) throw new Error(`GitHub respondeu HTTP ${response.status} ao consultar a release mais recente.`);
+      if (isCancelled?.()) return;
       const release = await response.json() as { tag_name?: unknown; draft?: unknown; prerelease?: unknown };
-      if (isCancelled?.() || release.draft || release.prerelease || typeof release.tag_name !== "string") return;
+      if (isCancelled?.()) return;
+      if (release.draft || release.prerelease || typeof release.tag_name !== "string") {
+        throw new Error("GitHub não retornou uma release estável válida.");
+      }
       const remota = release.tag_name.replace(/^v/, "");
-      if (!/^\d+\.\d+\.\d+$/.test(remota)) return;
+      if (!/^\d+\.\d+\.\d+$/.test(remota)) throw new Error("A versão da release retornada pelo GitHub é inválida.");
       setUpdateVersion(compararVersoes(remota, instalada) > 0 ? remota : null);
-    } catch {
-      // Falhas de rede ou verificação não devem afetar o uso do app.
+      setUpdateCheckError(erroUpdater);
+    } catch (erro) {
+      if (!isCancelled?.()) {
+        const fallback = erro instanceof Error ? erro.message : String(erro);
+        setUpdateCheckError(erroUpdater ? `${erroUpdater} · ${fallback}` : fallback);
+      }
     } finally {
       if (!isCancelled?.()) setCheckingUpdate(false);
     }
@@ -1658,6 +1676,7 @@ export default function App() {
     },
     appVersion,
     updateVersion,
+    updateCheckError,
     onOpenUpdate: () => setUpdateModalOpen(true),
     onMinimizarSidebar: alternarSidebar,
     podeVoltar: navIndex > 0,
@@ -1684,6 +1703,7 @@ export default function App() {
       pendingUpdate={pendingUpdate}
       releaseUrl={RELEASES_PAGE}
       checking={checkingUpdate}
+      checkError={updateCheckError}
       onCheckAgain={() => verificarAtualizacao()}
     />
     <AppShell

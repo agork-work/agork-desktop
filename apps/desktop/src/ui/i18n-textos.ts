@@ -4,6 +4,7 @@ export const textosComplementares: Record<"pt-BR" | "en-US" | "es-US", Record<st
   "pt-BR": {
     "Banco em memória": "Banco em memória",
     "O banco de dados não abriu. O Agork está em modo somente leitura; alterações estão bloqueadas e não serão salvas.": "O banco de dados não abriu. O Agork está em modo somente leitura; alterações estão bloqueadas e não serão salvas.",
+    "Falha ao verificar atualizações": "Falha ao verificar atualizações",
     "No MCP servers configured.": "Nenhum servidor MCP configurado.",
     "Papéis": "Funções",
     "The API key is stored in your system keychain and used only when this agent runs an OpenRouter model.": "A chave de API fica no cofre do sistema e só é usada quando este agente executa um modelo do OpenRouter.",
@@ -37,6 +38,7 @@ export const textosComplementares: Record<"pt-BR" | "en-US" | "es-US", Record<st
   "en-US": {
     "Banco em memória": "Database in memory",
     "O banco de dados não abriu. O Agork está em modo somente leitura; alterações estão bloqueadas e não serão salvas.": "The database could not be opened. Agork is in read-only mode; edits are blocked and will not be saved.",
+    "Falha ao verificar atualizações": "Update check failed",
     "Configuração global": "Global settings",
     "altere acima em \"Provedores de API (OpenAI)\")": "change it above in \"API providers (OpenAI)\")",
     "Ambientes permitidos (escopo do agente)": "Allowed environments (agent scope)",
@@ -591,6 +593,7 @@ export const textosComplementares: Record<"pt-BR" | "en-US" | "es-US", Record<st
   "es-US": {
     "Banco em memória": "Base de datos en memoria",
     "O banco de dados não abriu. O Agork está em modo somente leitura; alterações estão bloqueadas e não serão salvas.": "No se pudo abrir la base de datos. Agork está en modo de solo lectura; las ediciones están bloqueadas y no se guardarán.",
+    "Falha ao verificar atualizações": "Falló la búsqueda de actualizaciones",
     "Configuração global": "Configuración global",
     "altere acima em \"Provedores de API (OpenAI)\")": "cámbialo arriba en \"Proveedores de API (OpenAI)\")",
     "Ambientes permitidos (escopo do agente)": "Entornos permitidos (alcance del agente)",
