@@ -87,6 +87,14 @@ import { cancelarExecucao, cancelarSubagente, decidirPlano, iniciarExecucao, ouv
 import { lerPerfil } from "../api/settings";
 import { FERRAMENTAS, type Agent, type FileChange, type FileEntry, type ProjectInfo, type RunEvent, type WorkflowTask } from "../api/types";
 import { lerPermissoesAntigravityAgente, listarAgentes, salvarPermissoesAntigravityAgente } from "../api/agents";
+import {
+  orchestratorEnqueue,
+  orchestratorGetState,
+  orchestratorRemoveQueued,
+  orchestratorResolveDelegation,
+  orchestratorSetStepPlan,
+  type OrchestratorStepPlanState,
+} from "../api/orchestrator";
 import { RealignmentCard } from "./RealignmentCard";
 import { lerPadroesAgente } from "../api/settings";
 import { AgentAvatarGlyph } from "./agentAvatars";
@@ -122,6 +130,9 @@ interface Props {
   extraContext?: string;
   messages: ChatMessage[];
   setMessages: Dispatch<SetStateAction<ChatMessage[]>>;
+  hasOlder?: boolean;
+  loadingOlder?: boolean;
+  onLoadOlder?: () => Promise<void>;
   tasks?: WorkflowTask[];
   keepToolActivityInChat?: boolean;
   splitAberto?: boolean;
@@ -162,8 +173,14 @@ function agruparThreads(messages: ChatMessage[]) {
     } else {
       const id = message.threadId ?? threads.at(-1)?.id;
       if (!id) continue;
-      const thread = porId.get(id);
-      if (thread) thread.messages.push(message);
+      let thread = porId.get(id);
+      if (!thread && message.threadId) {
+        // A raiz pode estar em uma página anterior do histórico.
+        thread = { id, messages: [] };
+        threads.push(thread);
+        porId.set(id, thread);
+      }
+      thread?.messages.push(message);
     }
   }
   return threads;
@@ -758,7 +775,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
   );
 });
 
-export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOriginMessages, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, tasks = [], keepToolActivityInChat = true, splitAberto = false, onAlternarSplit, branchAtual = null, onAbrirGit, sidebarAberta = true, onExpandirSidebar, maximizado = false, onAlternarMaximizado, onFechar }: Props) {
+export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOriginMessages, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, hasOlder, loadingOlder, onLoadOlder, tasks = [], keepToolActivityInChat = true, splitAberto = false, onAlternarSplit, branchAtual = null, onAbrirGit, sidebarAberta = true, onExpandirSidebar, maximizado = false, onAlternarMaximizado, onFechar }: Props) {
   const [pullHosts, setPullHosts] = useState<string[]>([]);
   useEffect(() => {
     let live = true;
@@ -894,6 +911,101 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
   const imagensAntesDaExecucao = useRef<{ root: string; paths: Set<string>; chatOnly: boolean; threadId: string | null; runId: string } | null>(null);
   const filaExecucao = useRef<PedidoEnfileirado[]>([]);
   const [queuedMessages, setQueuedMessages] = useState<Array<{ runId: string; preview: string; agentName?: string }>>([]);
+  const orchestratorScope = chatOnly ? `chat:${chatId ?? "default"}` : (projetoAtual?.root ?? "global");
+  const orchestratorScopeRef = useRef(orchestratorScope);
+  orchestratorScopeRef.current = orchestratorScope;
+  const orchestratorHydratedScopeRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    let ativo = true;
+    orchestratorHydratedScopeRef.current = null;
+    void orchestratorGetState(orchestratorScope)
+      .then((state) => {
+        if (!ativo) return;
+        orchestratorHydratedScopeRef.current = orchestratorScope;
+        if (state.queue.length > 0 && filaExecucao.current.length === 0) {
+          filaExecucao.current = state.queue.map((item) => ({
+            request: item.prompt,
+            selectedAgentId: item.selectedAgentId ?? undefined,
+            chatOnly: item.chatOnly,
+            planMode: item.planMode,
+            attachments: item.attachments ?? [],
+            threadId: item.threadId ?? "",
+            runId: item.id,
+            origin: {
+              chatOnly: item.chatOnly,
+              projectRoot: item.originProjectRoot ?? (item.chatOnly ? null : (projetoAtualRef.current?.root ?? null)),
+              chatId: item.originChatId ?? (item.chatOnly ? (chatIdAtualRef.current ?? null) : null),
+            },
+          }));
+          sincronizarFilaVisivel();
+        }
+        if (state.activeStepPlan && !stepPlanRef.current) {
+          const restored = state.activeStepPlan;
+          const stepThreadIds: Record<string, string> = {};
+          const completedStepIds: string[] = [];
+          const steps = restored.steps.map((s) => {
+            const stepId = `step-${s.index + 1}`;
+            if (s.threadId) stepThreadIds[stepId] = s.threadId;
+            if (s.status === "done") completedStepIds.push(stepId);
+            return {
+              id: stepId,
+              title: s.title,
+              prompt: s.prompt || s.description,
+            };
+          });
+          setStepPlan({
+            planThreadId: restored.planThreadId,
+            originalRequest: restored.originalRequest,
+            summary: "",
+            selectedAgentId: restored.selectedAgentId ?? undefined,
+            attachments: restored.attachments ?? [],
+            steps,
+            currentIndex: restored.currentIndex,
+            status: restored.status === "draft" ? "awaiting_approval" : restored.status,
+            stepThreadIds,
+            completedStepIds,
+            changedFiles: [],
+          });
+        }
+      })
+      .catch(() => {
+        if (ativo) orchestratorHydratedScopeRef.current = orchestratorScope;
+      });
+    return () => {
+      ativo = false;
+    };
+  }, [orchestratorScope]);
+
+  useEffect(() => {
+    if (orchestratorHydratedScopeRef.current !== orchestratorScope) return;
+    const payload: OrchestratorStepPlanState | null = stepPlan
+      ? {
+          planThreadId: stepPlan.planThreadId,
+          originalRequest: stepPlan.originalRequest,
+          selectedAgentId: stepPlan.selectedAgentId ?? null,
+          attachments: stepPlan.attachments,
+          steps: stepPlan.steps.map((s, index) => ({
+            index,
+            title: s.title,
+            description: s.prompt,
+            prompt: s.prompt,
+            acceptance: [],
+            pauseAfter: false,
+            threadId: stepPlan.stepThreadIds[s.id] ?? null,
+            status: stepPlan.completedStepIds.includes(s.id)
+              ? "done"
+              : index === stepPlan.currentIndex && stepPlan.status === "running"
+                ? "running"
+                : "pending",
+          })),
+          currentIndex: stepPlan.currentIndex,
+          status: stepPlan.status,
+          pausedAfterIndex: null,
+        }
+      : null;
+    void orchestratorSetStepPlan(orchestratorScope, payload).catch(() => {});
+  }, [orchestratorScope, stepPlan]);
   const sincronizarFilaVisivel = () => {
     setQueuedMessages(
       filaExecucao.current.map((item) => {
@@ -931,6 +1043,17 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
       void stopQualityFixes(comOrigem.origin.projectRoot).catch(console.error);
     }
     filaExecucao.current.push(comOrigem);
+    void orchestratorEnqueue(orchestratorScopeRef.current, {
+      id: comOrigem.runId,
+      prompt: comOrigem.request,
+      selectedAgentId: comOrigem.selectedAgentId ?? null,
+      threadId: comOrigem.threadId || null,
+      planMode: comOrigem.planMode,
+      chatOnly: comOrigem.chatOnly,
+      attachments: comOrigem.attachments,
+      originProjectRoot: comOrigem.origin?.projectRoot ?? null,
+      originChatId: comOrigem.origin?.chatId ?? null,
+    }).catch(() => {});
     if (comOrigem.threadId && runEmExecucao.current && ![...activeRunsRef.current.values()].some(run => run.threadId === comOrigem.threadId)) {
       window.dispatchEvent(new CustomEvent("agork:thread-status", { detail: { threadId: comOrigem.threadId, status: "queued" } }));
     }
@@ -939,6 +1062,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
   const removerDaFila = (runId: string) => {
     const removed = filaExecucao.current.find(item => item.runId === runId);
     filaExecucao.current = filaExecucao.current.filter((item) => item.runId !== runId);
+    void orchestratorRemoveQueued(orchestratorScopeRef.current, runId).catch(() => {});
     if (removed?.threadId && !filaExecucao.current.some(item => item.threadId === removed.threadId)
       && ![...activeRunsRef.current.values()].some(run => run.threadId === removed.threadId)) {
       window.dispatchEvent(new CustomEvent("agork:thread-status", { detail: { threadId: removed.threadId, status: "idle" } }));
@@ -1051,6 +1175,25 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
   const composicaoTecladoAtiva = useRef(false);
   const scrollViewportRef = useRef<HTMLDivElement>(null);
   const seguirFimDoHistorico = useRef(true);
+  const paginaAnteriorAnchor = useRef<{ height: number; top: number; count: number } | null>(null);
+  const [erroPaginaAnterior, setErroPaginaAnterior] = useState(false);
+  useLayoutEffect(() => {
+    const anchor = paginaAnteriorAnchor.current;
+    const viewport = scrollViewportRef.current;
+    if (!anchor || !viewport || messages.length <= anchor.count) return;
+    viewport.scrollTop = anchor.top + viewport.scrollHeight - anchor.height;
+    paginaAnteriorAnchor.current = null;
+  }, [messages]);
+  const carregarMaisAntigas = async () => {
+    if (!onLoadOlder) return;
+    const viewport = scrollViewportRef.current;
+    seguirFimDoHistorico.current = false;
+    paginaAnteriorAnchor.current = viewport
+      ? { height: viewport.scrollHeight, top: viewport.scrollTop, count: messages.length } : null;
+    setErroPaginaAnterior(false);
+    try { await onLoadOlder(); }
+    catch { paginaAnteriorAnchor.current = null; setErroPaginaAnterior(true); }
+  };
   useEffect(() => { seguirFimDoHistorico.current = true; }, [threadViewId, projetoAtual?.root, chatId]);
   const fimDoHistorico = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -1707,23 +1850,29 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
           const filhos = agentesAtuais.current.filter((a) => a.parentId === paiId);
           if (filhos.length > 0 && respostaPai) {
             delegacaoVisitados.current.add(paiId);
-            const mencionados = filhos.filter((filho) => {
-              if (delegacaoVisitados.current.has(filho.id)) return false;
-              const escaped = filho.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-              return new RegExp(`(?:^|[\\s*_\`(\\[])@${escaped}(?=$|[\\s,!?;:.)\\]*_\`])`, "i").test(respostaPai);
-            });
-            for (const filho of mencionados) {
-              delegacaoVisitados.current.add(filho.id);
-              enfileirarPedido({
-                request: `Solicitação original do usuário:\n${ultimoPromptExecucao.current}\n\nDelegação de @${paiNome ?? paiId}:\n${respostaPai}`,
-                selectedAgentId: filho.id,
-                chatOnly: false,
-                planMode: false,
-                attachments: ultimosAnexosExecucao.current,
-                threadId: threadEmExecucao.current,
-                runId: crypto.randomUUID(),
-              });
-            }
+            const threadDestino = threadEmExecucao.current;
+            const promptOriginal = ultimoPromptExecucao.current;
+            const anexosAtuais = ultimosAnexosExecucao.current;
+            const idsFilhos = new Set(filhos.map((f) => f.id));
+            void orchestratorResolveDelegation(respostaPai, [...delegacaoVisitados.current])
+              .then((matched) => {
+                if (!matched || !idsFilhos.has(matched.agentId)) return;
+                if (delegacaoVisitados.current.has(matched.agentId)) return;
+                delegacaoVisitados.current.add(matched.agentId);
+                enfileirarPedido({
+                  request: `Solicitação original do usuário:\n${promptOriginal}\n\nDelegação de @${paiNome ?? paiId}:\n${respostaPai}`,
+                  selectedAgentId: matched.agentId,
+                  chatOnly: false,
+                  planMode: false,
+                  attachments: anexosAtuais,
+                  threadId: threadDestino,
+                  runId: crypto.randomUUID(),
+                });
+                if (activeRunsRef.current.size === 0) {
+                  proximoDaFilaRef.current();
+                }
+              })
+              .catch(() => {});
           }
         }
         const outrasExecucoes = [...activeRunsRef.current.values()].filter((run) => run.runId !== event.runId);
@@ -2563,6 +2712,9 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
       return !haExecucaoNaMesmaThreadEMesmoAgente(origin, item.threadId, item.selectedAgentId ?? null);
     });
     const next = idxDisponivel >= 0 ? filaExecucao.current.splice(idxDisponivel, 1)[0] : undefined;
+    if (next) {
+      void orchestratorRemoveQueued(orchestratorScopeRef.current, next.runId).catch(() => {});
+    }
     sincronizarFilaVisivel();
     if (!next) {
       if (activeRunsRef.current.size === 0) {
@@ -3469,6 +3621,12 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
           const viewport = scrollViewportRef.current;
           if (viewport) seguirFimDoHistorico.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 80;
         }}>
+        {hasOlder && !threadViewId && <Group justify="center" my="xs">
+          <Button size="compact-xs" variant="light" loading={loadingOlder} onClick={() => void carregarMaisAntigas()}>
+            {t("Carregar mensagens anteriores")}
+          </Button>
+          {erroPaginaAnterior && <Text size="xs" c="red">{t("Não foi possível carregar o histórico.")}</Text>}
+        </Group>}
         {messages.length === 0 ? (
           <Stack className="chat-central__welcome" align="center" gap="sm">
             <Avatar size={52} radius="xl" color="gray" variant="light"><IconCpu size={24} stroke={1.5} /></Avatar>
