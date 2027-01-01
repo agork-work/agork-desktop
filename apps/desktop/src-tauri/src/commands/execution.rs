@@ -1,6 +1,8 @@
 //! Comandos de execução: iniciar, decidir plano, cancelar e terminal.
 
 use super::*;
+use serde::Serialize;
+use tauri::Emitter;
 
 fn inject_project_github_token(env: &mut crate::vault_env::ResolvedRunEnvironment, token: String) {
     if token.is_empty() {
@@ -904,4 +906,134 @@ pub fn terminal_stop(state: State<'_, AppState>, id: String) -> Result<(), ErroA
         sessao.encerrar();
     }
     Ok(())
+}
+
+fn orchestrator_setting_key(scope: &str) -> String {
+    let clean = scope.trim();
+    if clean.is_empty() {
+        "orchestrator.state.global".to_string()
+    } else {
+        format!("orchestrator.state.{clean}")
+    }
+}
+
+fn load_orchestrator_state_locked(
+    store: &agork_store::Store,
+    scope: &str,
+) -> agork_core::orchestrator::OrchestratorState {
+    store
+        .setting(&orchestrator_setting_key(scope))
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_orchestrator_state_locked(
+    app: &AppHandle,
+    store: &agork_store::Store,
+    scope: &str,
+    orch: &agork_core::orchestrator::OrchestratorState,
+) -> Result<(), ErroApp> {
+    let raw = serde_json::to_string(orch).map_err(erro_interno)?;
+    store
+        .set_setting(&orchestrator_setting_key(scope), &raw)
+        .map_err(erro_interno)?;
+    let _ = app.emit(
+        "orchestrator-state",
+        serde_json::json!({ "scope": scope, "state": orch }),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub fn orchestrator_get_state(
+    state: State<'_, AppState>,
+    scope: String,
+) -> Result<agork_core::orchestrator::OrchestratorState, ErroApp> {
+    let store = bloquear(&state.store)?;
+    Ok(load_orchestrator_state_locked(&store, &scope))
+}
+
+#[tauri::command]
+pub fn orchestrator_enqueue(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    scope: String,
+    request: agork_core::orchestrator::QueuedRequest,
+) -> Result<agork_core::orchestrator::OrchestratorState, ErroApp> {
+    let store = bloquear(&state.store)?;
+    let mut orch = load_orchestrator_state_locked(&store, &scope);
+    orch.enqueue(request);
+    save_orchestrator_state_locked(&app, &store, &scope, &orch)?;
+    Ok(orch)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrchestratorDequeueResult {
+    pub request: Option<agork_core::orchestrator::QueuedRequest>,
+    pub state: agork_core::orchestrator::OrchestratorState,
+}
+
+#[tauri::command]
+pub fn orchestrator_dequeue(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    scope: String,
+) -> Result<OrchestratorDequeueResult, ErroApp> {
+    let store = bloquear(&state.store)?;
+    let mut orch = load_orchestrator_state_locked(&store, &scope);
+    let next = orch.dequeue();
+    save_orchestrator_state_locked(&app, &store, &scope, &orch)?;
+    Ok(OrchestratorDequeueResult {
+        request: next,
+        state: orch,
+    })
+}
+
+#[tauri::command]
+pub fn orchestrator_remove_queued(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    scope: String,
+    request_id: String,
+) -> Result<agork_core::orchestrator::OrchestratorState, ErroApp> {
+    let store = bloquear(&state.store)?;
+    let mut orch = load_orchestrator_state_locked(&store, &scope);
+    orch.remove_from_queue(&request_id);
+    save_orchestrator_state_locked(&app, &store, &scope, &orch)?;
+    Ok(orch)
+}
+
+#[tauri::command]
+pub fn orchestrator_set_step_plan(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    scope: String,
+    plan: Option<agork_core::orchestrator::StepPlanState>,
+) -> Result<agork_core::orchestrator::OrchestratorState, ErroApp> {
+    let store = bloquear(&state.store)?;
+    let mut orch = load_orchestrator_state_locked(&store, &scope);
+    orch.active_step_plan = plan;
+    save_orchestrator_state_locked(&app, &store, &scope, &orch)?;
+    Ok(orch)
+}
+
+#[tauri::command]
+pub fn orchestrator_resolve_delegation(
+    state: State<'_, AppState>,
+    text: String,
+    visited: Vec<String>,
+) -> Result<Option<agork_core::orchestrator::DelegationMatch>, ErroApp> {
+    let store = bloquear(&state.store)?;
+    let agents: Vec<(String, String)> = store
+        .list_agents()
+        .map_err(erro_interno)?
+        .into_iter()
+        .map(|a| (a.id.0, a.name))
+        .collect();
+    Ok(agork_core::orchestrator::resolve_agent_delegation(
+        &text, &agents, &visited,
+    ))
 }
