@@ -1,13 +1,16 @@
 import { LinkExterno } from "./LinkExterno";
 import { useEffect, useState } from "react";
-import { ActionIcon, Badge, Box, Button, Group, Menu, Text, Tooltip } from "@mantine/core";
+import { ActionIcon, Badge, Box, Button, Group, Menu, Popover, Text, Tooltip } from "@mantine/core";
 import { spotlight } from "@mantine/spotlight";
+import { BlocoRepositorios } from "./BlocoRepositorios";
+import type { Repositorio } from "./repositorios";
 import {
   IconArrowLeft,
   IconArrowRight,
   IconCheck,
   IconChevronDown,
   IconGitBranch,
+  IconGitPullRequest,
   IconKey,
   IconLayoutSidebarLeftCollapse,
   IconLayoutSidebarLeftExpand,
@@ -52,6 +55,9 @@ interface Props {
   branchAtual?: string | null;
   projetos: ProjectInfo[];
   modoChatAtivo: boolean;
+  repositorios: Repositorio[];
+  reposDaConversa: Set<string>;
+  onAbrirRepositorio: (path: string) => void;
   onAbrirProjeto: (projeto: ProjectInfo) => void;
   painelAberto: PainelId | null;
   onAlternarPainel: (painel: PainelId) => void;
@@ -77,6 +83,9 @@ export function Cabecalho({
   branchAtual = null,
   projetos: _projetos,
   modoChatAtivo,
+  repositorios,
+  reposDaConversa,
+  onAbrirRepositorio,
   onAbrirProjeto: _onAbrirProjeto,
   painelAberto,
   onAlternarPainel,
@@ -253,6 +262,25 @@ export function Cabecalho({
         )}
         {!modoChatAtivo && (
           <>
+            {projetoAtual && repositorios.length > 0 && (
+              <Popover position="bottom-end" shadow="md" withinPortal width={340}>
+                <Popover.Target>
+                  <Button
+                    variant="default"
+                    color="gray"
+                    size="compact-xs"
+                    radius="xl"
+                    leftSection={<IconGitPullRequest size={13} stroke={1.8} />}
+                    aria-label={t("Repositórios e pull requests")}
+                  >
+                    {repositorios.length}
+                  </Button>
+                </Popover.Target>
+                <Popover.Dropdown p="xs">
+                  <BlocoRepositorios key={projetoAtual.root} repos={repositorios} daConversa={reposDaConversa} onAbrir={onAbrirRepositorio} />
+                </Popover.Dropdown>
+              </Popover>
+            )}
             {projetoAtual && branchAtual && (
               <Tooltip label={painelAberto === "git" ? t("Fechar controle de versão") : t("Abrir controle de versão")} position="bottom">
                 <Button

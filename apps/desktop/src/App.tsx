@@ -1799,6 +1799,14 @@ export default function App() {
     });
   }, [quality.results, quality.loaded, quality.key, threadsPorProjeto, projetos, preferencias.language]);
 
+  const abrirRepositorio = (path: string) => {
+    sairDasTelas();
+    setChatOnly(false);
+    setRepoDoPainel((atual) => ({ path, seq: (atual?.seq ?? 0) + 1 }));
+    setPainelAberto("git");
+    setMaximizado(false);
+  };
+
   const propsSidebar = {
     projetos,
     qualityResults: quality.results,
@@ -1871,15 +1879,6 @@ export default function App() {
         );
         return restantes;
       });
-    },
-    repositorios,
-    reposDaConversa: reposUsados,
-    onAbrirRepositorio: (path: string) => {
-      sairDasTelas();
-      setChatOnly(false);
-      setRepoDoPainel((atual) => ({ path, seq: (atual?.seq ?? 0) + 1 }));
-      setPainelAberto("git");
-      setMaximizado(false);
     },
     tickets: jira.conectado ? jira.tickets.length : null,
     onAbrirTickets: () => {
@@ -2007,6 +2006,9 @@ export default function App() {
           branchAtual={branchAtual}
           projetos={projetos}
           modoChatAtivo={chatOnly}
+          repositorios={repositorios}
+          reposDaConversa={reposUsados}
+          onAbrirRepositorio={abrirRepositorio}
           onAbrirProjeto={(projeto) => void abrir(projeto)}
           painelAberto={painelAberto}
           onAlternarPainel={alternarPainel}

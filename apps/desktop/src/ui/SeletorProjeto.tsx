@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Box, Combobox, Group, Loader, ScrollArea, Text, UnstyledButton, useCombobox } from "@mantine/core";
-import { IconCheck, IconPin, IconPinnedFilled, IconPlus, IconSelector, IconSettings, IconTrash } from "@tabler/icons-react";
+import { IconCheck, IconMessage, IconPin, IconPinnedFilled, IconPlus, IconSelector, IconSettings, IconTrash } from "@tabler/icons-react";
 import type { ProjectInfo } from "../api/types";
 import { useConfirmar } from "./Confirmacao";
 import { useT } from "./i18n";
@@ -21,6 +21,8 @@ interface Props {
   onAlternarPin: (root: string) => void;
   onEditar?: (projeto: ProjectInfo) => void;
   onExcluir: (projeto: ProjectInfo) => void;
+  modoChatAtivo: boolean;
+  onEscolherChat: () => void;
 }
 
 const nomeDe = (projeto: ProjectInfo) => projeto.appearance?.displayName || projeto.name;
@@ -41,7 +43,7 @@ function Aviso({ tipo }: { tipo?: AvisoDoProjeto }) {
   );
 }
 
-export function SeletorProjeto({ projetos, projetoAtual, fixados, avisos, onSelecionar, onNovo, onAlternarPin, onEditar, onExcluir }: Props) {
+export function SeletorProjeto({ projetos, projetoAtual, fixados, avisos, onSelecionar, onNovo, onAlternarPin, onEditar, onExcluir, modoChatAtivo, onEscolherChat }: Props) {
   const t = useT();
   const confirmar = useConfirmar();
   const [busca, setBusca] = useState("");
@@ -71,7 +73,8 @@ export function SeletorProjeto({ projetos, projetoAtual, fixados, avisos, onSele
 
   const escolher = (valor: string) => {
     combobox.closeDropdown();
-    if (valor === "novo") onNovo();
+    if (valor === "chat") onEscolherChat();
+    else if (valor === "novo") onNovo();
     else if (valor === "fixar" && projetoAtual) onAlternarPin(projetoAtual.root);
     else if (valor === "editar" && projetoAtual) onEditar?.(projetoAtual);
     else if (valor === "remover" && projetoAtual) {
@@ -109,11 +112,13 @@ export function SeletorProjeto({ projetos, projetoAtual, fixados, avisos, onSele
           title={projetoAtual?.description ?? projetoAtual?.root}
         >
           <Box className="agork-project-switch__icon">
-            <Icone size={17} color={corDoProjeto(projetoAtual?.appearance?.color)} />
+            {modoChatAtivo
+              ? <IconMessage size={17} />
+              : <Icone size={17} color={corDoProjeto(projetoAtual?.appearance?.color)} />}
           </Box>
           <Box style={{ flex: 1, minWidth: 0 }}>
-            <Text size="sm" fw={600} truncate="end">{projetoAtual ? nomeDe(projetoAtual) : t("Escolher projeto")}</Text>
-            {projetoAtual && (
+            <Text size="sm" fw={600} truncate="end">{modoChatAtivo ? t("Chat (sem projeto)") : projetoAtual ? nomeDe(projetoAtual) : t("Escolher projeto")}</Text>
+            {!modoChatAtivo && projetoAtual && (
               <Text size="xs" c="dimmed" truncate="end">{projetoAtual.description || projetoAtual.root}</Text>
             )}
           </Box>
@@ -126,11 +131,20 @@ export function SeletorProjeto({ projetos, projetoAtual, fixados, avisos, onSele
         <Combobox.Search value={busca} onChange={(event) => setBusca(event.currentTarget.value)} placeholder={t("Buscar projeto…")} />
         <Combobox.Options>
           <ScrollArea.Autosize mah={280} type="auto">
+            {(!termo || t("Chat (sem projeto)").toLowerCase().includes(termo)) && (
+              <Combobox.Option value="chat" active={modoChatAtivo}>
+                <Group gap={9} wrap="nowrap">
+                  <IconMessage size={16} style={{ flexShrink: 0 }} />
+                  <Text size="sm" truncate="end" style={{ flex: 1 }}>{t("Chat (sem projeto)")}</Text>
+                  {modoChatAtivo && <IconCheck size={14} style={{ flexShrink: 0 }} />}
+                </Group>
+              </Combobox.Option>
+            )}
             {visiveis.length === 0 && <Combobox.Empty>{t("Nenhum resultado")}</Combobox.Empty>}
             {visiveis.map((projeto) => {
               const IconeItem = iconeDoProjeto(projeto.appearance?.icon);
               const posicao = ordenados.indexOf(projeto) + 1;
-              const atual = projeto.root === projetoAtual?.root;
+              const atual = !modoChatAtivo && projeto.root === projetoAtual?.root;
               return (
                 <Combobox.Option value={projeto.root} key={projeto.root} active={atual}>
                   <Group gap={9} wrap="nowrap">
@@ -151,9 +165,9 @@ export function SeletorProjeto({ projetos, projetoAtual, fixados, avisos, onSele
           {/* Uma lista só: com duas, o teclado do Mantine navega apenas na última. */}
           <Combobox.Footer>
             {acao("novo", <IconPlus size={15} />, t("Novo projeto"))}
-            {projetoAtual && acao("fixar", fixado ? <IconPinnedFilled size={15} /> : <IconPin size={15} />, fixado ? t("Desafixar projeto") : t("Fixar no topo"))}
-            {projetoAtual && onEditar && projetoAtual.kind !== "google-drive" && acao("editar", <IconSettings size={15} />, t("Propriedades do projeto"))}
-            {projetoAtual && acao("remover", <IconTrash size={15} />, t("Remover da lista"), "red")}
+            {projetoAtual && !modoChatAtivo && acao("fixar", fixado ? <IconPinnedFilled size={15} /> : <IconPin size={15} />, fixado ? t("Desafixar projeto") : t("Fixar no topo"))}
+            {projetoAtual && !modoChatAtivo && onEditar && projetoAtual.kind !== "google-drive" && acao("editar", <IconSettings size={15} />, t("Propriedades do projeto"))}
+            {projetoAtual && !modoChatAtivo && acao("remover", <IconTrash size={15} />, t("Remover da lista"), "red")}
           </Combobox.Footer>
         </Combobox.Options>
       </Combobox.Dropdown>
