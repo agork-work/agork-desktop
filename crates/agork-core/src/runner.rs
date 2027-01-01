@@ -292,6 +292,67 @@ pub trait SubagentDelegate: fmt::Debug + Send + Sync {
     }
 }
 
+/// Pedido de criação de uma nova thread por um agente (#180).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewThreadRequest {
+    pub title: String,
+    pub task: String,
+    #[serde(default)]
+    pub agent: Option<String>,
+    #[serde(default)]
+    pub acceptance: Vec<String>,
+    #[serde(default)]
+    pub files: Vec<String>,
+    #[serde(default)]
+    pub isolate: Option<bool>,
+    #[serde(default)]
+    pub resume_when_done: bool,
+    #[serde(default)]
+    pub call_id: Option<String>,
+}
+
+/// Resposta imediata da criação de uma thread por um agente (#180).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedThread {
+    pub thread_id: String,
+    pub title: String,
+    pub agent: String,
+    /// `"running" | "queued" | "awaiting_approval"`
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Resumo de uma thread aberta do projeto para `list_threads` (#180).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadSummary {
+    pub thread_id: String,
+    pub title: String,
+    pub status: String,
+    pub agent: Option<String>,
+}
+
+/// Relatório de uma thread criada pela execução atual para `read_thread` (#180).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadReport {
+    pub thread_id: String,
+    pub title: String,
+    pub status: String,
+    pub last_delivery: String,
+    pub changed_files: Vec<String>,
+}
+
+/// Gerenciador de criação/consulta de threads por agentes (#180).
+pub trait ThreadManager: fmt::Debug + Send + Sync {
+    fn create(&self, request: NewThreadRequest) -> Result<CreatedThread, RunError>;
+    fn list(&self) -> Result<Vec<ThreadSummary>, RunError>;
+    fn read(&self, thread_id: &str) -> Result<ThreadReport, RunError>;
+}
+
 /// Implementado por cada adaptador de ferramenta.
 pub trait AgentRunner: Send + Sync {
     /// Ferramenta que este adaptador executa.

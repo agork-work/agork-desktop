@@ -25,5 +25,6 @@ pub mod skills_security;
 pub mod state;
 pub mod sudo_prompt;
 pub mod terminal;
+pub mod thread_manager;
 pub mod vault_env;
 pub mod workflow;

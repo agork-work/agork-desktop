@@ -30,6 +30,7 @@ pub fn start_run(
     editor_mode: bool,
     editor_workspace_root: Option<String>,
     worktree_path: Option<String>,
+    project_root: Option<String>,
 ) -> Result<(), ErroApp> {
     let mut pedido = request.trim().to_string();
     if pedido.is_empty() {
@@ -718,9 +719,18 @@ pub fn start_run(
     }
     drop(runs);
     if !chat_only && !qualidade_correcao {
-        let project = bloquear(&state.project)?.as_ref().map(|p| p.root.clone());
+        let project = project_root
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                bloquear(&state.project)
+                    .ok()
+                    .and_then(|p| p.as_ref().map(|p| p.root.clone()))
+            });
         if let (Some(project), Some(agent)) = (project, agentes.first()) {
-            crate::quality_fix::stop_project(&app, &project.to_string_lossy());
+            crate::quality_fix::stop_project_for_root(&app, &project.to_string_lossy(), &raiz);
             let stored_agent = {
                 let store = bloquear(&state.store)?;
                 store

@@ -78,6 +78,16 @@ export interface ChatMessage {
   changes?: FileChange[];
   qualityGateIds?: string[];
   qualityCorrection?: { label: string };
+  /** Metadados gravados na raiz de uma thread criada por agente (#180). */
+  criadaPor?: {
+    agentId: string;
+    agentName: string;
+    threadId: string;
+    runId: string;
+    nivel: number;
+  };
+  /** IDs das threads criadas por esta mensagem de origem (#180). */
+  threadsCriadas?: string[];
   /** ID da mensagem inicial do usuário à qual esta resposta pertence. */
   threadId?: string;
   /** ID estável para agrupar mensagens relacionadas, sem depender da posição na lista. */
