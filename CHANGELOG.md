@@ -11,6 +11,7 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 - Repositórios saem da coluna lateral. Branch, PRs abertos, pipeline e Quality Gate de cada repositório ficam num botão no cabeçalho da conversa (#164).
 - Nas threads, ferramentas seguidas formam um grupo só, fechado, com o resumo. Ficam à vista as edições de arquivo e o que falhou; durante a execução, a linha do grupo mostra a ferramenta atual (#170).
 - No chat principal, cada conversa mostra um botão com o resumo dos PRs (total, abertos e com falha no CI) no lugar de um botão por PR. O clique abre a lista, com os abertos primeiro (#167).
+- CI e Release rodam os jobs Linux nos runners padrão do GitHub (`ubuntu-24.04`), não mais em runner próprio (#178).
 
 ### Removido
 - Botões **Criar PR com IA**, **Criar branch**, **Commit** e **Push** do painel Git: o agente faz isso pela conversa. O painel fica só para consulta (#174).
