@@ -17,8 +17,8 @@ use agork_core::diff_patch::build_file_edit;
 use agork_core::domain::{PermissionMode, Tool};
 use agork_core::harness::system_instructions;
 use agork_core::runner::{
-    AgentEvent, AgentRunner, RunError, RunOutcome, RunRequest, SubagentDelegate, SubagentSpec,
-    SubagentTaskRequest, SudoApprover, ToolCallStatus, Usage,
+    AgentEvent, AgentRunner, NewThreadRequest, RunError, RunOutcome, RunRequest, SubagentDelegate,
+    SubagentSpec, SubagentTaskRequest, SudoApprover, ThreadManager, ToolCallStatus, Usage,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -457,6 +457,7 @@ fn send_with_retry(
 pub struct OpenAiCompatibleRunner {
     subagent_delegate: Option<Arc<dyn SubagentDelegate>>,
     sudo_approver: Option<Arc<dyn SudoApprover>>,
+    thread_manager: Option<Arc<dyn ThreadManager>>,
 }
 
 impl OpenAiCompatibleRunner {
@@ -464,6 +465,7 @@ impl OpenAiCompatibleRunner {
         Self {
             subagent_delegate: Some(delegate),
             sudo_approver: None,
+            thread_manager: None,
         }
     }
 
@@ -472,6 +474,88 @@ impl OpenAiCompatibleRunner {
         self.sudo_approver = Some(approver);
         self
     }
+
+    /// Habilita as ferramentas `create_thread`, `list_threads` e `read_thread` (#180).
+    pub fn with_thread_manager(mut self, manager: Arc<dyn ThreadManager>) -> Self {
+        self.thread_manager = Some(manager);
+        self
+    }
+}
+
+fn thread_manager_tool_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "type": "function",
+            "function": {
+                "name": "create_thread",
+                "description": "Cria uma nova thread independente no projeto para uma tarefa específica e retorna imediatamente sem bloquear esta execução. Use `list_threads` antes para evitar duplicatas.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "title": {
+                            "type": "string",
+                            "description": "Título curto (3 a 80 caracteres) começando com verbo."
+                        },
+                        "task": {
+                            "type": "string",
+                            "description": "Descrição completa e autocontida da tarefa (a nova thread não vê esta conversa)."
+                        },
+                        "agent": {
+                            "type": "string",
+                            "description": "Nome ou id do agente executor (opcional; padrão: o mesmo agente)."
+                        },
+                        "acceptance": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Critérios de aceite que precisam ser verdade ao final."
+                        },
+                        "files": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Caminhos relevantes dentro do projeto."
+                        },
+                        "isolate": {
+                            "type": "boolean",
+                            "description": "Se deve usar worktree Git própria."
+                        },
+                        "resume_when_done": {
+                            "type": "boolean",
+                            "description": "Se deve retomar esta thread de origem quando todas as threads desta execução terminarem (padrão: false)."
+                        }
+                    },
+                    "required": ["title", "task"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "list_threads",
+                "description": "Lista as threads abertas do projeto atual com título, estado e agente, para evitar criar tarefas duplicadas.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {}
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "read_thread",
+                "description": "Lê o estado, a última entrega e os arquivos alterados de uma thread criada por esta origem.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "thread_id": {
+                            "type": "string",
+                            "description": "ID da thread criada por esta origem."
+                        }
+                    },
+                    "required": ["thread_id"]
+                }
+            }
+        }),
+    ]
 }
 
 fn subagent_tool_definition(subagents: &[SubagentSpec]) -> Value {
@@ -667,6 +751,9 @@ impl AgentRunner for OpenAiCompatibleRunner {
                     .unwrap_or_default();
                 all_tools.extend(mcp_pool.openai_tool_definitions());
                 all_tools.extend(subagent_tool_definitions(&available_subagents));
+                if self.thread_manager.is_some() {
+                    all_tools.extend(thread_manager_tool_definitions());
+                }
                 payload["tools"] = Value::Array(all_tools);
                 payload["tool_choice"] = json!("auto");
             }
@@ -967,6 +1054,129 @@ impl AgentRunner for OpenAiCompatibleRunner {
                         (
                             format!("{action} worktree"),
                             "Gerenciamento de worktree indisponível nesta execução.".to_string(),
+                        )
+                    }
+                } else if name == "create_thread" {
+                    let title = args
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let task = args
+                        .get("task")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let agent = args
+                        .get("agent")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned);
+                    let acceptance = args
+                        .get("acceptance")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToOwned::to_owned)
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    let files = args
+                        .get("files")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToOwned::to_owned)
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    let isolate = args.get("isolate").and_then(Value::as_bool);
+                    let resume_when_done = args
+                        .get("resume_when_done")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if let Some(manager) = &self.thread_manager {
+                        let req = NewThreadRequest {
+                            title: title.clone(),
+                            task,
+                            agent,
+                            acceptance,
+                            files,
+                            isolate,
+                            resume_when_done,
+                            call_id: Some(call_id.clone()),
+                        };
+                        match manager.create(req) {
+                            Ok(created) => {
+                                let json_out = serde_json::to_string(&created).unwrap_or_default();
+                                (created.title.clone(), json_out)
+                            }
+                            Err(err) => {
+                                tool_status = ToolCallStatus::Failed;
+                                (title, format!("Não foi possível criar a thread: {err}"))
+                            }
+                        }
+                    } else {
+                        tool_status = ToolCallStatus::Failed;
+                        (
+                            title,
+                            "Criação de threads por agentes não está habilitada nesta execução."
+                                .to_string(),
+                        )
+                    }
+                } else if name == "list_threads" {
+                    if let Some(manager) = &self.thread_manager {
+                        match manager.list() {
+                            Ok(items) => {
+                                let json_out = serde_json::to_string(&items).unwrap_or_default();
+                                (format!("{} thread(s)", items.len()), json_out)
+                            }
+                            Err(err) => {
+                                tool_status = ToolCallStatus::Failed;
+                                (
+                                    "list_threads".to_string(),
+                                    format!("Falha ao listar threads: {err}"),
+                                )
+                            }
+                        }
+                    } else {
+                        tool_status = ToolCallStatus::Failed;
+                        (
+                            "list_threads".to_string(),
+                            "Consulta de threads não está habilitada nesta execução.".to_string(),
+                        )
+                    }
+                } else if name == "read_thread" {
+                    let target_id = args
+                        .get("thread_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if let Some(manager) = &self.thread_manager {
+                        match manager.read(target_id) {
+                            Ok(report) => {
+                                let json_out = serde_json::to_string(&report).unwrap_or_default();
+                                (report.title.clone(), json_out)
+                            }
+                            Err(err) => {
+                                tool_status = ToolCallStatus::Failed;
+                                (target_id.to_string(), format!("Falha ao ler thread: {err}"))
+                            }
+                        }
+                    } else {
+                        tool_status = ToolCallStatus::Failed;
+                        (
+                            target_id.to_string(),
+                            "Leitura de threads não está habilitada nesta execução.".to_string(),
                         )
                     }
                 } else if mcp_pool.is_mcp_tool(&name) {

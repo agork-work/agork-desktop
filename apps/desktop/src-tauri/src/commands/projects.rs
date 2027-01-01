@@ -234,9 +234,11 @@ pub fn save_project_settings(
         let project = project
             .as_mut()
             .ok_or_else(|| ErroApp::new("project.none_open", "abra um projeto primeiro"))?;
+        let agent_thread_creation = project.settings.agent_thread_creation;
         project
             .save_settings(agork_core::ProjectSettings {
                 allow_local_disk_search,
+                agent_thread_creation,
             })
             .map_err(ErroApp::from)?;
         info_do_projeto(project)

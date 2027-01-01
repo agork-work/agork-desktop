@@ -28,6 +28,18 @@ pub struct Project {
     pub directories: Vec<PathBuf>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentThreadCreationPolicy {
+    /// Cria e inicia threads automaticamente, avisando na thread de origem.
+    #[default]
+    Auto,
+    /// Mostra a proposta na thread de origem para aprovação antes de iniciar.
+    Ask,
+    /// Não oferece a ferramenta de criação de threads aos agentes.
+    Deny,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectSettings {
@@ -36,6 +48,9 @@ pub struct ProjectSettings {
     /// explicitamente pelo usuário.
     #[serde(default)]
     pub allow_local_disk_search: bool,
+    /// Política de criação de threads por agentes neste projeto (#180).
+    #[serde(default)]
+    pub agent_thread_creation: AgentThreadCreationPolicy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]

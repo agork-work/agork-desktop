@@ -43,6 +43,8 @@ export interface ProjectInfo {
   gitConfig: ProjectGitConfig | null;
   appearance: ProjectAppearance | null;
   allowLocalDiskSearch?: boolean;
+  /** Política de criação de threads por agentes neste projeto (#180). */
+  agentThreadCreation?: "auto" | "ask" | "deny";
   description?: string | null;
   /** Pastas do contexto fora da raiz. */
   directories?: string[];

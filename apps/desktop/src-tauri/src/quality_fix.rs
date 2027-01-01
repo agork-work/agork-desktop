@@ -144,12 +144,22 @@ pub fn register_user_run(project: &str, root: &Path, run: &str, thread: &str, ag
 }
 
 pub fn stop_project(app: &tauri::AppHandle, project: &str) {
+    stop_project_matching(app, project, None);
+}
+
+/// Para apenas as correções automáticas do projeto que rodam na mesma pasta de trabalho (#180),
+/// evitando que uma thread em worktree interrompa o Quality Gate de outra thread.
+pub fn stop_project_for_root(app: &tauri::AppHandle, project: &str, root: &std::path::Path) {
+    stop_project_matching(app, project, Some(root));
+}
+
+fn stop_project_matching(app: &tauri::AppHandle, project: &str, root: Option<&std::path::Path>) {
     let fix_ids = {
         let Ok(mut r) = runtime().lock() else { return };
         let origins: Vec<_> = r
             .deliveries
             .iter()
-            .filter(|(_, d)| d.project == project)
+            .filter(|(_, d)| d.project == project && root.is_none_or(|target| d.root == target))
             .map(|(id, _)| id.clone())
             .collect();
         for origin in &origins {
@@ -950,6 +960,7 @@ pub fn after_delivery(app: tauri::AppHandle, gate: QualityGateRecord, request: G
                 false,
                 Some(request.root.clone()),
                 None,
+                Some(delivery.project.clone()),
             );
             if let Err(error) = started {
                 cycle.attempt = attempt - 1;
