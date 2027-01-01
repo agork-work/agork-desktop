@@ -1,5 +1,6 @@
 //! Núcleo do agork: domínio, skills e regras que não dependem de interface nem de banco.
 
+pub mod diff_patch;
 pub mod domain;
 pub mod engine;
 pub mod environments;
@@ -22,6 +23,7 @@ pub use project::{
 };
 pub use roles::{Role, RoleError};
 pub use runner::{
-    AgentEvent, AgentRunner, McpServerConfig, RunError, RunOutcome, RunRequest, Usage,
+    AgentEvent, AgentRunner, FileEdit, FileEditKind, McpSecretBindings, McpServerConfig, RunError,
+    RunOutcome, RunRequest, ToolCallStatus, Usage,
 };
 pub use settings::{AgentDefaults, AgentLimit, Profile, SettingsError};

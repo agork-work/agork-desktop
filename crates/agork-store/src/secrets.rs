@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -95,6 +96,9 @@ fn decrypt_map(text: &str) -> Result<BTreeMap<String, String>, SecretError> {
             let nonce_bytes = BASE64
                 .decode(&env.nonce_b64)
                 .map_err(|e| SecretError::Backend(format!("nonce inválido: {e}")))?;
+            if nonce_bytes.len() != 12 {
+                return Err(SecretError::Backend("tamanho de nonce inválido".into()));
+            }
             let ciphertext = BASE64
                 .decode(&env.ciphertext_b64)
                 .map_err(|e| SecretError::Backend(format!("ciphertext inválido: {e}")))?;
@@ -117,23 +121,74 @@ fn decrypt_map(text: &str) -> Result<BTreeMap<String, String>, SecretError> {
 
 fn read_all(path: &PathBuf) -> Result<BTreeMap<String, String>, SecretError> {
     match fs::read_to_string(path) {
-        Ok(text) => decrypt_map(&text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            // Migração automática do `secrets.json` legado para `secrets.enc` criptografado (#106).
+        Ok(text) => {
+            let map = decrypt_map(&text)?;
+            // Arquivos legados com nome .enc também podem conter JSON em texto puro.
+            if serde_json::from_str::<BTreeMap<String, String>>(&text).is_ok() {
+                write_all(path, &map)?;
+                let verified =
+                    fs::read_to_string(path).map_err(|e| SecretError::Backend(e.to_string()))?;
+                if decrypt_map(&verified)? != map {
+                    return Err(SecretError::Backend(
+                        "falha ao verificar a migração do cofre".into(),
+                    ));
+                }
+            }
             if let Some(legacy) = legacy_plaintext_path(path) {
-                if let Ok(legacy_text) = fs::read_to_string(&legacy) {
-                    if let Ok(map) = serde_json::from_str::<BTreeMap<String, String>>(&legacy_text)
-                    {
-                        let _ = write_all(path, &map);
-                        let _ = fs::remove_file(&legacy);
-                        return Ok(map);
+                remover_legado_verificado(&legacy, &map)?;
+            }
+            Ok(map)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(legacy) = legacy_plaintext_path(path) {
+                match fs::read_to_string(&legacy) {
+                    Ok(text) => {
+                        let map = serde_json::from_str::<BTreeMap<String, String>>(&text).map_err(
+                            |e| SecretError::Backend(format!("cofre legado inválido: {e}")),
+                        )?;
+                        write_all(path, &map)?;
+                        let encrypted = fs::read_to_string(path)
+                            .map_err(|e| SecretError::Backend(e.to_string()))?;
+                        let verified = decrypt_map(&encrypted)?;
+                        if verified != map {
+                            return Err(SecretError::Backend(
+                                "falha ao verificar a migração do cofre".into(),
+                            ));
+                        }
+                        remover_legado_verificado(&legacy, &verified)?;
+                        return Ok(verified);
                     }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(SecretError::Backend(error.to_string())),
                 }
             }
             Ok(BTreeMap::new())
         }
         Err(e) => Err(SecretError::Backend(e.to_string())),
     }
+}
+
+fn remover_legado_verificado(
+    path: &Path,
+    encrypted: &BTreeMap<String, String>,
+) -> Result<(), SecretError> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(SecretError::Backend(error.to_string())),
+    };
+    let legacy: BTreeMap<String, String> = serde_json::from_str(&text)
+        .map_err(|e| SecretError::Backend(format!("cofre legado inválido: {e}")))?;
+    if legacy
+        .iter()
+        .any(|(key, value)| encrypted.get(key) != Some(value))
+    {
+        return Err(SecretError::Backend(
+            "o cofre legado contém dados não verificados; o arquivo foi preservado".into(),
+        ));
+    }
+    fs::remove_file(path)
+        .map_err(|e| SecretError::Backend(format!("não foi possível remover o cofre legado: {e}")))
 }
 
 fn write_all(path: &PathBuf, map: &BTreeMap<String, String>) -> Result<(), SecretError> {
@@ -163,12 +218,35 @@ fn write_all(path: &PathBuf, map: &BTreeMap<String, String>) -> Result<(), Secre
     };
     let json =
         serde_json::to_string_pretty(&envelope).map_err(|e| SecretError::Backend(e.to_string()))?;
-    fs::write(path, json).map_err(|e| SecretError::Backend(e.to_string()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    let mut random = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut random);
+    let tmp = path.with_extension(format!(
+        "{}.tmp",
+        BASE64.encode(random).replace(['/', '+', '='], "_")
+    ));
+    let mut criado = false;
+    let result = (|| -> Result<(), SecretError> {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&tmp)
+            .map_err(|e| SecretError::Backend(e.to_string()))?;
+        criado = true;
+        file.write_all(json.as_bytes())
+            .and_then(|_| file.sync_all())
+            .map_err(|e| SecretError::Backend(e.to_string()))?;
+        drop(file);
+        fs::rename(&tmp, path).map_err(|e| SecretError::Backend(e.to_string()))
+    })();
+    if result.is_err() && criado {
+        let _ = fs::remove_file(&tmp);
     }
+    result?;
     Ok(())
 }
 
@@ -180,6 +258,69 @@ pub fn set_api_key(conta: &str, chave: &str) -> Result<(), SecretError> {
     let path = secrets_path()?;
     let mut map = read_all(&path)?;
     map.insert(conta.to_string(), chave.to_string());
+    write_all(&path, &map)
+}
+
+/// Atualiza credenciais relacionadas em uma única gravação criptografada.
+pub fn set_api_keys(
+    chaves: &BTreeMap<String, String>,
+    remover: &[String],
+) -> Result<(), SecretError> {
+    let _guard = LOCK
+        .lock()
+        .map_err(|_| SecretError::Backend("lock envenenado".into()))?;
+    let path = secrets_path()?;
+    let mut map = read_all(&path)?;
+    for chave in remover {
+        map.remove(chave);
+    }
+    map.extend(chaves.clone());
+    write_all(&path, &map)
+}
+
+/// Importa somente chaves ainda ausentes, em uma única gravação criptografada.
+pub fn importar_chaves_ausentes(
+    chaves: &BTreeMap<String, String>,
+) -> Result<Vec<String>, SecretError> {
+    let _guard = LOCK
+        .lock()
+        .map_err(|_| SecretError::Backend("lock envenenado".into()))?;
+    importar_chaves_em(&secrets_path()?, chaves)
+}
+
+fn importar_chaves_em(
+    path: &PathBuf,
+    chaves: &BTreeMap<String, String>,
+) -> Result<Vec<String>, SecretError> {
+    let mut map = read_all(path)?;
+    let mut inseridas = Vec::new();
+    for (nome, valor) in chaves {
+        if !map.contains_key(nome) {
+            map.insert(nome.clone(), valor.clone());
+            inseridas.push(nome.clone());
+        }
+    }
+    if !inseridas.is_empty() {
+        write_all(path, &map)?;
+    }
+    Ok(inseridas)
+}
+
+/// Desfaz somente valores importados que não foram alterados desde então.
+pub fn desfazer_chaves_importadas(
+    chaves: &BTreeMap<String, String>,
+    inseridas: &[String],
+) -> Result<(), SecretError> {
+    let _guard = LOCK
+        .lock()
+        .map_err(|_| SecretError::Backend("lock envenenado".into()))?;
+    let path = secrets_path()?;
+    let mut map = read_all(&path)?;
+    for nome in inseridas {
+        if map.get(nome) == chaves.get(nome) {
+            map.remove(nome);
+        }
+    }
     write_all(&path, &map)
 }
 
@@ -233,5 +374,86 @@ mod tests {
 
         let _ = fs::remove_file(&temp);
         std::env::remove_var("AGORK_SECRETS_PATH");
+    }
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+
+    #[test]
+    fn migra_legado_apenas_apos_verificar_cofre() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("secrets.enc");
+        let legacy = temp.path().join("secrets.json");
+        let original = BTreeMap::from([("provedor".into(), "segredo-de-teste".into())]);
+        fs::write(&legacy, serde_json::to_string(&original).unwrap()).unwrap();
+        assert_eq!(read_all(&path).unwrap(), original);
+        assert!(!legacy.exists());
+        let encrypted = fs::read_to_string(&path).unwrap();
+        assert!(!encrypted.contains("segredo-de-teste"));
+        assert!(serde_json::from_str::<EncryptedSecretsEnvelope>(&encrypted).is_ok());
+        assert_eq!(read_all(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn preserva_legado_invalido_ou_conflitante() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("secrets.enc");
+        let legacy = temp.path().join("secrets.json");
+        fs::write(&legacy, "{inválido").unwrap();
+        assert!(read_all(&path).is_err());
+        assert_eq!(fs::read_to_string(&legacy).unwrap(), "{inválido");
+        assert!(!path.exists());
+        let original = BTreeMap::from([("provedor".into(), "atual".into())]);
+        write_all(&path, &original).unwrap();
+        fs::write(&legacy, r#"{"provedor":"legado"}"#).unwrap();
+        assert!(read_all(&path).is_err());
+        assert_eq!(
+            fs::read_to_string(&legacy).unwrap(),
+            r#"{"provedor":"legado"}"#
+        );
+        assert_eq!(
+            decrypt_map(&fs::read_to_string(&path).unwrap()).unwrap(),
+            original
+        );
+    }
+
+    #[test]
+    fn nonce_corrompido_retorna_erro() {
+        let envelope =
+            r#"{"version":1,"salt_b64":"YWJjZA==","nonce_b64":"YQ==","ciphertext_b64":"YQ=="}"#;
+        assert!(decrypt_map(envelope).is_err());
+    }
+
+    #[test]
+    fn cofre_corrompido_preserva_legado_para_recuperacao() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("secrets.enc");
+        let legacy = temp.path().join("secrets.json");
+        fs::write(&path, "cofre corrompido").unwrap();
+        fs::write(&legacy, r#"{"provedor":"legado"}"#).unwrap();
+        assert!(read_all(&path).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "cofre corrompido");
+        assert_eq!(
+            fs::read_to_string(legacy).unwrap(),
+            r#"{"provedor":"legado"}"#
+        );
+    }
+
+    #[test]
+    fn importa_sem_sobrescrever_credenciais_existentes() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("secrets.enc");
+        let original = BTreeMap::from([("existente".into(), "original".into())]);
+        write_all(&path, &original).unwrap();
+        let incoming = BTreeMap::from([
+            ("existente".into(), "backup".into()),
+            ("nova".into(), "nova-chave".into()),
+        ]);
+        assert_eq!(importar_chaves_em(&path, &incoming).unwrap(), ["nova"]);
+        let atual = read_all(&path).unwrap();
+        assert_eq!(atual["existente"], "original");
+        assert_eq!(atual["nova"], "nova-chave");
     }
 }

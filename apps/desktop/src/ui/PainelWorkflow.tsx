@@ -36,6 +36,8 @@ import { getProjectEnvironments, type EnvironmentProfile } from "../api/vault";
 import { RunHistoryModal } from "./RunHistoryModal";
 import { VisualizadorMarkdown } from "./ChatCentral";
 import { WorkflowFlowCanvas } from "./WorkflowFlowCanvas";
+import { podeConectarWorkflow } from "./workflow-connections";
+import { SavedWorkflowModal } from "./SavedWorkflowModal";
 import { useT } from "./i18n";
 
 interface LiveWorkflowRun {
@@ -262,6 +264,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
   const [sentPrompt, setSentPrompt] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [savedWorkflowsOpen, setSavedWorkflowsOpen] = useState(false);
   const [runStates, setRunStates] = useState<Record<string, AgentRunState>>({});
   const [pendingApproval, setPendingApproval] = useState<PendingInteraction | null>(null);
   const [approvalFeedback, setApprovalFeedback] = useState("");
@@ -350,6 +353,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
 
   const alterarPai = useCallback(async (agent: Agent, nextParentId: string | null) => {
     if ((agent.parentId ?? null) === nextParentId) return;
+    if (nextParentId && !podeConectarWorkflow(agents, USER_NODE_ID, nextParentId, agent.id)) return;
     setSavingId(agent.id);
     setError(null);
     try {
@@ -364,7 +368,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
     } finally {
       setSavingId(null);
     }
-  }, []);
+  }, [agents]);
 
   const iniciarArraste = (e: React.PointerEvent, agent: Agent) => {
     const target = e.target as HTMLElement | null;
@@ -796,6 +800,10 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
             {inFlowIds.size}/{agents.length} no fluxo
           </Badge>
         </Group>
+        <Group gap="xs">
+        <Button size="compact-xs" variant="light" onClick={() => setSavedWorkflowsOpen(true)}>
+          {t("Workflows salvos")}
+        </Button>
         <Button
           size="compact-xs"
           variant="subtle"
@@ -804,6 +812,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
         >
           Atualizar
         </Button>
+        </Group>
       </Group>
 
       {error && (
@@ -1035,6 +1044,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
         </Paper>
       )}
       <RunHistoryModal opened={historyOpen} onClose={() => setHistoryOpen(false)} />
+      <SavedWorkflowModal opened={savedWorkflowsOpen} onClose={() => setSavedWorkflowsOpen(false)} agents={agents} />
     </Stack>
   );
 }

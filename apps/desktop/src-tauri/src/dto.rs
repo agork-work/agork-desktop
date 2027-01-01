@@ -168,6 +168,7 @@ pub struct WorkflowSummaryDto {
 pub struct WorkflowListDto {
     pub active_id: Option<String>,
     pub workflows: Vec<WorkflowSummaryDto>,
+    pub migration_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

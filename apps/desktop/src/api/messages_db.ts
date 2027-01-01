@@ -1,8 +1,35 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { FileChange } from "./types";
+
+const diffsEmGravacao = new WeakMap<FileChange, Promise<FileChange>>();
+
+export function armazenarDiff(change: FileChange): Promise<FileChange> {
+  if (change.diffRefs || change.diffAvailable === false) return Promise.resolve(change);
+  const existing = diffsEmGravacao.get(change);
+  if (existing) return existing;
+  const saving = invoke<NonNullable<FileChange["diffRefs"]>>("db_store_file_diff", {
+    before: change.original,
+    after: change.updated,
+  }).then((diffRefs) => ({ ...change, original: null, updated: null, diffRefs }))
+    .catch((error: unknown) => {
+      diffsEmGravacao.delete(change);
+      throw error;
+    });
+  diffsEmGravacao.set(change, saving);
+  return saving;
+}
+
+export async function carregarDiff(change: FileChange): Promise<FileChange> {
+  if (!change.diffRefs) return change;
+  const [original, updated] = await invoke<[string | null, string | null]>("db_load_file_diff", {
+    refs: change.diffRefs,
+  });
+  return { ...change, original, updated };
+}
 
 export interface ConversationRecord {
   id: string;
-  kind: "chat" | "project";
+  kind: string;
   title: string;
   projectRoot?: string | null;
   updatedAt: number;
@@ -16,6 +43,22 @@ export interface MessageRecord {
   payload: string;
   createdAt: number;
 }
+
+export const dbListConversations = (kind: "chat" | "project") =>
+  invoke<ConversationRecord[]>("db_list_conversations", { kind });
+export const dbHistoryMigrated = (id: string) =>
+  invoke<boolean>("db_history_migrated", { id });
+export const dbApplyConversation = (
+  conversation: ConversationRecord, messages: MessageRecord[], deleted: string[], migrateOnly = false,
+  expected?: Record<string, string>, previousOrder?: string[], nextOrder?: string[],
+  expectedTitle?: string,
+) => invoke<boolean>("db_apply_conversation", {
+  conversation, messages, deleted, migrateOnly, expected: expected ?? null,
+  previousOrder: previousOrder ?? null, nextOrder: nextOrder ?? null,
+  expectedTitle: expectedTitle ?? null,
+});
+export const dbDeleteConversation = (id: string) =>
+  invoke<void>("db_delete_conversation", { id });
 
 export interface MessageDiffMeta {
   messageId: string;

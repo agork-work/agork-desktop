@@ -53,6 +53,8 @@ export interface GitHubAppStatus {
   name: string | null;
   avatarUrl: string | null;
   clientId: string | null;
+  errorKind?: "offline" | "invalid_token" | "unavailable" | null;
+  errorMessage?: string | null;
 }
 
 export interface GitHubDeviceFlowStart {
@@ -109,6 +111,7 @@ export interface GitHubDashboard {
   issues: GitHubIssue[];
   runs: GitHubRun[];
   pullRequests: GitHubPullRequest[];
+  errors?: string[];
 }
 
 export interface GitHubPullRequest {
@@ -175,6 +178,12 @@ export const escolherChaveSsh = () => invoke<string[] | null>("pick_ssh_private_
 export const carregarPainelGitHub = (subrepoPath?: string) =>
   invoke<GitHubDashboard>("github_app_dashboard", { subrepoPath: subrepoPath && subrepoPath !== "." ? subrepoPath : null });
 export const listarSubRepositoriosGit = () => invoke<GitSubRepo[]>("github_list_subrepos");
+export interface ResolvedIssuesReport {
+  connected: boolean;
+  repositories: { owner: string; repo: string; count: number | null; error: string | null }[];
+}
+export const contarIssuesResolvidas = (paths: string[], refresh = false) =>
+  invoke<ResolvedIssuesReport>("github_resolved_issues_count", { paths, refresh });
 export const statusGitHubApp = (projectPath?: string | null) =>
   invoke<GitHubAppStatus>("github_app_status", { projectPath: projectPath?.trim() || null });
 export const listarDonosGitHub = (projectPath: string) =>

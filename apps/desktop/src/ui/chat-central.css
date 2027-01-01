@@ -213,8 +213,8 @@
 .chat-changes__file:hover { background: light-dark(rgb(0 0 0 / 4%), rgb(255 255 255 / 5%)); }
 .chat-diff-code { height: min(65vh, 680px); overflow: auto; margin: 0; padding: 8px; border-radius: var(--mantine-radius-sm); font-family: var(--mantine-font-family-monospace); font-size: 12px; line-height: 1.55; white-space: pre; }
 .chat-diff-code { background: light-dark(#f7f8fa, #202328); }
-.chat-diff-line--removida { color: light-dark(#b42318, #ff9188); background: light-dark(#fff0f0, #3b2729); }
-.chat-diff-line--adicionada { color: light-dark(#18733a, #79d997); background: light-dark(#ebfaef, #23352a); }
+.chat-diff-line--removida { background: light-dark(#fff0f0, #3b2729); }
+.chat-diff-line--adicionada { background: light-dark(#ebfaef, #23352a); }
 
 .chat-central__composer-wrap {
   position: relative;
@@ -362,8 +362,7 @@
 .chat-diff-split__cell { display: flex; align-items: baseline; min-width: 0; overflow-x: auto; padding-right: 8px; }
 .chat-diff-split__cell + .chat-diff-split__cell { border-left: 1px solid var(--mantine-color-default-border); }
 .chat-diff-line--vazia { background: light-dark(rgb(0 0 0 / 2%), rgb(255 255 255 / 2%)); }
-.code-tok-keyword { color: light-dark(#8b2fc9, #c792ea); font-weight: 500; }
-.code-tok-string { color: light-dark(#1a7f37, #c3e88d); }
-.code-tok-comment { color: light-dark(#6e7781, #7f8c98); font-style: italic; }
-.code-tok-number { color: light-dark(#b35900, #f78c6c); }
-.code-tok-type { color: light-dark(#0550ae, #82aaff); }
+.chat-diff-line--removida .chat-diff-sign { color: light-dark(#b42318, #ff9188); }
+.chat-diff-line--adicionada .chat-diff-sign { color: light-dark(#18733a, #79d997); }
+.chat-diff-fold { display: block; width: 100%; color: var(--mantine-color-dimmed); background: var(--mantine-color-default); border: 0; cursor: pointer; text-align: center; font: inherit; }
+.chat-diff-word { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }

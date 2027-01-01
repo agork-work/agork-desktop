@@ -56,6 +56,9 @@ export interface McpServerConfig {
   args: string[];
   env: Record<string, string>;
   headers: Record<string, string>;
+  envSecretBindings?: Record<string, string>;
+  headerSecretBindings?: Record<string, string>;
+  projectSecretBindings?: Record<string, { env: Record<string, string>; headers: Record<string, string> }>;
   url: string | null;
   enabledGlobally: boolean;
   projectRoots: string[];
@@ -144,11 +147,14 @@ export interface WorkflowTask {
 
 export interface FileChange {
   path: string;
+  workspaceRoot?: string | null;
   original: string | null;
   updated: string | null;
   additions: number;
   deletions: number;
   diffAvailable?: boolean;
+  redacted?: boolean;
+  diffRefs?: { beforeHash: string | null; afterHash: string | null };
 }
 
 export type RunEvent = (
@@ -175,6 +181,14 @@ export type RunEvent = (
       status?: "running" | "completed" | "failed";
       input?: string;
       output?: string;
+      edits?: {
+        path: string;
+        kind: "created" | "modified" | "deleted" | "renamed";
+        from?: string;
+        additions: number | null;
+        deletions: number | null;
+        patch: string | null;
+      }[];
     }
   | { kind: "usage"; inputTokens: number; outputTokens: number; tool: Tool; mode: "delta" | "snapshot" }
   | { kind: "context-window"; usedTokens: number; limitTokens: number | null }
@@ -188,6 +202,7 @@ export type RunEvent = (
 ) & {
   /** Metadados aditivos do envelope versionado do backend. */
   schemaVersion?: 1;
+  qualityFix?: boolean;
   runId?: string;
   threadId?: string;
   sequence?: number;

@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use agork_adapters::process::{find_executable, git_environment};
 use agork_core::{Project, ProjectAppearance, ProjectGitConfig, Tool};
-use agork_store::{delete_api_key, get_api_key, set_api_key, Store};
+use agork_store::{get_api_key, Store};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
@@ -114,6 +114,17 @@ fn gravar_contexto(store: &Store, projeto: &Project) -> Result<(), ErroApp> {
     store
         .set_setting(CHAVE_CONTEXTOS, &json)
         .map_err(erro_interno)
+}
+
+/// Lê os dados existentes para preencher a importação sem trocar o projeto ativo.
+#[tauri::command]
+pub fn inspect_project_setup(
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<ProjectInfoDto, ErroApp> {
+    let mut projeto = Project::open(Path::new(&path))?;
+    carregar_contexto(&*bloquear(&state.store)?, &mut projeto)?;
+    Ok(crate::commands::info_do_projeto(&projeto))
 }
 
 /// Texto sobre o projeto para os agentes e as pastas extras que eles podem acessar.
@@ -230,15 +241,21 @@ pub async fn save_project_setup(
     .await
     .map_err(erro_interno)??;
 
-    if criando {
-        if let Some(token) = token {
-            let raiz = projeto.root.display().to_string();
-            set_api_key(&token_key_for_project(Some(&raiz)), &token).map_err(erro_interno)?;
-            delete_api_key(&token_key_for_project(Some(PROJETO_RASCUNHO))).map_err(erro_interno)?;
-        }
+    let mut copied_draft_credentials = false;
+    if criando && token.is_some() {
+        let raiz = projeto.root.display().to_string();
+        let chave = token_key_for_project(Some(&raiz));
+        // Copia também metadados e refresh token, preservando uma conta já existente.
+        let origem = token_key_for_project(Some(PROJETO_RASCUNHO));
+        copied_draft_credentials = crate::github::copy_github_credentials(&origem, &chave)?;
     }
     gravar_contexto(&*bloquear(&state.store)?, &projeto)?;
     let project = ativar_projeto(&state, projeto)?;
+    if copied_draft_credentials {
+        let origem = token_key_for_project(Some(PROJETO_RASCUNHO));
+        // O projeto já possui a cópia persistida. Falha na limpeza mantém o rascunho recuperável.
+        let _ = crate::github::clear_github_credentials_for_key(&origem);
+    }
     Ok(ProjectSetupResultDto { project, failures })
 }
 
@@ -704,6 +721,29 @@ mod tests {
         let (texto, diretorios) = contexto_para_agentes(&projeto);
         assert!(texto.contains("Descrição do projeto: Loja"));
         assert_eq!(diretorios.len(), 2);
+        fs::remove_dir_all(&pasta).ok();
+    }
+
+    #[test]
+    fn importar_pasta_com_repositorio_preserva_raiz_e_configuracao() {
+        let pasta = pasta_temporaria();
+        let raiz = pasta.join("existente");
+        fs::create_dir(&raiz).expect("cria pasta");
+        let mut existente = Project::open(&raiz).expect("abre");
+        existente
+            .save_settings(agork_core::project::ProjectSettings {
+                allow_local_disk_search: true,
+            })
+            .expect("salva configurações");
+        remoto(&pasta, "org/api");
+        let mut input = entrada(&pasta, "Loja");
+        input.directories = vec![raiz.display().to_string()];
+        input.repositories = vec!["org/api".to_owned()];
+        let (projeto, falhas) = montar(&pasta, input).expect("importa");
+        assert!(falhas.is_empty());
+        assert_eq!(projeto.root, raiz);
+        assert!(projeto.settings.allow_local_disk_search);
+        assert_eq!(projeto.directories, vec![pasta.join("Agork/Loja/api")]);
         fs::remove_dir_all(&pasta).ok();
     }
 

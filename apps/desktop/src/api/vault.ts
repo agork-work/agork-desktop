@@ -74,17 +74,17 @@ export interface ProjectEnvironments {
   environments: EnvironmentProfile[];
 }
 
-export const vaultStatus = () => invoke<VaultStatus>("vault_status");
-export const vaultInit = (masterPassword: string) =>
-  invoke<VaultStatus>("vault_init", { masterPassword });
-export const vaultUnlock = (masterPassword: string) =>
-  invoke<VaultStatus>("vault_unlock", { masterPassword });
-export const vaultLock = () => invoke<VaultStatus>("vault_lock");
-export const vaultListKeys = () => invoke<string[]>("vault_list_keys");
-export const vaultSetSecret = (key: string, value: string) =>
-  invoke<string[]>("vault_set_secret", { key, value });
-export const vaultDeleteSecret = (key: string) =>
-  invoke<string[]>("vault_delete_secret", { key });
+export const vaultStatus = (projectRoot?: string | null) => invoke<VaultStatus>("vault_status", { projectRoot: projectRoot ?? null });
+export const vaultInit = (masterPassword: string, projectRoot?: string | null) =>
+  invoke<VaultStatus>("vault_init", { masterPassword, projectRoot: projectRoot ?? null });
+export const vaultUnlock = (masterPassword: string, projectRoot?: string | null) =>
+  invoke<VaultStatus>("vault_unlock", { masterPassword, projectRoot: projectRoot ?? null });
+export const vaultLock = (projectRoot?: string | null) => invoke<VaultStatus>("vault_lock", { projectRoot: projectRoot ?? null });
+export const vaultListKeys = (projectRoot?: string | null) => invoke<string[]>("vault_list_keys", { projectRoot: projectRoot ?? null });
+export const vaultSetSecret = (key: string, value: string, projectRoot?: string | null) =>
+  invoke<string[]>("vault_set_secret", { key, value, projectRoot: projectRoot ?? null });
+export const vaultDeleteSecret = (key: string, projectRoot?: string | null) =>
+  invoke<string[]>("vault_delete_secret", { key, projectRoot: projectRoot ?? null });
 
 export const getProjectEnvironments = (projectRoot?: string | null) =>
   invoke<ProjectEnvironments>("get_project_environments", {
@@ -123,11 +123,13 @@ export interface EksDetectResult {
 }
 
 export const awsEksUpdateKubeconfig = (
+  envId: string,
   profile: string,
   cluster: string,
   region?: string | null,
 ) =>
   invoke<string>("aws_eks_update_kubeconfig", {
+    envId,
     profile,
     cluster,
     region: region ?? null,
@@ -146,7 +148,6 @@ export const awsEksDetectAndConfigure = (
   });
 export const doListContexts = () => invoke<string[]>("do_list_contexts");
 export const kubeListContexts = () => invoke<string[]>("kube_list_contexts");
-// `kube_use_context` removido (#92) para manter o isolamento de kubeconfig por ambiente.
 export const cloudSsoStatus = (account: CloudAccount) =>
   invoke<CloudAuthStatus>("cloud_sso_status", { account });
 export const cloudSsoLogin = (account: CloudAccount) =>

@@ -395,10 +395,42 @@ Object.assign(messages["pt-BR"], {
   "Authentication": "Autenticação", "Choose how Git and GitHub connect. GitHub account login is handled by gh in the terminal.": "Escolha como o Git e o GitHub se conectam. O login da conta GitHub é feito pelo gh no terminal.", "Protocol: {protocol}": "Protocolo: {protocol}", "GitHub CLI authentication": "Autenticação da CLI do GitHub", "Authenticated": "Autenticado", "Not authenticated": "Não autenticado", "Configure Git": "Configurar Git", "Configure GitHub": "Configurar GitHub", "The SSH key file stays on disk; Agork saves only its path. GitHub CLI stores its own login credentials.": "O arquivo da chave SSH permanece no disco; o Agork salva somente o caminho. A CLI do GitHub gerencia as próprias credenciais de login.", "Git transport protocol": "Protocolo de transporte do Git", "SSH private key path": "Caminho da chave privada SSH", "Choose SSH key": "Selecionar chave SSH", "Choose a private key file. Agork stores only the path, never the key contents.": "Selecione um arquivo de chave privada. O Agork salva somente o caminho, nunca o conteúdo da chave.", "Save Git settings": "Salvar configurações do Git", "Protocol for GitHub repository operations": "Protocolo das operações de repositório do GitHub", "The terminal opens GitHub's browser login. This protocol selects SSH or HTTPS for GitHub clone and push operations; gh manages the account login separately.": "O terminal abre o login do GitHub no navegador. Este protocolo escolhe SSH ou HTTPS para clonar e enviar alterações; o gh gerencia o login da conta separadamente.", "Continue in terminal": "Continuar no terminal",
 });
 Object.assign(messages["en-US"], {
+  "Não foi possível atualizar as skills padrão. As skills locais disponíveis foram preservadas. Verifique o acesso ao repositório em Módulos.": "Default skills could not be updated. Available local skills were preserved. Check repository access in Modules.",
+  "Não foi possível consultar as fontes: {sources}. Os resultados disponíveis podem estar incompletos.": "Could not query {sources}. Available results may be incomplete.",
+  "Workflows salvos": "Saved workflows", "Workflow ativo": "Active workflow", "Nome do workflow": "Workflow name",
+  "Excluir workflow?": "Delete workflow?", "Descartar alterações?": "Discard changes?",
+  "As transições ainda não foram salvas.": "Transitions have not been saved.", "Descartar": "Discard",
+  "Conecte os nós para adicionar uma transição. Selecione uma conexão e pressione Delete para removê-la.": "Connect nodes to add a transition. Select a connection and press Delete to remove it.",
+  "Contém texto": "Contains text", "Limite": "Limit", "Selecionar agente": "Select agent",
+  "Adicionar agente": "Add agent", "Adicionar aprovação": "Add approval", "Remover etapa": "Remove step",
+  "Remover etapa?": "Remove step?", "As conexões desta etapa também serão removidas.": "This step's connections will also be removed.",
+  "Propriedades da etapa": "Step properties", "Exigir aprovação": "Require approval",
+  "Somente quando atribuído": "Only when assigned", "Salvar transições": "Save transitions",
+  "always": "Always", "request": "Request", "approved": "Approved", "rejected": "Rejected",
+  "Nome da nova branch em {repo}:": "New branch name in {repo}:",
+  "Mensagem do commit de todas as alterações em {repo}:": "Commit message for all changes in {repo}:",
+  "Enviar branch?": "Push branch?",
+  "Enviar a branch {branch} do repositório {repo} para o remoto?": "Push branch {branch} from {repo} to the remote?",
   "History": "History", "PRs": "PRs", "Runs": "Runs", "Branches ({count})": "Branches ({count})", "Commit tree ({count})": "Commit tree ({count})", "Merge commits appear as nodes with multiple parent lines.": "Merge commits appear as nodes with multiple parent lines.", "Recent commits ({count})": "Recent commits ({count})", "Merge commits ({count})": "Merge commits ({count})", "No branches found.": "No branches found.", "No commits found.": "No commits found.", "No merge commits found.": "No merge commits found.", "Current": "Current", "Tracks {branch}": "Tracks {branch}", "Remote": "Remote", "Local": "Local", "Merged": "Merged", "Draft": "Draft", "No pull requests found.": "No pull requests found.", "Open pull request on GitHub": "Open pull request on GitHub", "Check that Git is installed and the project is a Git repository.": "Check that Git is installed and the project is a Git repository.",
   "Authentication": "Authentication", "Choose how Git and GitHub connect. GitHub account login is handled by gh in the terminal.": "Choose how Git and GitHub connect. GitHub account login is handled by gh in the terminal.", "Protocol: {protocol}": "Protocol: {protocol}", "GitHub CLI authentication": "GitHub CLI authentication", "Authenticated": "Authenticated", "Not authenticated": "Not authenticated", "Configure Git": "Configure Git", "Configure GitHub": "Configure GitHub", "The SSH key file stays on disk; Agork saves only its path. GitHub CLI stores its own login credentials.": "The SSH key file stays on disk; Agork saves only its path. GitHub CLI stores its own login credentials.", "Git transport protocol": "Git transport protocol", "SSH private key path": "SSH private key path", "Choose SSH key": "Choose SSH key", "Choose a private key file. Agork stores only the path, never the key contents.": "Choose a private key file. Agork stores only the path, never the key contents.", "Save Git settings": "Save Git settings", "Protocol for GitHub repository operations": "Protocol for GitHub repository operations", "The terminal opens GitHub's browser login. This protocol selects SSH or HTTPS for GitHub clone and push operations; gh manages the account login separately.": "The terminal opens GitHub's browser login. This protocol selects SSH or HTTPS for GitHub clone and push operations; gh manages the account login separately.", "Continue in terminal": "Continue in terminal",
 });
 Object.assign(messages["es-US"], {
+  "Não foi possível atualizar as skills padrão. As skills locais disponíveis foram preservadas. Verifique o acesso ao repositório em Módulos.": "No se pudieron actualizar las skills predeterminadas. Se conservaron las skills locales disponibles. Revise el acceso al repositorio en Módulos.",
+  "Não foi possível consultar as fontes: {sources}. Os resultados disponíveis podem estar incompletos.": "No se pudo consultar {sources}. Los resultados disponibles pueden estar incompletos.",
+  "Workflows salvos": "Flujos guardados", "Workflow ativo": "Flujo activo", "Nome do workflow": "Nombre del flujo",
+  "Excluir workflow?": "¿Eliminar flujo?", "Descartar alterações?": "¿Descartar cambios?",
+  "As transições ainda não foram salvas.": "Las transiciones aún no se guardaron.", "Descartar": "Descartar",
+  "Conecte os nós para adicionar uma transição. Selecione uma conexão e pressione Delete para removê-la.": "Conecte los nodos para agregar una transición. Seleccione una conexión y pulse Delete para eliminarla.",
+  "Contém texto": "Contiene texto", "Limite": "Límite", "Selecionar agente": "Seleccionar agente",
+  "Adicionar agente": "Agregar agente", "Adicionar aprovação": "Agregar aprobación", "Remover etapa": "Eliminar paso",
+  "Remover etapa?": "¿Eliminar paso?", "As conexões desta etapa também serão removidas.": "También se eliminarán las conexiones de este paso.",
+  "Propriedades da etapa": "Propiedades del paso", "Exigir aprovação": "Requerir aprobación",
+  "Somente quando atribuído": "Solo cuando esté asignado", "Salvar transições": "Guardar transiciones",
+  "always": "Siempre", "request": "Solicitud", "approved": "Aprobado", "rejected": "Rechazado",
+  "Nome da nova branch em {repo}:": "Nombre de la nueva rama en {repo}:",
+  "Mensagem do commit de todas as alterações em {repo}:": "Mensaje del commit de todos los cambios en {repo}:",
+  "Enviar branch?": "¿Enviar rama?",
+  "Enviar a branch {branch} do repositório {repo} para o remoto?": "¿Enviar la rama {branch} de {repo} al remoto?",
   "History": "Historial", "PRs": "PR", "Runs": "Ejecuciones", "Branches ({count})": "Ramas ({count})", "Commit tree ({count})": "Árbol de commits ({count})", "Merge commits appear as nodes with multiple parent lines.": "Los merges aparecen como nodos con más de una línea ancestral.", "Recent commits ({count})": "Commits recientes ({count})", "Merge commits ({count})": "Merges ({count})", "No branches found.": "No se encontraron ramas.", "No commits found.": "No se encontraron commits.", "No merge commits found.": "No se encontraron merges.", "Current": "Actual", "Tracks {branch}": "Sigue a {branch}", "Remote": "Remota", "Local": "Local", "Merged": "Fusionado", "Draft": "Borrador", "No pull requests found.": "No se encontraron PR.", "Open pull request on GitHub": "Abrir PR en GitHub", "Check that Git is installed and the project is a Git repository.": "Comprueba que Git esté instalado y que el proyecto sea un repositorio Git.",
   "Authentication": "Autenticación", "Choose how Git and GitHub connect. GitHub account login is handled by gh in the terminal.": "Elige cómo se conectan Git y GitHub. El inicio de sesión de GitHub se realiza con gh en la terminal.", "Protocol: {protocol}": "Protocolo: {protocol}", "GitHub CLI authentication": "Autenticación de GitHub CLI", "Authenticated": "Autenticado", "Not authenticated": "No autenticado", "Configure Git": "Configurar Git", "Configure GitHub": "Configurar GitHub", "The SSH key file stays on disk; Agork saves only its path. GitHub CLI stores its own login credentials.": "El archivo de clave SSH permanece en el disco; Agork solo guarda su ruta. GitHub CLI administra sus propias credenciales.", "Git transport protocol": "Protocolo de transporte de Git", "SSH private key path": "Ruta de la clave privada SSH", "Choose SSH key": "Elegir clave SSH", "Choose a private key file. Agork stores only the path, never the key contents.": "Elige un archivo de clave privada. Agork guarda la ruta, nunca el contenido de la clave.", "Save Git settings": "Guardar configuración de Git", "Protocol for GitHub repository operations": "Protocolo para operaciones de repositorio de GitHub", "The terminal opens GitHub's browser login. This protocol selects SSH or HTTPS for GitHub clone and push operations; gh manages the account login separately.": "La terminal abre el inicio de sesión de GitHub en el navegador. Este protocolo elige SSH o HTTPS para clonar y enviar cambios; gh administra el inicio de sesión por separado.", "Continue in terminal": "Continuar en la terminal",
 });
@@ -515,6 +547,87 @@ Object.assign(messages["es-US"], {
 });
 
 for (const language of Object.keys(errorMessages) as Language[]) Object.assign(messages[language], errorMessages[language], textosComplementares[language], textosProjeto[language]);
+
+Object.assign(messages["en-US"], {
+  "Não foi possível identificar o conteúdo do repositório.": "Could not identify the repository contents.",
+  "Confirmar comandos do Quality Gate": "Confirm Quality Gate commands",
+  "Executar": "Run", "Verificações antes do PR": "Checks before the PR",
+  "Corrigir e criar PR": "Fix and create PR", "Criar PR assim mesmo": "Create PR anyway",
+  "Verificando": "Verifying", "Verificando · {done} de {total}": "Verifying · {done} of {total}",
+  "Nenhuma verificação disponível": "No checks available", "Verificação não executada": "Check not run",
+  "No seu computador": "On your computer", "passaram": "passed", "falharam": "failed", "pendentes": "pending",
+  "Não rodou": "Did not run", "Sem acesso ao CI": "No CI access",
+  "Não foi possível consultar o CI": "Could not query CI", "Falha no CI do PR": "PR CI failure",
+  "O GitHub ainda não tem suas últimas mudanças": "GitHub does not have your latest changes yet",
+  "Ver no GitHub": "View on GitHub", "Corrigir": "Fix",
+});
+Object.assign(messages["es-US"], {
+  "Não foi possível identificar o conteúdo do repositório.": "No se pudo identificar el contenido del repositorio.",
+  "Confirmar comandos do Quality Gate": "Confirmar comandos de Quality Gate",
+  "Executar": "Ejecutar", "Verificações antes do PR": "Verificaciones antes del PR",
+  "Corrigir e criar PR": "Corregir y crear PR", "Criar PR assim mesmo": "Crear PR de todos modos",
+  "Verificando": "Verificando", "Verificando · {done} de {total}": "Verificando · {done} de {total}",
+  "Nenhuma verificação disponível": "No hay verificaciones disponibles", "Verificação não executada": "Verificación no ejecutada",
+  "No seu computador": "En tu equipo", "passaram": "aprobadas", "falharam": "fallidas", "pendentes": "pendientes",
+  "Não rodou": "No se ejecutó", "Sem acesso ao CI": "Sin acceso a CI",
+  "Não foi possível consultar o CI": "No se pudo consultar CI", "Falha no CI do PR": "Fallo de CI del PR",
+  "O GitHub ainda não tem suas últimas mudanças": "GitHub todavía no tiene tus últimos cambios",
+  "Ver no GitHub": "Ver en GitHub", "Corrigir": "Corregir",
+});
+
+Object.assign(messages["en-US"], {
+  "Revisar regras do Quality Gate": "Review Quality Gate rules", "Salvar no repositório": "Save to repository",
+  "Nova verificação": "New check", "Verificar depois de cada entrega": "Check after every delivery",
+  "Origem: detectado automaticamente": "Source: automatically detected", "Origem: regras do repositório": "Source: repository rules",
+  "Quando": "When", "Cada entrega": "Every delivery", "Antes do PR": "Before PR", "Obrigatória": "Required",
+  "Caminhos (separados por vírgula)": "Paths (comma separated)", "Tempo limite em segundos": "Timeout in seconds",
+  "Adicionar verificação": "Add check", "Adicionar verificações detectadas": "Add detected checks",
+  "Editar JSON": "Edit JSON", "Sugerir com IA": "Suggest with AI",
+  "É necessário um repositório Git com arquivo gravável para salvar regras.": "A Git repository with a writable file is required to save rules.",
+});
+Object.assign(messages["es-US"], {
+  "Revisar regras do Quality Gate": "Revisar reglas de Quality Gate", "Salvar no repositório": "Guardar en el repositorio",
+  "Nova verificação": "Nueva verificación", "Verificar depois de cada entrega": "Verificar después de cada entrega",
+  "Origem: detectado automaticamente": "Origen: detección automática", "Origem: regras do repositório": "Origen: reglas del repositorio",
+  "Quando": "Cuándo", "Cada entrega": "Cada entrega", "Antes do PR": "Antes del PR", "Obrigatória": "Obligatoria",
+  "Caminhos (separados por vírgula)": "Rutas (separadas por comas)", "Tempo limite em segundos": "Tiempo límite en segundos",
+  "Adicionar verificação": "Agregar verificación", "Adicionar verificações detectadas": "Agregar verificaciones detectadas",
+  "Editar JSON": "Editar JSON", "Sugerir com IA": "Sugerir con IA",
+  "É necessário um repositório Git com arquivo gravável para salvar regras.": "Se requiere un repositorio Git con un archivo modificable para guardar reglas.",
+});
+
+Object.assign(messages["en-US"], {
+  "Relatório consolidado somente leitura do projeto": "Read-only project report",
+  "Issues resolvidas": "Resolved issues", "Agentes utilizados": "Agents used",
+  "Agentes distintos atuando no projeto": "Distinct agents working on the project",
+  "Threads": "Threads", "concluídas": "completed", "em aberto": "open",
+  "{count} threads no total": "{count} threads in total",
+  "Tokens consumidos": "Tokens used", "Entrada": "Input", "Saída": "Output",
+  "Total parcial de tokens": "Partial token total", "Consumo de tokens por thread": "Token usage by thread",
+  "Nenhuma conversa ainda": "No conversations yet", "Chat do projeto": "Project chat",
+  "Concluída": "Completed", "Em aberto": "Open", "Sem thread": "Without a thread",
+  "Total do projeto": "Project total", "Agentes utilizados no projeto": "Agents used in the project",
+  "{count} respostas": "{count} responses", "Falha ao consultar o GitHub": "Could not query GitHub",
+  "Carregando…": "Loading…", "Conectar GitHub": "Connect GitHub",
+  "Total parcial de issues": "Partial issue total", "Nenhum repositório GitHub": "No GitHub repository",
+  "Issues concluídas no GitHub": "Issues completed on GitHub", "Agentes": "Agents", "Total": "Total",
+});
+Object.assign(messages["es-US"], {
+  "Relatório consolidado somente leitura do projeto": "Informe del proyecto de solo lectura",
+  "Issues resolvidas": "Issues resueltas", "Agentes utilizados": "Agentes utilizados",
+  "Agentes distintos atuando no projeto": "Agentes distintos que trabajan en el proyecto",
+  "Threads": "Hilos", "concluídas": "completados", "em aberto": "abiertos",
+  "{count} threads no total": "{count} hilos en total",
+  "Tokens consumidos": "Tokens utilizados", "Entrada": "Entrada", "Saída": "Salida",
+  "Total parcial de tokens": "Total parcial de tokens", "Consumo de tokens por thread": "Uso de tokens por hilo",
+  "Nenhuma conversa ainda": "Aún no hay conversaciones", "Chat do projeto": "Chat del proyecto",
+  "Concluída": "Completado", "Em aberto": "Abierto", "Sem thread": "Sin hilo",
+  "Total do projeto": "Total del proyecto", "Agentes utilizados no projeto": "Agentes utilizados en el proyecto",
+  "{count} respostas": "{count} respuestas", "Falha ao consultar o GitHub": "No se pudo consultar GitHub",
+  "Carregando…": "Cargando…", "Conectar GitHub": "Conectar GitHub",
+  "Total parcial de issues": "Total parcial de issues", "Nenhum repositório GitHub": "Sin repositorio de GitHub",
+  "Issues concluídas no GitHub": "Issues completadas en GitHub", "Agentes": "Agentes", "Total": "Total",
+});
 
 const LanguageContext = createContext<Language>("pt-BR");
 

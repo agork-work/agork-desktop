@@ -60,9 +60,6 @@ pub use workflows::*;
 mod execution;
 pub use execution::*;
 
-/// Nome do workflow montado pelo `start_run`.
-const NOME_DO_PEDIDO: &str = "pedido";
-
 fn arquivo_de_historico_de_projeto(root: &str) -> Option<PathBuf> {
     let base = arquivo_de_historico_de_chat()?.parent()?.to_path_buf();
     let mut hash: u64 = 0xcbf29ce484222325;
@@ -1066,13 +1063,32 @@ struct RepositorioGit {
 fn repositorio_git(state: &AppState, repo_path: Option<&str>) -> Result<RepositorioGit, ErroApp> {
     let projeto = bloquear(&state.project)?
         .as_ref()
-        .map(|project| project.root.clone())
+        .cloned()
         .ok_or_else(|| ErroApp::new("git.no_project", "abra um projeto primeiro"))?;
     let repo = RepositorioGit {
         pasta: crate::github::resolve_repo_dir(state, repo_path)?,
-        projeto,
+        projeto: projeto.root.clone(),
     };
-    executar_git(&repo, &["rev-parse", "--show-toplevel"])?;
+    let requested = repo.pasta.canonicalize().map_err(erro_interno)?;
+    if !projeto.contains(&requested) {
+        return Err(ErroApp::new(
+            "git.outside_project",
+            "repositório fora do projeto",
+        ));
+    }
+    let top = executar_git(&repo, &["rev-parse", "--show-toplevel"])?;
+    if !top.status.success() {
+        return Err(erro_git(&top));
+    }
+    let top = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim())
+        .canonicalize()
+        .map_err(erro_interno)?;
+    if !projeto.contains(&top) {
+        return Err(ErroApp::new(
+            "git.outside_project",
+            "repositório fora do projeto",
+        ));
+    }
     Ok(repo)
 }
 
@@ -2005,6 +2021,83 @@ fn carregar_workflow_ativo(store: &Store, chave: &str) -> Result<Option<Workflow
     store.get_workflow(&id).map_err(erro_interno)
 }
 
+/// Converte a configuração antiga uma única vez por escopo, preservando workflows existentes.
+/// O identificador estável permite retomar uma gravação interrompida sem duplicar o documento.
+fn garantir_workflow_migrado(
+    store: &Store,
+    chave_ativo: &str,
+    chave_ordem: &str,
+    chave_arestas: &str,
+) -> Result<Option<Workflow>, ErroApp> {
+    use sha2::{Digest, Sha256};
+    let ativo = carregar_workflow_ativo(store, chave_ativo)?;
+    let marcador = format!("{chave_ativo}.legacy_migrated");
+    if store.setting(&marcador).map_err(erro_interno)?.is_some() {
+        return Ok(ativo);
+    }
+    let id = format!("legacy-{:x}", Sha256::digest(chave_ativo.as_bytes()));
+    let conversao = (|| -> Result<Option<Workflow>, ErroApp> {
+        if let Some(existing) = store.get_workflow(&id).map_err(erro_interno)? {
+            return Ok(Some(existing));
+        }
+        let ordem = ordem_efetiva(store, chave_ordem)?;
+        let agentes = agentes_do_pedido_com_ordem(store, &ordem)?;
+        if agentes.is_empty() {
+            return Ok(None);
+        }
+        let papeis = store.roles().map_err(erro_interno)?;
+        let mut wf = sequential_workflow(&agentes, "Padrão (migrado)");
+        wf.id = id;
+        let arestas_legadas = store.setting(chave_arestas).map_err(erro_interno)?.or(
+            if chave_arestas != CHAVE_ARESTAS_WORKFLOW {
+                store
+                    .setting(CHAVE_ARESTAS_WORKFLOW)
+                    .map_err(erro_interno)?
+            } else {
+                None
+            },
+        );
+        let arestas = carregar_arestas_workflow(store, &agentes, &papeis, &ordem, chave_arestas)?;
+        if arestas_legadas.is_some() && arestas.is_none() {
+            return Err(ErroApp::new(
+                "workflow.legacy_edges_invalid",
+                "as transições antigas precisam ser revisadas antes da conversão",
+            ));
+        }
+        if let Some(arestas) = arestas {
+            wf.edges = arestas_para_runtime(&arestas, &agentes)?;
+        }
+        if let Some(existing) = store
+            .list_workflows()
+            .map_err(erro_interno)?
+            .into_iter()
+            .find(|saved| saved.nodes == wf.nodes && saved.edges == wf.edges)
+        {
+            return Ok(Some(existing));
+        }
+        store.save_workflow(&wf).map_err(erro_interno)?;
+        Ok(Some(wf))
+    })();
+    let convertido = match conversao {
+        Ok(value) => value,
+        // Um legado incompleto não pode impedir o uso de um workflow já selecionado.
+        Err(_) if ativo.is_some() => return Ok(ativo),
+        Err(error) => return Err(error),
+    };
+    if convertido.is_none() {
+        return Ok(ativo);
+    }
+    if ativo.is_none() {
+        if let Some(wf) = &convertido {
+            store
+                .set_setting(chave_ativo, &wf.id)
+                .map_err(erro_interno)?;
+        }
+    }
+    store.set_setting(&marcador, "1").map_err(erro_interno)?;
+    Ok(ativo.or(convertido))
+}
+
 const CHAVE_ARESTAS_WORKFLOW: &str = "workflow.edges";
 
 fn carregar_arestas_workflow(
@@ -2047,7 +2140,7 @@ fn validar_arestas_workflow(arestas: &[Edge], previa: &WorkflowPreviewDto) -> Re
         .iter()
         .map(|no| (no.id.as_str(), no.kind.as_str()))
         .collect::<HashMap<_, _>>();
-    let mut condicoes: Vec<(&str, Condition, Option<String>)> = Vec::new();
+    let mut condicoes: Vec<(&str, Option<&str>, Condition, Option<String>)> = Vec::new();
     for edge in arestas {
         let origem = nos
             .get(edge.from.0.as_str())
@@ -2080,6 +2173,8 @@ fn validar_arestas_workflow(arestas: &[Edge], previa: &WorkflowPreviewDto) -> Re
         }
         let condicao = (
             edge.from.0.as_str(),
+            // O motor admite ramificações incondicionais para destinos diferentes.
+            (edge.condition == Condition::Always).then_some(edge.to.0.as_str()),
             edge.condition,
             edge.when_contains
                 .as_ref()
@@ -2694,6 +2789,112 @@ mod tests {
             model: "gpt-5-codex".into(),
             ..dto_novo(nome)
         }
+    }
+
+    #[test]
+    fn migracao_workflow_e_idempotente_e_preserva_selecao_existente() {
+        let store = Store::open_in_memory().unwrap();
+        salvar_agente(&store, dto_completo("Dev")).unwrap();
+        let existing = Workflow::new("Fluxo existente");
+        store.save_workflow(&existing).unwrap();
+        store.set_setting("active:test", &existing.id).unwrap();
+        let first = garantir_workflow_migrado(&store, "active:test", "order:test", "edges:test")
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.id, existing.id);
+        assert_eq!(store.list_workflows().unwrap().len(), 2);
+        let second = garantir_workflow_migrado(&store, "active:test", "order:test", "edges:test")
+            .unwrap()
+            .unwrap();
+        assert_eq!(second.id, existing.id);
+        assert_eq!(store.list_workflows().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn migracao_interrompida_reutiliza_documento_sem_sobrescrever() {
+        use sha2::{Digest, Sha256};
+        let store = Store::open_in_memory().unwrap();
+        let mut saved = Workflow::new("Editado depois da conversão");
+        saved.id = format!("legacy-{:x}", Sha256::digest(b"active:test"));
+        store.save_workflow(&saved).unwrap();
+        let migrated = garantir_workflow_migrado(&store, "active:test", "order:test", "edges:test")
+            .unwrap()
+            .unwrap();
+        assert_eq!(migrated.name, saved.name);
+        assert_eq!(store.list_workflows().unwrap().len(), 1);
+        assert_eq!(
+            store.setting("active:test").unwrap().as_deref(),
+            Some(saved.id.as_str())
+        );
+    }
+
+    #[test]
+    fn migracao_reutiliza_fluxo_equivalente_existente() {
+        let store = Store::open_in_memory().unwrap();
+        salvar_agente(&store, dto_completo("Dev")).unwrap();
+        let agents = store.list_agents().unwrap();
+        let existing = sequential_workflow(&agents, "Fluxo já salvo");
+        store.save_workflow(&existing).unwrap();
+        store.set_setting("active:test", &existing.id).unwrap();
+        let active = garantir_workflow_migrado(&store, "active:test", "order:test", "edges:test")
+            .unwrap()
+            .unwrap();
+        assert_eq!(active.id, existing.id);
+        assert_eq!(store.list_workflows().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn falha_na_migracao_preserva_legado_e_workflow_ativo() {
+        let store = Store::open_in_memory().unwrap();
+        salvar_agente(&store, dto_completo("Dev")).unwrap();
+        store.set_setting("order:test", "{invalido").unwrap();
+        assert!(
+            garantir_workflow_migrado(&store, "active:test", "order:test", "edges:test").is_err()
+        );
+        assert!(store.list_workflows().unwrap().is_empty());
+        assert_eq!(
+            store.setting("order:test").unwrap().as_deref(),
+            Some("{invalido")
+        );
+        let existing = Workflow::new("Preservado");
+        store.save_workflow(&existing).unwrap();
+        store.set_setting("active:test", &existing.id).unwrap();
+        let active = garantir_workflow_migrado(&store, "active:test", "order:test", "edges:test")
+            .unwrap()
+            .unwrap();
+        assert_eq!(active.id, existing.id);
+    }
+
+    #[test]
+    fn migracao_preserva_transicoes_personalizadas() {
+        let store = Store::open_in_memory().unwrap();
+        salvar_agente(&store, dto_completo("Dev")).unwrap();
+        let agents = store.list_agents().unwrap();
+        let preview = workflow::previa(&agents, &[], &[], None);
+        let mut edges = preview
+            .edges
+            .into_iter()
+            .map(|edge| Edge {
+                from: NodeId(edge.from),
+                to: NodeId(edge.to),
+                condition: edge.condition,
+                max_loops: edge.max_loops,
+                when_contains: edge.when_contains,
+            })
+            .collect::<Vec<_>>();
+        let rejected = edges
+            .iter_mut()
+            .find(|edge| edge.condition == Condition::Rejected)
+            .unwrap();
+        rejected.max_loops = Some(7);
+        store
+            .set_setting("edges:test", &serde_json::to_string(&edges).unwrap())
+            .unwrap();
+        let expected = arestas_para_runtime(&edges, &agents).unwrap();
+        let migrated = garantir_workflow_migrado(&store, "active:test", "order:test", "edges:test")
+            .unwrap()
+            .unwrap();
+        assert_eq!(migrated.edges, expected);
     }
 
     #[test]

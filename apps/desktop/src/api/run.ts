@@ -10,7 +10,7 @@ export const iniciarExecucao = (request: string, selectedAgent?: string, chatOnl
 export const decidirPlano = (approved: boolean, feedback: string, approvalId: string, runId?: string) =>
   invoke<void>("decide_plan", { approved, feedback, approvalId, runId: runId ?? null });
 
-export const cancelarExecucao = (runId?: string) => invoke<void>("cancel_run", { runId: runId ?? null });
+export const cancelarExecucao = (runId: string) => invoke<void>("cancel_run", { runId });
 
 export const cancelarSubagente = (subagentRunId: string) =>
   invoke<boolean>("cancel_subagent", { subagentRunId });

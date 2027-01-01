@@ -6,6 +6,7 @@
 mod agents;
 mod error;
 mod messages;
+mod quality;
 mod runs;
 mod schema;
 mod secrets;
@@ -16,7 +17,14 @@ mod workflows;
 
 pub use error::{StoreError, StoreResult};
 pub use messages::{ConversationRecord, MessageDiffContent, MessageDiffMeta, MessageRecord};
+pub use quality::{
+    QualityCheckRecord, QualityFixCycle, QualityFixFile, QualityGateRecord, QualityGateSummary,
+    QualityReportStats,
+};
 pub use runs::RunRecord;
-pub use secrets::{delete_api_key, get_api_key, set_api_key, SecretError};
+pub use secrets::{
+    delete_api_key, desfazer_chaves_importadas, get_api_key, importar_chaves_ausentes, set_api_key,
+    set_api_keys, SecretError,
+};
 pub use store::Store;
-pub use vault::{LocalVault, VaultError, VaultStatus};
+pub use vault::{abrir_backup, selar_backup, LocalVault, VaultError, VaultStatus};

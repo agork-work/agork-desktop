@@ -35,7 +35,7 @@ const novoServidor = (): McpServerConfig => ({
   projectRoots: [],
 });
 
-export function McpServersSettings({ projects }: { projects: ProjectInfo[] }) {
+export function McpServersSettings({ projects, projectRoot }: { projects: ProjectInfo[]; projectRoot?: string }) {
   const t = useT();
   const textoDoErro = useTextoDoErro();
   const [servers, setServers] = useState<McpServerConfig[]>([]);
@@ -43,6 +43,9 @@ export function McpServersSettings({ projects }: { projects: ProjectInfo[] }) {
   const [argsText, setArgsText] = useState("");
   const [envText, setEnvText] = useState("{}");
   const [headersText, setHeadersText] = useState("{}");
+  const [envSecretsText, setEnvSecretsText] = useState("{}");
+  const [headerSecretsText, setHeaderSecretsText] = useState("{}");
+  const [testProject, setTestProject] = useState<string | null>(projects[0]?.root ?? null);
   const [busy, setBusy] = useState(false);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
@@ -57,11 +60,13 @@ export function McpServersSettings({ projects }: { projects: ProjectInfo[] }) {
   }, [textoDoErro]);
 
   const startAdd = () => {
-    const fresh = novoServidor();
+    const fresh = { ...novoServidor(), projectRoots: projectRoot ? [projectRoot] : [] };
     setEditing(fresh);
     setArgsText("");
     setEnvText("{}");
     setHeadersText("{}");
+    setEnvSecretsText("{}");
+    setHeaderSecretsText("{}");
     setError(null);
     setSavedNotice(false);
   };
@@ -71,6 +76,9 @@ export function McpServersSettings({ projects }: { projects: ProjectInfo[] }) {
     setArgsText(server.args.join("\n"));
     setEnvText(JSON.stringify(server.env ?? {}, null, 2));
     setHeadersText(JSON.stringify(server.headers ?? {}, null, 2));
+    const scoped = projectRoot ? server.projectSecretBindings?.[projectRoot] : undefined;
+    setEnvSecretsText(JSON.stringify(projectRoot ? scoped?.env ?? {} : server.envSecretBindings ?? {}, null, 2));
+    setHeaderSecretsText(JSON.stringify(projectRoot ? scoped?.headers ?? {} : server.headerSecretBindings ?? {}, null, 2));
     setError(null);
     setSavedNotice(false);
   };
@@ -109,6 +117,18 @@ export function McpServersSettings({ projects }: { projects: ProjectInfo[] }) {
           editing.transport === "http"
             ? parseJsonMap(headersText)
             : (editing.headers ?? {}),
+        ...(projectRoot ? {
+          projectSecretBindings: {
+            ...(editing.projectSecretBindings ?? {}),
+            [projectRoot]: {
+              env: editing.transport === "stdio" ? parseJsonMap(envSecretsText) : {},
+              headers: editing.transport === "http" ? parseJsonMap(headerSecretsText) : {},
+            },
+          },
+        } : {
+          envSecretBindings: editing.transport === "stdio" ? parseJsonMap(envSecretsText) : {},
+          headerSecretBindings: editing.transport === "http" ? parseJsonMap(headerSecretsText) : {},
+        }),
       };
       const exists = servers.some((s) => s.id === updated.id);
       const nextList = exists
@@ -151,7 +171,7 @@ export function McpServersSettings({ projects }: { projects: ProjectInfo[] }) {
     setError(null);
     setTestNotice(null);
     try {
-      const msg = await invoke<string>("test_mcp_server", { server });
+      const msg = await invoke<string>("test_mcp_server", { server, projectRoot: projectRoot ?? testProject });
       setTestNotice(msg);
     } catch (failure) {
       setError(textoDoErro(failure));
@@ -188,6 +208,11 @@ export function McpServersSettings({ projects }: { projects: ProjectInfo[] }) {
         <Alert color="green" variant="light" withCloseButton onClose={() => setTestNotice(null)}>
           {testNotice}
         </Alert>
+      )}
+      {!projectRoot && projects.length > 1 && (
+        <Select label={t("Projeto para testar o MCP")} value={testProject}
+          onChange={setTestProject} allowDeselect={false}
+          data={projects.map((p) => ({ value: p.root, label: p.appearance?.displayName || p.name }))} />
       )}
 
       {servers.length === 0 && !editing && (
@@ -331,6 +356,10 @@ export function McpServersSettings({ projects }: { projects: ProjectInfo[] }) {
                     value={envText}
                     onChange={(event) => setEnvText(event.currentTarget.value)}
                   />
+                  <Textarea label={t("Segredos do Vault para variáveis (JSON)")}
+                    description={t('Exemplo: {"API_TOKEN":"project:API_TOKEN"}')}
+                    minRows={2} autosize value={envSecretsText}
+                    onChange={(event) => setEnvSecretsText(event.currentTarget.value)} />
                 </>
               ) : (
                 <>
@@ -349,6 +378,10 @@ export function McpServersSettings({ projects }: { projects: ProjectInfo[] }) {
                     value={headersText}
                     onChange={(event) => setHeadersText(event.currentTarget.value)}
                   />
+                  <Textarea label={t("Segredos do Vault para cabeçalhos (JSON)")}
+                    description={t('Exemplo: {"Authorization":"project:AUTH_HEADER"}')}
+                    minRows={2} autosize value={headerSecretsText}
+                    onChange={(event) => setHeaderSecretsText(event.currentTarget.value)} />
                 </>
               )}
               <Switch

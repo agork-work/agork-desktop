@@ -1,4 +1,7 @@
-import { Fragment, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
+import { changedWordRanges, computeDiffLines, parseUnifiedPatch, type DiffLine } from "./diff-lines";
+import type { SyntaxToken } from "./diff-syntax";
+export { computeDiffLines, type DiffLine } from "./diff-lines";
 import { Box, Button, Group, SegmentedControl, Text, TextInput } from "@mantine/core";
 import { useT } from "./i18n";
 
@@ -9,122 +12,9 @@ export interface DiffLineComment {
   comment: string;
 }
 
-export interface DiffLine {
-  tipo: "igual" | "adicionada" | "removida";
-  texto: string;
-  oldNum?: number;
-  newNum?: number;
-}
-
 interface SideBySideRow {
   left?: DiffLine;
   right?: DiffLine;
-}
-
-const KEYWORDS = new Set([
-  "const", "let", "var", "function", "return", "if", "else", "for", "while", "switch", "case",
-  "break", "continue", "import", "export", "from", "default", "type", "interface", "enum",
-  "async", "await", "try", "catch", "finally", "throw", "new", "class", "extends", "implements",
-  "true", "false", "null", "undefined", "void", "as", "in", "of", "typeof", "keyof",
-  "fn", "pub", "struct", "impl", "trait", "mod", "use", "match", "mut", "ref", "where", "crate",
-  "super", "self", "Self", "Some", "None", "Ok", "Err", "Result", "Option", "Vec", "String",
-  "SELECT", "FROM", "WHERE", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE", "CREATE",
-  "TABLE", "ALTER", "DROP", "INDEX", "JOIN", "LEFT", "RIGHT", "INNER", "ON", "AND", "OR", "NOT",
-  "NULL", "PRIMARY", "KEY", "REFERENCES", "DEFAULT", "BEGIN", "COMMIT", "ROLLBACK",
-  "select", "from", "where", "insert", "into", "values", "update", "set", "delete", "create",
-  "table", "alter", "drop", "index", "join", "on", "and", "or", "not", "primary", "key",
-]);
-
-const TOKEN_RE =
-  /(\/\/.*$|\/\*[\s\S]*?\*\/|--\s.*$|#.*$|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
-
-function highlightLine(line: string, ext: string): ReactNode {
-  if (!line) return " ";
-  const nodes: ReactNode[] = [];
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  TOKEN_RE.lastIndex = 0;
-
-  while ((match = TOKEN_RE.exec(line)) !== null) {
-    if (match.index > lastIndex) {
-      nodes.push(line.slice(lastIndex, match.index));
-    }
-    const token = match[0];
-    let cls: string | null = null;
-    if (
-      token.startsWith("//") ||
-      token.startsWith("/*") ||
-      (token.startsWith("--") && ext === "sql") ||
-      (token.startsWith("#") && ["sh", "bash", "zsh", "py", "yml", "yaml", "toml"].includes(ext))
-    ) {
-      cls = "code-tok-comment";
-    } else if (token.startsWith('"') || token.startsWith("'") || token.startsWith("`")) {
-      cls = "code-tok-string";
-    } else if (/^\d/.test(token)) {
-      cls = "code-tok-number";
-    } else if (KEYWORDS.has(token)) {
-      cls = "code-tok-keyword";
-    } else if (/^[A-Z][A-Za-z0-9_]*$/.test(token)) {
-      cls = "code-tok-type";
-    }
-
-    if (cls) {
-      nodes.push(
-        <span key={match.index} className={cls}>
-          {token}
-        </span>,
-      );
-    } else {
-      nodes.push(<Fragment key={match.index}>{token}</Fragment>);
-    }
-    lastIndex = TOKEN_RE.lastIndex;
-  }
-
-  if (lastIndex < line.length) {
-    nodes.push(line.slice(lastIndex));
-  }
-  return nodes;
-}
-
-export function computeDiffLines(original?: string | null, updated?: string | null): DiffLine[] {
-  const antigas = (original ?? "").split("\n");
-  const novas = (updated ?? "").split("\n");
-  if (original == null) {
-    return novas.map((texto, i) => ({ tipo: "adicionada", texto, newNum: i + 1 }));
-  }
-  if (updated == null) {
-    return antigas.map((texto, i) => ({ tipo: "removida", texto, oldNum: i + 1 }));
-  }
-
-  let prefix = 0;
-  while (prefix < antigas.length && prefix < novas.length && antigas[prefix] === novas[prefix]) {
-    prefix += 1;
-  }
-  let suffix = 0;
-  while (
-    suffix < antigas.length - prefix &&
-    suffix < novas.length - prefix &&
-    antigas[antigas.length - 1 - suffix] === novas[novas.length - 1 - suffix]
-  ) {
-    suffix += 1;
-  }
-
-  const out: DiffLine[] = [];
-  for (let i = 0; i < prefix; i += 1) {
-    out.push({ tipo: "igual", texto: antigas[i], oldNum: i + 1, newNum: i + 1 });
-  }
-  for (let i = prefix; i < antigas.length - suffix; i += 1) {
-    out.push({ tipo: "removida", texto: antigas[i], oldNum: i + 1 });
-  }
-  for (let i = prefix; i < novas.length - suffix; i += 1) {
-    out.push({ tipo: "adicionada", texto: novas[i], newNum: i + 1 });
-  }
-  for (let i = 0; i < suffix; i += 1) {
-    const oldIdx = antigas.length - suffix + i;
-    const newIdx = novas.length - suffix + i;
-    out.push({ tipo: "igual", texto: antigas[oldIdx], oldNum: oldIdx + 1, newNum: newIdx + 1 });
-  }
-  return out;
 }
 
 function buildSideBySide(lines: DiffLine[]): SideBySideRow[] {
@@ -159,27 +49,81 @@ export function CodeDiffViewer({
   path,
   original,
   updated,
+  patch,
+  embedded = false,
   onCommentLine,
 }: {
   path: string;
   original?: string | null;
   updated?: string | null;
+  patch?: string | null;
+  embedded?: boolean;
   onCommentLine?: (payload: DiffLineComment) => void;
 }) {
   const t = useT();
   const [mode, setMode] = useState<"unified" | "split">("unified");
   const [commentLineIdx, setCommentLineIdx] = useState<number | null>(null);
   const [commentText, setCommentText] = useState("");
-  const ext = useMemo(() => path.split(".").pop()?.toLowerCase() ?? "", [path]);
-  const lines = useMemo(() => computeDiffLines(original, updated), [original, updated]);
+  const lines = useMemo(() => patch != null ? parseUnifiedPatch(patch) : computeDiffLines(original, updated), [patch, original, updated]);
+  const [syntax, setSyntax] = useState<{ lines: DiffLine[]; tokens: Map<DiffLine, SyntaxToken[]> } | null>(null);
+  const [expandedContext, setExpandedContext] = useState<Set<number>>(() => new Set());
+  const wordRanges = useMemo(() => changedWordRanges(lines), [lines]);
+  useEffect(() => {
+    let cancelled = false;
+    if (lines.length > 2000 || lines.some(line => line.texto.length > 2000)) return;
+    const oldLines = lines.filter(line => line.tipo !== "adicionada");
+    const newLines = lines.filter(line => line.tipo !== "removida");
+    void import("./diff-syntax").then(async ({ highlightDiffText }) => {
+      const [before, after] = await Promise.all([
+        highlightDiffText(path, oldLines.map(line => line.texto).join("\n")),
+        highlightDiffText(path, newLines.map(line => line.texto).join("\n")),
+      ]);
+      if (cancelled || !before || !after) return;
+      const tokens = new Map<DiffLine, SyntaxToken[]>();
+      oldLines.forEach((line, i) => { if (line.tipo === "removida") tokens.set(line, before[i] ?? []); });
+      newLines.forEach((line, i) => tokens.set(line, after[i] ?? []));
+      setSyntax({ lines, tokens });
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [lines, path]);
+  function highlight(line: DiffLine): ReactNode {
+    const tokens = syntax?.lines === lines ? syntax.tokens.get(line) : undefined;
+    const range = wordRanges.get(line);
+    if (!tokens?.length && !range) return line.texto || " ";
+    let offset = 0;
+    return (tokens?.length ? tokens : [{ content: line.texto }]).map((token, index) => {
+      const start = offset, end = offset += token.content.length;
+      const cuts = [start, end, ...(range ?? []).filter(pos => pos > start && pos < end)].sort((a, b) => a - b);
+      return <span key={index} style={{
+        color: token.light && token.dark ? "light-dark(" + token.light + ", " + token.dark + ")" : undefined,
+      }}>{cuts.slice(0, -1).map((from, i) => {
+        const to = cuts[i + 1], text = token.content.slice(from - start, to - start);
+        return range && from >= range[0] && to <= range[1]
+          ? <span key={i} className="chat-diff-word">{text}</span> : <Fragment key={i}>{text}</Fragment>;
+      })}</span>;
+    });
+  }
+  const folded = useMemo(() => {
+    const groups = new Map<number, number>();
+    for (let i = 0; i < lines.length;) {
+      if (lines[i].tipo !== "igual") { i++; continue; }
+      const start = i;
+      while (i < lines.length && lines[i].tipo === "igual") i++;
+      const keepStart = start === 0 ? 0 : 3;
+      const keepEnd = i === lines.length ? 0 : 3;
+      if (i - start > keepStart + keepEnd + 1) groups.set(start + keepStart, i - start - keepStart - keepEnd);
+    }
+    return groups;
+  }, [lines]);
   const splitRows = useMemo(() => buildSideBySide(lines), [lines]);
 
   function submitComment(line: DiffLine) {
     const trimmed = commentText.trim();
-    if (!trimmed || !onCommentLine) return;
+    const lineNumber = line.newNum ?? line.oldNum;
+    if (!trimmed || !onCommentLine || lineNumber === undefined) return;
     onCommentLine({
       path,
-      lineNumber: line.newNum ?? line.oldNum ?? 1,
+      lineNumber,
       lineText: line.texto,
       comment: trimmed,
     });
@@ -189,7 +133,7 @@ export function CodeDiffViewer({
 
   return (
     <Box>
-      <Group justify="space-between" mb="xs" wrap="nowrap">
+      {!embedded && <Group justify="space-between" mb="xs" wrap="nowrap">
         <Text size="xs" c="dimmed">
           {mode === "unified"
             ? onCommentLine
@@ -206,18 +150,35 @@ export function CodeDiffViewer({
             { label: t("Lado a lado"), value: "split" },
           ]}
         />
-      </Group>
+      </Group>}
 
       {mode === "unified" ? (
-        <Box component="pre" className="chat-diff-code">
-          {lines.map((line, index) => (
-            <Fragment key={index}>
+        <Box component="pre" className="chat-diff-code" style={embedded ? { height: "auto", maxHeight: 320 } : undefined}>
+          {lines.map((line, index) => {
+            for (const [start, count] of folded) {
+              if (!expandedContext.has(start) && index >= start && index < start + count) {
+                return index === start ? <button key={index} type="button" className="chat-diff-fold"
+                  onClick={() => setExpandedContext(current => new Set(current).add(start))}>
+                  {t("Mostrar {count} linhas", { count })}
+                </button> : null;
+              }
+            }
+            return <Fragment key={index}>
               <div
                 className={`chat-diff-line chat-diff-line--${line.tipo}`}
-                style={onCommentLine ? { cursor: "pointer" } : undefined}
-                title={onCommentLine ? t("Clique para comentar nesta linha") : undefined}
+                role={onCommentLine && (line.newNum ?? line.oldNum) !== undefined ? "button" : undefined}
+                tabIndex={onCommentLine && (line.newNum ?? line.oldNum) !== undefined ? 0 : undefined}
+                style={onCommentLine && (line.newNum ?? line.oldNum) !== undefined ? { cursor: "pointer" } : undefined}
+                title={onCommentLine && (line.newNum ?? line.oldNum) !== undefined ? t("Clique para comentar nesta linha") : undefined}
+                onKeyDown={(event) => {
+                  if (onCommentLine && (line.newNum ?? line.oldNum) !== undefined && (event.key === "Enter" || event.key === " ")) {
+                    event.preventDefault();
+                    setCommentLineIdx(cur => cur === index ? null : index);
+                    setCommentText("");
+                  }
+                }}
                 onClick={() => {
-                  if (!onCommentLine) return;
+                  if (!onCommentLine || (line.newNum ?? line.oldNum) === undefined) return;
                   setCommentLineIdx((cur) => (cur === index ? null : index));
                   setCommentText("");
                 }}
@@ -227,7 +188,7 @@ export function CodeDiffViewer({
                 <span className="chat-diff-sign">
                   {line.tipo === "adicionada" ? "+" : line.tipo === "removida" ? "−" : " "}
                 </span>
-                <span className="chat-diff-text">{highlightLine(line.texto, ext)}</span>
+                <span className="chat-diff-text">{highlight(line)}</span>
               </div>
               {onCommentLine && commentLineIdx === index && (
                 <Box
@@ -267,8 +228,8 @@ export function CodeDiffViewer({
                   </Group>
                 </Box>
               )}
-            </Fragment>
-          ))}
+            </Fragment>;
+          })}
         </Box>
       ) : (
         <Box className="chat-diff-split">
@@ -283,14 +244,14 @@ export function CodeDiffViewer({
                   <span className="chat-diff-gutter">{row.left?.oldNum ?? ""}</span>
                   <span className="chat-diff-sign">{row.left?.tipo === "removida" ? "−" : " "}</span>
                   <span className="chat-diff-text">
-                    {row.left ? highlightLine(row.left.texto, ext) : " "}
+                    {row.left ? highlight(row.left) : " "}
                   </span>
                 </div>
                 <div className={`chat-diff-split__cell chat-diff-line--${row.right?.tipo ?? "vazia"}`}>
                   <span className="chat-diff-gutter">{row.right?.newNum ?? ""}</span>
                   <span className="chat-diff-sign">{row.right?.tipo === "adicionada" ? "+" : " "}</span>
                   <span className="chat-diff-text">
-                    {row.right ? highlightLine(row.right.texto, ext) : " "}
+                    {row.right ? highlight(row.right) : " "}
                   </span>
                 </div>
               </div>

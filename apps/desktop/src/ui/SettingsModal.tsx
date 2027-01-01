@@ -1,3 +1,4 @@
+import { LinkExterno } from "./LinkExterno";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { exit } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
@@ -167,7 +168,7 @@ function BuiltInProviderLogo({ tool }: { tool: string }) {
   }
 }
 
-export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled, preferences, onPreferencesChange, projects, onEditProject: _onEditProject, onNewProject, initialSection }: Props) {
+export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled, preferences, onPreferencesChange, projects, onEditProject, onNewProject, initialSection }: Props) {
   const t = useT();
   const confirmar = useConfirmar();
   const textoDoErro = useTextoDoErro();
@@ -304,6 +305,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
   const [gitConfigOpened, setGitConfigOpened] = useState(false);
   const [githubConfigOpened, setGithubConfigOpened] = useState(false);
   const [githubAppStatus, setGithubAppStatus] = useState<GitHubAppStatus | null>(null);
+  const [githubStatusError, setGithubStatusError] = useState<string | null>(null);
   const [githubAuthMode, setGithubAuthMode] = useState<"device" | "pat">("device");
   const [githubClientId, setGithubClientId] = useState("Ov23liHC7SVqJe2Yj18r");
   const [githubPat, setGithubPat] = useState("");
@@ -315,12 +317,13 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
   const refreshGitHubAppStatus = useCallback(async () => {
     try {
       const status = await statusGitHubApp();
+      setGithubStatusError(null);
       setGithubAppStatus(status);
       if (status.clientId) setGithubClientId(status.clientId);
-    } catch {
-      setGithubAppStatus({ connected: false, login: null, name: null, avatarUrl: null, clientId: null });
+    } catch (error) {
+      setGithubStatusError(textoDoErro(error));
     }
-  }, []);
+  }, [textoDoErro]);
 
   useEffect(() => {
     if (!opened || activeSection !== "tools") return;
@@ -635,7 +638,19 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
               <Text size="xs" c="dimmed">{t("Agork preferences")}</Text>
             </Box>
           </Group>
-          <Stack gap={1}>
+          <Select
+            className="settings-mobile-nav"
+            label={t("Settings section")}
+            value={activeSection}
+            allowDeselect={false}
+            data={sections.map(({ id, label }) => ({ value: id, label: t(label) }))}
+            onChange={(value) => {
+              if (value && sections.some((section) => section.id === value)) {
+                setActiveSection(value as SectionId);
+              }
+            }}
+          />
+          <Stack gap={1} className="settings-desktop-nav">
             {sections.map(({ id, label, icon: Icon, group }, index) => {
               const prevGroup = index > 0 ? sections[index - 1].group : undefined;
               const showGroupHeader = Boolean(group && group !== prevGroup);
@@ -677,6 +692,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                 projects={projects}
                 agents={agents}
                 onNewProject={onNewProject}
+                onEditProject={onEditProject}
               />
             )}
             {activeSection === "profiles" && (
@@ -1199,6 +1215,13 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                               {githubAppStatus?.connected ? t("Conectado") : t("Não conectado")}
                             </Badge>
                           </Group>
+                          {(githubStatusError || githubAppStatus?.errorKind) && (
+                            <Text size="xs" c="orange" role="status">{githubStatusError ?? t(githubAppStatus?.errorKind === "offline"
+                              ? "Sem conexão com o GitHub."
+                              : githubAppStatus?.errorKind === "invalid_token"
+                                ? "Token do GitHub inválido ou expirado."
+                                : "GitHub temporariamente indisponível.")}</Text>
+                          )}
                           <Text size="xs" c="dimmed" truncate="end">
                             {githubAppStatus?.connected
                               ? [`@${githubAppStatus.login}`, githubAppStatus.name, t("Conta do projeto atual")].filter(Boolean).join(" · ")
@@ -1269,9 +1292,9 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
                                         {t("Install in terminal")}
                                       </Button>
                                     )}
-                                    <Anchor href="https://git-scm.com/downloads" target="_blank" rel="noreferrer" size="xs">
+                                    <LinkExterno url="https://git-scm.com/downloads">
                                       {t("Installation instructions")}
-                                    </Anchor>
+                                    </LinkExterno>
                                   </Group>
                                 )}
                               </Group>
@@ -1301,7 +1324,7 @@ export function SettingsModal({ opened, onClose, editAgentId, onAgentEditHandled
 
             {activeSection === "vault" && (
               <Stack gap="lg" className="settings-section">
-                <VaultEnvironmentsSettings projects={projects} />
+                <VaultEnvironmentsSettings projects={projects} allowLegacy />
               </Stack>
             )}
 

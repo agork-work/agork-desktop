@@ -27,6 +27,11 @@ export interface MarketplaceSkill {
   official: boolean;
 }
 
+export interface MarketplaceReport {
+  items: MarketplaceSkill[];
+  failedSources: string[];
+}
+
 export const listarSkills = () => invoke<SkillInfo[]>("list_skills");
 
 export const criarSkillDraft = (name: string) =>
@@ -42,7 +47,7 @@ export const excluirSkill = (path: string) =>
   invoke<void>("delete_skill", { path });
 
 export const listarMarketplaceSkills = (source?: string, query?: string) =>
-  invoke<MarketplaceSkill[]>("list_marketplace_skills", {
+  invoke<MarketplaceReport>("list_marketplace_skills", {
     source: source ?? null,
     query: query?.trim() ? query.trim() : null,
   });

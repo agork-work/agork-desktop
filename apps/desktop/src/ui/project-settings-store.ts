@@ -101,6 +101,10 @@ export function getProjectLocalSettings(projectRoot: string): ProjectLocalSettin
   return all[projectRoot] ?? { focus: "general" };
 }
 
+export function hasProjectLocalSettings(projectRoot: string): boolean {
+  return Object.prototype.hasOwnProperty.call(loadAllProjectSettings(), projectRoot);
+}
+
 export function saveProjectLocalSettings(
   projectRoot: string,
   patch: Partial<ProjectLocalSettings>,

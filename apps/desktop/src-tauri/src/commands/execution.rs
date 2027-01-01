@@ -2,6 +2,17 @@
 
 use super::*;
 
+fn inject_project_github_token(env: &mut crate::vault_env::ResolvedRunEnvironment, token: String) {
+    if token.is_empty() {
+        return;
+    }
+    if !env.secret_values.contains(&token) {
+        env.secret_values.push(token.clone());
+    }
+    env.env_vars.insert("GITHUB_TOKEN".into(), token.clone());
+    env.env_vars.insert("GH_TOKEN".into(), token);
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn start_run(
@@ -67,16 +78,10 @@ pub fn start_run(
         .filter(|s| !s.is_empty())
     {
         // Executa diretamente na worktree da thread quando informada (#89).
-        let caminho = PathBuf::from(wt_root)
-            .canonicalize()
-            .map_err(erro_interno)?;
-        if !caminho.is_dir() {
-            return Err(ErroApp::new(
-                "run.worktree_invalid",
-                "a worktree informada para a thread não existe",
-            ));
-        }
-        caminho
+        com_projeto(&state, |projeto| {
+            run::run_snapshots::registered_worktree(&projeto.root, &PathBuf::from(wt_root))
+                .map_err(|error| ErroApp::new("run.worktree_invalid", error))
+        })?
     } else if let Some(workspace_root) = editor_workspace_root {
         let caminho = PathBuf::from(workspace_root)
             .canonicalize()
@@ -132,9 +137,33 @@ pub fn start_run(
         com_projeto(&state, |projeto| Ok(projeto.root.clone()))?
     };
 
+    if !modo_conversa && !editor_mode {
+        let project_root = bloquear(&state.project)?.as_ref().map(|p| p.root.clone());
+        if let Some(project_root) = project_root {
+            let project_root = project_root.to_string_lossy();
+            let preferences = bloquear(&state.store)?
+                .setting(&format!("quality.preferences:{project_root}"))
+                .map_err(erro_interno)?
+                .and_then(|raw| {
+                    serde_json::from_str::<crate::quality_gate::QualityPreferences>(&raw).ok()
+                })
+                .unwrap_or_default();
+            pedido.push_str(&crate::quality_gate::pr_agent_instructions(
+                &project_root,
+                &raiz,
+                preferences.custom_checks,
+            ));
+        }
+    }
+
     let configuracao_git_projeto = bloquear(&state.project)?
         .as_ref()
-        .filter(|projeto| projeto.root == raiz)
+        .filter(|projeto| {
+            projeto.root == raiz
+                || worktree_path
+                    .as_ref()
+                    .is_some_and(|path| !path.trim().is_empty())
+        })
         .and_then(|projeto| projeto.git_config.clone());
     if let Some(config) = &configuracao_git_projeto {
         let protocolo = config.protocol.as_deref().unwrap_or("global");
@@ -149,13 +178,13 @@ pub fn start_run(
         ));
     }
 
-    let (mut agentes, workflow) = {
+    let (mut agentes, mut workflow) = {
         let chave_ativo = chave_do_workflow(&state, CHAVE_WORKFLOW_ATIVO)?;
         let chave_arestas = chave_do_workflow(&state, CHAVE_ARESTAS_WORKFLOW)?;
         let chave_ordem = chave_do_workflow(&state, CHAVE_ORDEM_WORKFLOW)?;
         let store = bloquear(&state.store)?;
-        let ordem = ordem_efetiva(&store, &chave_ordem)?;
         if modo_conversa || !plan_mode {
+            let ordem = ordem_efetiva(&store, &chave_ordem)?;
             let mut agente = if let Some(id) = selected_agent {
                 let agent_id = AgentId(id);
                 store
@@ -209,7 +238,14 @@ pub fn start_run(
                 position: (0.0, 0.0),
             });
             (vec![agente], workflow)
-        } else if let Some(wf) = carregar_workflow_ativo(&store, &chave_ativo)? {
+        } else {
+            let wf = garantir_workflow_migrado(&store, &chave_ativo, &chave_ordem, &chave_arestas)?
+                .ok_or_else(|| {
+                    ErroApp::new(
+                        "workflow.no_active",
+                        "selecione um workflow salvo antes de executar",
+                    )
+                })?;
             let papeis = store.roles().map_err(erro_interno)?;
             let agentes = store
                 .list_agents()
@@ -218,16 +254,6 @@ pub fn start_run(
                 .map(|agente| agork_core::roles::with_role_skills(agente, &papeis))
                 .collect();
             (agentes, wf)
-        } else {
-            let agentes = agentes_do_pedido_com_ordem(&store, &ordem)?;
-            let mut workflow = sequential_workflow(&agentes, NOME_DO_PEDIDO);
-            let papeis = store.roles().map_err(erro_interno)?;
-            if let Some(arestas) =
-                carregar_arestas_workflow(&store, &agentes, &papeis, &ordem, &chave_arestas)?
-            {
-                workflow.edges = arestas_para_runtime(&arestas, &agentes)?;
-            }
-            (agentes, workflow)
         }
     };
     // O Editor pede planos estruturados e aplica mudanças somente depois da confirmação
@@ -237,6 +263,46 @@ pub fn start_run(
             agente.permission = PermissionMode::Plan;
         }
     }
+    let configured_project_root = bloquear(&state.project)?.as_ref().map(|p| p.root.clone());
+    let vault_root = if editor_mode {
+        None
+    } else if worktree_path.is_some() || chat_only {
+        configured_project_root.clone()
+    } else {
+        Some(raiz.clone())
+    };
+    if let Some(root) = vault_root.as_ref() {
+        let key = project_agent_selection_key(&root.to_string_lossy())?;
+        let selection = bloquear(&state.store)?
+            .setting(&key)
+            .map_err(erro_interno)?
+            .map(|raw| serde_json::from_str::<Vec<String>>(&raw).map_err(erro_interno))
+            .transpose()?;
+        if let Some(allowed) = selection {
+            if modo_conversa && agentes.iter().any(|a| !allowed.contains(&a.id.0)) {
+                return Err(ErroApp::new(
+                    "run.agent_disabled_for_project",
+                    "o agente selecionado está desabilitado para este projeto",
+                ));
+            }
+            agentes.retain(|a| allowed.contains(&a.id.0));
+        }
+    }
+    let work_profile = if let Some(root) = vault_root.as_ref() {
+        let store = bloquear(&state.store)?;
+        work_profile_for_project(&store, &root.to_string_lossy())?
+    } else {
+        None
+    };
+    if let Some(profile) = &work_profile {
+        for agent in &mut agentes {
+            for skill in &profile.skills {
+                if !agent.skills.contains(skill) {
+                    agent.skills.push(skill.clone());
+                }
+            }
+        }
+    }
     let default_mcps = {
         let store = bloquear(&state.store)?;
         ler_mcp_servers(&store)?
@@ -244,25 +310,41 @@ pub fn start_run(
             .filter(|server| {
                 !editor_mode
                     && (server.enabled_globally
-                        || server
-                            .project_roots
-                            .iter()
-                            .any(|root| root == &raiz.display().to_string()))
+                        || server.project_roots.iter().any(|root| {
+                            vault_root
+                                .as_ref()
+                                .is_some_and(|p| root == &p.display().to_string())
+                        }))
             })
             .collect::<Vec<_>>()
     };
     let project_root_str = if chat_only {
         None
+    } else if worktree_path.is_some() {
+        vault_root
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
     } else {
         Some(raiz.display().to_string())
     };
     let mut resolved_env = crate::vault_env::resolve_run_environment(
         &state,
         project_root_str.as_deref(),
+        vault_root.as_ref().map(|p| p.to_string_lossy()).as_deref(),
         default_mcps,
         &agentes,
         Some(pedido.as_str()),
     )?;
+    if let Some(profile) = work_profile {
+        let context = format!(
+            "Perfil de trabalho: {}. {}\nPlugins associados: {}. Conectores associados: {}. Use apenas integrações disponíveis e autorizadas para o projeto.",
+            profile.label, profile.description, profile.plugins.join(", "), profile.connectors.join(", ")
+        );
+        resolved_env.environment_context = Some(match resolved_env.environment_context.take() {
+            Some(existing) => format!("{existing}\n\n{context}"),
+            None => context,
+        });
+    }
     {
         let store = bloquear(&state.store)?;
         let mut agy_allows: Vec<String> = Vec::new();
@@ -289,16 +371,20 @@ pub fn start_run(
     }
     // Injeta o token GitHub do projeto (Agork GitHub App) no ambiente dos agentes,
     // permitindo acesso direto à API do GitHub sem depender de `gh auth login`.
-    let raiz_str = raiz.to_string_lossy();
-    if let Some(gh_token) = crate::github::resolve_project_github_token(Some(raiz_str.as_ref())) {
-        resolved_env
-            .env_vars
-            .entry("GITHUB_TOKEN".to_owned())
-            .or_insert_with(|| gh_token.clone());
-        resolved_env
-            .env_vars
-            .entry("GH_TOKEN".to_owned())
-            .or_insert(gh_token);
+    // A conta pertence ao projeto, inclusive quando a execução usa uma worktree registrada.
+    let github_root = if worktree_path
+        .as_deref()
+        .is_some_and(|path| !path.trim().is_empty())
+    {
+        com_projeto(&state, |projeto| Ok(projeto.root.clone()))?
+    } else {
+        raiz.clone()
+    };
+    let github_root_str = github_root.to_string_lossy();
+    if let Some(gh_token) =
+        crate::github::resolve_project_github_token(Some(github_root_str.as_ref()))
+    {
+        inject_project_github_token(&mut resolved_env, gh_token);
         let nota_github = "GitHub autenticado pelo Agork para este projeto: `GH_TOKEN` e `GITHUB_TOKEN` já estão injetados no ambiente com a conta correta do projeto. Use o CLI `gh` normalmente (sem rodar `gh auth switch` nem `gh auth login`).";
         resolved_env.environment_context = Some(match resolved_env.environment_context.take() {
             Some(existente) if !existente.trim().is_empty() => {
@@ -308,6 +394,19 @@ pub fn start_run(
         });
     }
     let mcp_servers = resolved_env.mcp_servers.clone();
+    let qualidade_correcao = run_id
+        .as_deref()
+        .is_some_and(crate::quality_fix::is_fix_run);
+    if qualidade_correcao && agentes.iter().any(|a| a.permission == PermissionMode::Plan) {
+        for node in &mut workflow.nodes {
+            if let NodeKind::Agent {
+                require_approval, ..
+            } = &mut node.kind
+            {
+                *require_approval = true;
+            }
+        }
+    }
     // Conversas no modo Código precisam poder editar o workspace. `plan_mode` continua
     // respeitando a permissão configurada para cada agente durante o planejamento.
     if !plan_mode {
@@ -591,13 +690,38 @@ pub fn start_run(
     }
 
     // O lock segue até a sessão ser guardada, para que a thread não limpe antes de existir.
-    let mut runs = bloquear(&state.runs)?;
+    let runs = bloquear(&state.runs)?;
     if runs.contains_key(&id_execucao) {
         return Err(ErroApp::new(
             "run.already_running",
             "já existe uma execução em andamento",
         ));
     }
+    drop(runs);
+    if !chat_only && !qualidade_correcao {
+        let project = bloquear(&state.project)?.as_ref().map(|p| p.root.clone());
+        if let (Some(project), Some(agent)) = (project, agentes.first()) {
+            crate::quality_fix::stop_project(&app, &project.to_string_lossy());
+            let stored_agent = {
+                let store = bloquear(&state.store)?;
+                store
+                    .list_agents()
+                    .map_err(erro_interno)?
+                    .into_iter()
+                    .find(|a| a.id == agent.id)
+            };
+            if let Some(agent) = stored_agent {
+                crate::quality_fix::register_user_run(
+                    &project.to_string_lossy(),
+                    &raiz,
+                    &id_execucao,
+                    &id_thread,
+                    &agent,
+                );
+            }
+        }
+    }
+    let mut runs = bloquear(&state.runs)?;
     let chave_run = id_execucao.clone();
     runs.insert(
         chave_run,
@@ -607,7 +731,11 @@ pub fn start_run(
                 pedido,
                 workflow,
                 agentes,
-                pasta_de_trabalho: raiz,
+                pasta_de_trabalho: raiz.clone(),
+                worktree_root: worktree_path
+                    .as_ref()
+                    .filter(|path| !path.trim().is_empty())
+                    .map(|_| raiz.clone()),
                 thread_id: id_thread,
                 run_id: id_execucao,
                 mcp_servers,
@@ -617,6 +745,28 @@ pub fn start_run(
         ),
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod github_environment_tests {
+    use super::*;
+
+    #[test]
+    fn token_do_projeto_e_injetado_e_marcado_para_redacao() {
+        let mut env = crate::vault_env::ResolvedRunEnvironment::default();
+        env.env_vars.insert("GH_TOKEN".into(), "outra-conta".into());
+        inject_project_github_token(&mut env, "token-sintetico".into());
+        inject_project_github_token(&mut env, "token-sintetico".into());
+        assert_eq!(
+            env.env_vars.get("GH_TOKEN").map(String::as_str),
+            Some("token-sintetico")
+        );
+        assert_eq!(
+            env.env_vars.get("GITHUB_TOKEN").map(String::as_str),
+            Some("token-sintetico")
+        );
+        assert_eq!(env.secret_values, ["token-sintetico"]);
+    }
 }
 
 #[tauri::command]
@@ -672,17 +822,9 @@ pub fn answer_sudo_request(request_id: String, password: Option<String>) -> Resu
 }
 
 #[tauri::command]
-pub fn cancel_run(state: State<'_, AppState>, run_id: Option<String>) -> Result<(), ErroApp> {
+pub fn cancel_run(state: State<'_, AppState>, run_id: String) -> Result<(), ErroApp> {
     let runs = bloquear(&state.runs)?;
-    if let Some(id) = run_id.as_deref() {
-        if let Some(sessao) = runs.get(id) {
-            sessao.cancelar();
-        }
-    } else {
-        for sessao in runs.values() {
-            sessao.cancelar();
-        }
-    }
+    crate::run::cancelar_execucao_por_id(&runs, &run_id);
     Ok(())
 }
 

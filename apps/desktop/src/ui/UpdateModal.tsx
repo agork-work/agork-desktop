@@ -91,7 +91,7 @@ export function UpdateModal({
         </Group>
 
         {checkError && (
-          <Alert color="red" variant="light" icon={<IconAlertCircle size={16} />}>
+          <Alert color="red" variant="light" title={t("Falha ao verificar atualizações")} icon={<IconAlertCircle size={16} />}>
             {checkError}
           </Alert>
         )}

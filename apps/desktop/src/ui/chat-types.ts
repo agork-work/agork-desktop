@@ -1,15 +1,49 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { FileChange, Tool, WorkflowTask } from "../api/types";
+import { armazenarDiff } from "../api/messages_db";
+import { carregarConversa, conversaMigrada, migrarConversa, salvarConversa } from "../api/history-store";
+import type { ConversationRecord } from "../api/messages_db";
+
+export type ToolActivityStatus = "running" | "completed" | "failed" | "unknown" | "interrupted";
+
+export interface FileEditItem {
+  path: string;
+  kind: "created" | "modified" | "deleted" | "renamed";
+  from?: string;
+  additions: number | null;
+  deletions: number | null;
+  patch: string | null;
+  fullPatch?: string | null;
+  reverted?: boolean;
+  redacted?: boolean;
+}
+
+export type ParteDaResposta =
+  | { tipo: "texto"; texto: string }
+  | { tipo: "ferramentas"; callIds: string[] };
+
+export interface UltimaExecucaoThread {
+  runId: string;
+  status: "running" | "completed" | "failed" | "cancelled";
+  agente?: string;
+  iniciadaEm: number;
+  terminadaEm?: number;
+  erro?: string;
+  pergunta?: string;
+  pendencia?: "aprovacao" | "autorizacao" | "pergunta";
+}
 
 export interface ToolActivityItem {
-  callId?: string;
+  callId: string;
   name: string;
   summary: string;
-  status?: "running" | "completed" | "failed";
+  status?: ToolActivityStatus;
   input?: string;
   output?: string;
   startedAt?: number;
   finishedAt?: number;
+  edits?: FileEditItem[];
+  subagentName?: string;
 }
 
 export interface ChatMessage {
@@ -23,6 +57,15 @@ export interface ChatMessage {
   tool?: Tool | null;
   agentRole?: string;
   tools?: ToolActivityItem[];
+  /** Ordem intercalada de blocos de texto e grupos de ferramentas na resposta (#137). */
+  partes?: ParteDaResposta[];
+  startedAt?: number;
+  finishedAt?: number;
+  /** Resultado persistido da última execução na mensagem raiz da thread (#136). */
+  ultimaExecucao?: UltimaExecucaoThread;
+  /** Pull requests criados ou destacados na resposta do agente (#142). */
+  pullRequests?: { url: string; owner: string; repo: string; numero: number }[];
+  pullRequestRunStartedAt?: number;
   pinned?: boolean;
   threadTitle?: string;
   threadStatus?: "in_progress" | "done";
@@ -33,6 +76,8 @@ export interface ChatMessage {
   /** Arquivos anexados pelo usuário, preservados para respostas futuras na mesma thread. */
   attachments?: string[];
   changes?: FileChange[];
+  qualityGateIds?: string[];
+  qualityCorrection?: { label: string };
   /** ID da mensagem inicial do usuário à qual esta resposta pertence. */
   threadId?: string;
   /** ID estável para agrupar mensagens relacionadas, sem depender da posição na lista. */
@@ -102,53 +147,64 @@ function bancoDeConversas(): Promise<IDBDatabase> {
   });
 }
 
-/** Histórico do chat de projeto: autoritativo em `~/.agork/project-chats/`, com migração automática do IndexedDB. */
+const conversaProjeto = (root: string): ConversationRecord => ({
+  id: `project:${root}`, kind: "project", title: root, projectRoot: root, updatedAt: Date.now(),
+});
+
+/** Migra o histórico legado uma vez e carrega as páginas do SQLite. */
 export async function carregarMensagensProjeto(root: string): Promise<ChatMessage[]> {
-  let doDisco: ChatMessage[] = [];
-  try {
-    const res = await invoke<ChatMessage[]>("load_project_messages", { root });
-    if (Array.isArray(res)) doDisco = res;
-  } catch {
-    // fallback para IndexedDB
-  }
-  if (doDisco.length > 0) return doDisco;
+  const conversation = conversaProjeto(root);
+  if (await conversaMigrada(conversation.id)) return carregarConversa(conversation.id, conversation);
+  const doDisco = await invoke<ChatMessage[]>("load_project_messages", { root });
+  if (!Array.isArray(doDisco)) throw new Error("Histórico de projeto inválido");
 
   let doIndexedDb: ChatMessage[] = [];
-  try {
+  if (doDisco.length === 0) {
     const db = await bancoDeConversas();
-    doIndexedDb = await new Promise<ChatMessage[]>((resolve, reject) => {
-      const request = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME).get(root);
-      request.onsuccess = () => resolve(Array.isArray(request.result) ? (request.result as ChatMessage[]) : []);
-      request.onerror = () => reject(request.error);
-    });
-  } catch {
-    doIndexedDb = [];
+    try {
+      doIndexedDb = await new Promise<ChatMessage[]>((resolve, reject) => {
+        const request = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME).get(root);
+        request.onsuccess = () => resolve(Array.isArray(request.result) ? (request.result as ChatMessage[]) : []);
+        request.onerror = () => reject(request.error);
+      });
+    } finally {
+      db.close();
+    }
   }
-  if (doIndexedDb.length > 0) {
-    // Migra silenciosamente para o disco para compartilhar entre dev e produção.
-    void invoke("save_project_messages", { root, messages: doIndexedDb }).catch(() => {});
-  }
-  return doIndexedDb;
+  const legadas = await migrarDiffs(doDisco.length ? doDisco : doIndexedDb, true);
+  await migrarConversa(conversation, legadas);
+  return carregarConversa(conversation.id, conversation);
 }
 
-export async function salvarMensagensProjeto(root: string, messages: ChatMessage[]): Promise<void> {
-  const sanitized = messages.map((message) => ({
-    ...message,
-    avatar: message.avatar?.startsWith("data:") ? undefined : message.avatar,
+async function migrarDiffs(messages: ChatMessage[], strict = false): Promise<ChatMessage[]> {
+  return Promise.all(messages.map(async (message) => {
+    if (!message.changes || message.changes.every((change) => change.diffRefs || change.diffAvailable === false)) return message;
+    const changes = await Promise.all(message.changes.map(async (change) => {
+      try {
+        return await armazenarDiff(change);
+      } catch (error) {
+        if (strict) throw error;
+        // Mantém o conteúdo legado quando o banco não está disponível.
+        return change;
+      }
+    }));
+    return { ...message, changes };
   }));
-  await invoke("save_project_messages", { root, messages: sanitized });
-  try {
-    const db = await bancoDeConversas();
-    await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction(STORE_NAME, "readwrite");
-      transaction.objectStore(STORE_NAME).put(sanitized, root);
-      transaction.oncomplete = () => resolve();
-      transaction.onerror = () => reject(transaction.error);
-      transaction.onabort = () => reject(transaction.error);
-    });
-  } catch {
-    // O histórico autoritativo já foi salvo no disco.
-  }
+}
+
+const gravacoesProjeto = new Map<string, Promise<void>>();
+
+export function salvarMensagensProjeto(root: string, messages: ChatMessage[]): Promise<void> {
+  const previous = gravacoesProjeto.get(root) ?? Promise.resolve();
+  const next = previous.catch(() => {}).then(async () => {
+    const comReferencias = await migrarDiffs(messages, true);
+    const sanitized = comReferencias.map((message) => message.avatar?.startsWith("data:")
+      ? { ...message, avatar: undefined } : message);
+    await salvarConversa(conversaProjeto(root), sanitized);
+  });
+  gravacoesProjeto.set(root, next);
+  void next.finally(() => { if (gravacoesProjeto.get(root) === next) gravacoesProjeto.delete(root); }).catch(() => {});
+  return next;
 }
 
 export interface ChatSession {

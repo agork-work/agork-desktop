@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { getProjectWorkProfile, saveProjectWorkProfile } from "../api/work-profiles";
 import {
   ActionIcon,
   Alert,
@@ -6,7 +8,6 @@ import {
   Box,
   Button,
   ColorSwatch,
-  Divider,
   Group,
   Paper,
   Radio,
@@ -62,9 +63,11 @@ import {
 } from "../api/git";
 import { lerOrdemWorkflow } from "../api/roles";
 import { listarAgentes } from "../api/agents";
+import { QualitySettings } from "./QualitySettings";
 import { GitHubConnectModal } from "./GitHubConnectModal";
 import { McpServersSettings } from "./McpServersSettings";
 import { VaultEnvironmentsSettings } from "./VaultEnvironmentsSettings";
+import { useT, useTextoDoErro } from "./i18n";
 import {
   getProjectLocalSettings,
   saveProjectLocalSettings,
@@ -100,29 +103,39 @@ interface Props {
   projects: ProjectInfo[];
   agents?: Agent[];
   onNewProject?: () => void;
+  onEditProject?: (project: ProjectInfo) => void;
 }
 
 export function ProjectsSettings({
   projects,
   agents = [],
   onNewProject,
+  onEditProject,
 }: Props) {
+  const t = useT();
+  const textoDoErro = useTextoDoErro();
   const [selectedRoot, setSelectedRoot] = useState<string | null>(
     () => projects[0]?.root ?? null,
   );
   const [localSettings, setLocalSettings] = useState<ProjectLocalSettings>({
     focus: "general",
   });
+  const [savingAgents, setSavingAgents] = useState(false);
+  const [agentsError, setAgentsError] = useState<string | null>(null);
+  const [focusError, setFocusError] = useState<string | null>(null);
+  const [focusBusy, setFocusBusy] = useState(false);
+  const currentRoot = useRef(selectedRoot);
+  currentRoot.current = selectedRoot;
   const [loadedAgents, setLoadedAgents] = useState<Agent[]>(agents);
   const [workflowRoles, setWorkflowRoles] = useState<string[]>([]);
   const [githubStatus, setGithubStatus] = useState<GitHubAppStatus | null>(null);
+  const [githubStatusError, setGithubStatusError] = useState<string | null>(null);
   const [loadingGithub, setLoadingGithub] = useState(false);
   const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [ghAccounts, setGhAccounts] = useState<string[]>([]);
+  const [ghAccountsError, setGhAccountsError] = useState<string | null>(null);
   const [selectedGhAccount, setSelectedGhAccount] = useState<string | null>(null);
   const [savingGhAccount, setSavingGhAccount] = useState(false);
-  const [newMcpServer, setNewMcpServer] = useState("");
-  const [newMcpSecret, setNewMcpSecret] = useState("");
 
   // Tema/aparência inline do projeto selecionado
   const [displayName, setDisplayName] = useState("");
@@ -178,26 +191,21 @@ export function ProjectsSettings({
       .catch(() => setSshProfiles([]));
     void listarContasGh()
       .then((accs) => setGhAccounts(Array.isArray(accs) ? accs : []))
-      .catch(() => setGhAccounts([]));
+      .catch((error) => { setGhAccounts([]); setGhAccountsError(textoDoErro(error)); });
   }, []);
 
   const refreshGithub = useCallback(async (root: string) => {
     setLoadingGithub(true);
     try {
       const st = await statusGitHubApp(root);
+      setGithubStatusError(null);
       setGithubStatus(st);
-    } catch {
-      setGithubStatus({
-        connected: false,
-        login: null,
-        name: null,
-        avatarUrl: null,
-        clientId: null,
-      });
+    } catch (error) {
+      setGithubStatusError(textoDoErro(error));
     } finally {
       setLoadingGithub(false);
     }
-  }, []);
+  }, [textoDoErro]);
 
   useEffect(() => {
     if (!selectedProject) return;
@@ -221,13 +229,60 @@ export function ProjectsSettings({
     void refreshGithub(selectedProject.root);
     void obterContaGhProjeto(selectedProject.root)
       .then((acc) => setSelectedGhAccount(acc))
-      .catch(() => setSelectedGhAccount(null));
-  }, [selectedProject, refreshGithub]);
+      .catch((error) => { setSelectedGhAccount(null); setGhAccountsError(textoDoErro(error)); });
+  }, [selectedProject, refreshGithub, textoDoErro]);
 
-  const patchLocal = (patch: Partial<ProjectLocalSettings>) => {
+  useEffect(() => {
+    if (!selectedRoot) return;
+    const root = selectedRoot;
+    let cancelled = false;
+    setAgentsError(null);
+    void invoke<string[] | null>("get_project_agent_selection", { projectRoot: root })
+      .then(async (saved) => {
+        const legacy = getProjectLocalSettings(root).enabledAgentIds;
+        if (saved === null && legacy !== undefined) {
+          await invoke("save_project_agent_selection", { projectRoot: root, agentIds: legacy, onlyIfAbsent: true });
+        }
+        const ids = saved ?? legacy;
+        if (!cancelled && ids !== undefined) {
+          setLocalSettings(saveProjectLocalSettings(root, { enabledAgentIds: ids }));
+        }
+      })
+      .catch((error) => { if (!cancelled) setAgentsError(textoDoErro(error)); });
+    return () => { cancelled = true; };
+  }, [selectedRoot, textoDoErro]);
+
+  useEffect(() => {
+    if (!selectedRoot) return;
+    const root = selectedRoot;
+    let cancelled = false;
+    setFocusBusy(true);
+    setFocusError(null);
+    void getProjectWorkProfile(root)
+      .then((focus) => {
+        if (!cancelled && focus) {
+          setLocalSettings(saveProjectLocalSettings(root, { focus }));
+        }
+      })
+      .catch((error) => { if (!cancelled) setFocusError(textoDoErro(error)); })
+      .finally(() => { if (!cancelled) setFocusBusy(false); });
+    return () => { cancelled = true; };
+  }, [selectedRoot, textoDoErro]);
+
+  const changeFocus = async (focus: ProjectFocus) => {
     if (!selectedProject) return;
-    const next = saveProjectLocalSettings(selectedProject.root, patch);
-    setLocalSettings(next);
+    const root = selectedProject.root;
+    setFocusBusy(true);
+    setFocusError(null);
+    try {
+      await saveProjectWorkProfile(root, focus);
+      const next = saveProjectLocalSettings(root, { focus });
+      if (currentRoot.current === root) setLocalSettings(next);
+    } catch (error) {
+      if (currentRoot.current === root) setFocusError(textoDoErro(error));
+    } finally {
+      if (currentRoot.current === root) setFocusBusy(false);
+    }
   };
 
   const handleToggleLocalDiskSearch = async (checked: boolean) => {
@@ -296,11 +351,24 @@ export function ProjectsSettings({
     localSettings.enabledAgentIds ?? loadedAgents.map((a) => a.id),
   );
 
-  const toggleAgent = (agentId: string, enabled: boolean) => {
+  const toggleAgent = async (agentId: string, enabled: boolean) => {
+    if (!selectedProject || savingAgents) return;
+    const root = selectedProject.root;
     const next = new Set(enabledAgentSet);
     if (enabled) next.add(agentId);
     else next.delete(agentId);
-    patchLocal({ enabledAgentIds: Array.from(next) });
+    setSavingAgents(true);
+    setAgentsError(null);
+    try {
+      const ids = Array.from(next);
+      await invoke("save_project_agent_selection", { projectRoot: root, agentIds: ids });
+      const saved = saveProjectLocalSettings(root, { enabledAgentIds: ids });
+      if (currentRoot.current === root) setLocalSettings(saved);
+    } catch (error) {
+      setAgentsError(textoDoErro(error));
+    } finally {
+      setSavingAgents(false);
+    }
   };
 
   const sortedAgents = [...loadedAgents].sort((a, b) => {
@@ -359,6 +427,13 @@ export function ProjectsSettings({
             }))}
             searchable
           />
+          {selectedProject && onEditProject && (
+            <Group justify="flex-end">
+              <Button size="xs" variant="default" onClick={() => onEditProject(selectedProject)}>
+                {t("Edit project settings")}
+              </Button>
+            </Group>
+          )}
 
           {selectedProject && (
             <Tabs defaultValue="general" keepMounted={false}>
@@ -382,6 +457,9 @@ export function ProjectsSettings({
 
               <Tabs.Panel value="general" pt="md">
                 <Stack gap="md">
+                  <QualitySettings key={selectedProject.root} projectRoot={selectedProject.root} onSuggest={() => {
+                    window.dispatchEvent(new CustomEvent("agork:quality-suggest", { detail: { projectRoot: selectedProject.root } }));
+                  }} />
                   <Paper p="md" radius="md" withBorder>
                     <Stack gap="xs">
                       <Text size="sm" fw={600}>
@@ -392,13 +470,15 @@ export function ProjectsSettings({
                       </Text>
                       <SegmentedControl
                         value={localSettings.focus}
-                        onChange={(val) => patchLocal({ focus: val as ProjectFocus })}
+                        disabled={focusBusy}
+                        onChange={(val) => void changeFocus(val as ProjectFocus)}
                         data={[
                           { label: "General", value: "general" },
                           { label: "DevOps", value: "devops" },
                           { label: "Developer", value: "developer" },
                         ]}
                       />
+                      {focusError && <Alert color="red">{focusError}</Alert>}
                     </Stack>
                   </Paper>
 
@@ -514,6 +594,7 @@ export function ProjectsSettings({
 
               <Tabs.Panel value="agents" pt="md">
                 <Stack gap="sm">
+                  {agentsError && <Alert color="red">{agentsError}</Alert>}
                   <Text size="xs" c="dimmed">
                     Agentes habilitados para atuar em <strong>{selectedProject.name}</strong>, ordenados conforme o workflow global
                     {workflowRoles.length > 0 ? ` (${workflowRoles.join(" → ")})` : ""}.
@@ -548,10 +629,11 @@ export function ProjectsSettings({
                               </Text>
                             </Box>
                             <Switch
+                              disabled={savingAgents}
                               checked={enabledAgentSet.has(agent.id)}
                               onChange={(e) => {
                                 const checked = e.currentTarget.checked;
-                                toggleAgent(agent.id, checked);
+                                void toggleAgent(agent.id, checked);
                               }}
                             />
                           </Group>
@@ -583,6 +665,7 @@ export function ProjectsSettings({
                       <Text size="xs" c="dimmed">
                         Recomendado: seleciona qual conta já autenticada no <code>gh</code> será injetada isoladamente via <code>GH_TOKEN</code> nos agentes deste projeto, sem alterar a conta ativa do terminal.
                       </Text>
+                      {ghAccountsError && <Text size="xs" c="orange" role="status">{ghAccountsError}</Text>}
                       <Select
                         size="xs"
                         placeholder={
@@ -599,6 +682,9 @@ export function ProjectsSettings({
                           try {
                             const saved = await salvarContaGhProjeto(selectedProject.root, val);
                             setSelectedGhAccount(saved);
+                            setGhAccountsError(null);
+                          } catch (error) {
+                            setGhAccountsError(textoDoErro(error));
                           } finally {
                             setSavingGhAccount(false);
                           }
@@ -628,6 +714,13 @@ export function ProjectsSettings({
                               ? `@${githubStatus.login}${githubStatus.name ? ` · ${githubStatus.name}` : ""} (conexão independente do gh CLI)`
                               : "Conecte uma conta GitHub dedicada a este projeto, independente do gh CLI."}
                           </Text>
+                          {(githubStatusError || githubStatus?.errorKind) && (
+                            <Text size="xs" c="orange" role="status">{githubStatusError ?? t(githubStatus?.errorKind === "offline"
+                              ? "Sem conexão com o GitHub."
+                              : githubStatus?.errorKind === "invalid_token"
+                                ? "Token do GitHub inválido ou expirado."
+                                : "GitHub temporariamente indisponível.")}</Text>
+                          )}
                         </Box>
                         <Group gap="xs" wrap="nowrap">
                           <Button
@@ -733,76 +826,21 @@ export function ProjectsSettings({
 
               <Tabs.Panel value="mcp" pt="md">
                 <Stack gap="md">
-                  <Paper p="md" radius="md" withBorder>
-                    <Stack gap="xs">
-                      <Text size="sm" fw={600}>
-                        Secrets do Vault para autenticação MCP
-                      </Text>
-                      <Text size="xs" c="dimmed">
-                        Vincule um servidor MCP a um segredo do Vault deste projeto para injetar credenciais sem expor tokens em texto plano.
-                      </Text>
-                      <Group align="flex-end" gap="xs">
-                        <TextInput
-                          size="xs"
-                          label="Servidor MCP"
-                          placeholder="ex.: github, postgres, jira"
-                          value={newMcpServer}
-                          onChange={(e) => setNewMcpServer(e.currentTarget.value)}
-                          style={{ flex: 1 }}
-                        />
-                        <TextInput
-                          size="xs"
-                          label="Chave do Vault"
-                          placeholder="ex.: JIRA_API_TOKEN"
-                          value={newMcpSecret}
-                          onChange={(e) => setNewMcpSecret(e.currentTarget.value)}
-                          style={{ flex: 1 }}
-                        />
-                        <Button
-                          size="xs"
-                          variant="light"
-                          disabled={!newMcpServer.trim() || !newMcpSecret.trim()}
-                          onClick={() => {
-                            patchLocal({
-                              mcpSecretRefs: {
-                                ...mcpSecretRefs,
-                                [newMcpServer.trim()]: newMcpSecret.trim(),
-                              },
-                            });
-                            setNewMcpServer("");
-                            setNewMcpSecret("");
-                          }}
-                        >
-                          Vincular
-                        </Button>
-                      </Group>
-                      {Object.entries(mcpSecretRefs).length > 0 && (
-                        <Stack gap={4} mt="xs">
-                          {Object.entries(mcpSecretRefs).map(([server, secretKey]) => (
-                            <Group key={server} justify="space-between">
-                              <Text size="xs">
-                                <strong>{server}</strong> → <code>{`{{vault:${secretKey}}}`}</code>
-                              </Text>
-                              <Button
-                                size="compact-xs"
-                                variant="subtle"
-                                color="red"
-                                onClick={() => {
-                                  const next = { ...mcpSecretRefs };
-                                  delete next[server];
-                                  patchLocal({ mcpSecretRefs: next });
-                                }}
-                              >
-                                Remover
-                              </Button>
-                            </Group>
-                          ))}
-                        </Stack>
-                      )}
-                    </Stack>
-                  </Paper>
-                  <Divider />
-                  <McpServersSettings projects={[selectedProject]} />
+                  {Object.entries(mcpSecretRefs).length > 0 && (
+                    <Paper p="md" radius="md" withBorder>
+                      <Stack gap="xs">
+                        <Text size="sm" fw={600}>Referências MCP legadas</Text>
+                        <Text size="xs" c="dimmed">
+                          Confira o destino de cada credencial e configure os vínculos nos servidores abaixo.
+                          As referências anteriores permanecem salvas.
+                        </Text>
+                        {Object.entries(mcpSecretRefs).map(([server, secretKey]) => (
+                          <Text key={server} size="xs">{server} · {secretKey}</Text>
+                        ))}
+                      </Stack>
+                    </Paper>
+                  )}
+                  <McpServersSettings projects={[selectedProject]} projectRoot={selectedProject.root} />
                 </Stack>
               </Tabs.Panel>
             </Tabs>

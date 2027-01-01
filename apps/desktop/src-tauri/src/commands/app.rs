@@ -4,23 +4,35 @@ use super::*;
 
 /// Abre links web do chat no navegador padrão, limitando a entrada a HTTP/HTTPS.
 #[tauri::command]
-pub fn open_external_url(url: String) -> Result<(), ErroApp> {
+pub async fn open_external_url(url: String) -> Result<(), ErroApp> {
     let parsed = reqwest::Url::parse(&url).map_err(erro_interno)?;
-    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
         return Err(ErroApp::new(
             "url.invalid",
             "somente links HTTP e HTTPS podem ser abertos",
         ));
     }
-    #[cfg(target_os = "macos")]
-    let result = Command::new("open").arg(parsed.as_str()).spawn();
-    #[cfg(target_os = "linux")]
-    let result = Command::new("xdg-open").arg(parsed.as_str()).spawn();
-    #[cfg(target_os = "windows")]
-    let result = Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", parsed.as_str()])
-        .spawn();
-    result.map(|_| ()).map_err(erro_interno)
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        let result = Command::new("open").arg(parsed.as_str()).status();
+        #[cfg(target_os = "linux")]
+        let result = Command::new("xdg-open").arg(parsed.as_str()).status();
+        #[cfg(target_os = "windows")]
+        let result = Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", parsed.as_str()])
+            .status();
+        let status = result.map_err(erro_interno)?;
+        if !status.success() {
+            return Err(ErroApp::interno("Não foi possível abrir o link."));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(erro_interno)?
 }
 
 /// Abre um arquivo ou diretório local referenciado em links Markdown do chat.

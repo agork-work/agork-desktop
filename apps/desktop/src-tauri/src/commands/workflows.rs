@@ -6,26 +6,13 @@ use super::*;
 pub fn list_workflows(state: State<'_, AppState>) -> Result<WorkflowListDto, ErroApp> {
     let chave_ativo = chave_do_workflow(&state, CHAVE_WORKFLOW_ATIVO)?;
     let chave_ordem = chave_do_workflow(&state, CHAVE_ORDEM_WORKFLOW)?;
+    let chave_arestas = chave_do_workflow(&state, CHAVE_ARESTAS_WORKFLOW)?;
     let store = bloquear(&state.store)?;
-    let mut persisted = store.list_workflows().map_err(erro_interno)?;
-
-    // Migração automática (#111): se ainda não há workflow salvo no banco mas existe
-    // uma ordem legada configurada, converte para um workflow salvo "Padrão (migrado)".
-    if persisted.is_empty() {
-        if let Ok(ordem_legada) = ordem_efetiva(&store, &chave_ordem) {
-            if !ordem_legada.is_empty() {
-                if let Ok(agentes) = agentes_do_pedido_com_ordem(&store, &ordem_legada) {
-                    if !agentes.is_empty() {
-                        let wf = sequential_workflow(&agentes, "Padrão (migrado)");
-                        if store.save_workflow(&wf).is_ok() {
-                            let _ = store.set_setting(&chave_ativo, &wf.id);
-                            persisted.push(wf);
-                        }
-                    }
-                }
-            }
-        }
-    }
+    let migration_error =
+        garantir_workflow_migrado(&store, &chave_ativo, &chave_ordem, &chave_arestas)
+            .err()
+            .map(|error| error.message);
+    let persisted = store.list_workflows().map_err(erro_interno)?;
 
     let workflows = persisted
         .into_iter()
@@ -41,6 +28,7 @@ pub fn list_workflows(state: State<'_, AppState>) -> Result<WorkflowListDto, Err
     Ok(WorkflowListDto {
         active_id,
         workflows,
+        migration_error,
     })
 }
 
@@ -57,10 +45,8 @@ pub fn create_workflow(
         ));
     }
     let chave_ativo = chave_do_workflow(&state, CHAVE_WORKFLOW_ATIVO)?;
-    let chave_ordem = chave_do_workflow(&state, CHAVE_ORDEM_WORKFLOW)?;
     let store = bloquear(&state.store)?;
-    let ordem = ordem_efetiva(&store, &chave_ordem)?;
-    let agentes = agentes_do_pedido_com_ordem(&store, &ordem).unwrap_or_default();
+    let agentes = store.list_agents().map_err(erro_interno)?;
     let wf = sequential_workflow(&agentes, &nome);
     store.save_workflow(&wf).map_err(erro_interno)?;
     store
@@ -207,8 +193,11 @@ pub fn update_workflow_node(
 pub fn list_workflow_runs(
     state: State<'_, AppState>,
     limit: Option<usize>,
+    all_projects: Option<bool>,
 ) -> Result<Vec<RunRecordDto>, ErroApp> {
-    let project_root = {
+    let project_root = if all_projects == Some(true) {
+        None
+    } else {
         let projeto = bloquear(&state.project)?;
         projeto.as_ref().map(|p| p.root.display().to_string())
     };
@@ -242,14 +231,12 @@ pub fn workflow_preview(state: State<'_, AppState>) -> Result<WorkflowPreviewDto
     let chave_ordem = chave_do_workflow(&state, CHAVE_ORDEM_WORKFLOW)?;
     let store = bloquear(&state.store)?;
     let agentes = store.list_agents().map_err(erro_interno)?;
-    let mut preview = if let Some(wf) = carregar_workflow_ativo(&store, &chave_ativo)? {
+    let mut preview = if let Some(wf) =
+        garantir_workflow_migrado(&store, &chave_ativo, &chave_ordem, &chave_arestas)?
+    {
         workflow::previa_do_workflow(&wf, &agentes)
     } else {
-        let papeis = store.roles().map_err(erro_interno)?;
-        let ordem = ordem_efetiva(&store, &chave_ordem)?;
-        let customizadas =
-            carregar_arestas_workflow(&store, &agentes, &papeis, &ordem, &chave_arestas)?;
-        workflow::previa(&agentes, &papeis, &ordem, customizadas.as_deref())
+        workflow::previa(&[], &[], &[], None)
     };
     let profile = store.profile().map_err(erro_interno)?;
     for node in &mut preview.nodes {
@@ -291,20 +278,12 @@ pub fn set_workflow_edges(
             when_contains: edge.when_contains,
         })
         .collect::<Vec<_>>();
-    if let Some(mut wf) = carregar_workflow_ativo(&store, &chave_ativo)? {
-        let previa = workflow::previa_do_workflow(&wf, &agentes);
-        validar_arestas_workflow(&arestas, &previa)?;
-        wf.edges = arestas;
-        return store.save_workflow(&wf).map_err(erro_interno);
-    }
-    let papeis = store.roles().map_err(erro_interno)?;
-    let ordem = ordem_efetiva(&store, &chave_ordem)?;
-    let previa = workflow::previa(&agentes, &papeis, &ordem, None);
+    let mut wf = garantir_workflow_migrado(&store, &chave_ativo, &chave_ordem, &chave_arestas)?
+        .ok_or_else(|| ErroApp::new("workflow.no_active", "selecione um workflow salvo"))?;
+    let previa = workflow::previa_do_workflow(&wf, &agentes);
     validar_arestas_workflow(&arestas, &previa)?;
-    let json = serde_json::to_string(&arestas).map_err(erro_interno)?;
-    store
-        .set_setting(&chave_arestas, &json)
-        .map_err(erro_interno)
+    wf.edges = arestas;
+    store.save_workflow(&wf).map_err(erro_interno)
 }
 
 #[tauri::command]

@@ -24,9 +24,15 @@
 //! papel e os nomes das skills entram no prompt, antes da tarefa. O conteúdo completo das
 //! skills (arquivos SKILL.md) deve ser anexado ao prompt numa etapa futura.
 
-use agork_core::{
-    AgentEvent, AgentRunner, PermissionMode, RunError, RunOutcome, RunRequest, Tool, Usage,
+use crate::tool_sanitize::{
+    format_sanitized_input, redact_common_secrets, sanitize_tool_output, summarize_tool_args,
+    truncate_summary,
 };
+use agork_core::{
+    AgentEvent, AgentRunner, PermissionMode, RunError, RunOutcome, RunRequest, Tool,
+    ToolCallStatus, Usage,
+};
+use agork_core::{FileEdit, FileEditKind};
 use serde_json::Value;
 use std::path::Path;
 
@@ -307,16 +313,21 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
             .map_or_else(Vec::new, |id| {
                 vec![AgentEvent::SessionStarted(id.to_owned())]
             }),
-        "item.completed" => {
+        "item.started" | "item.completed" => {
             let Some(item) = valor.get("item") else {
                 return Vec::new();
             };
-            if campo_str(item, "type") != Some("agent_message") {
-                return Vec::new();
+            let completed = tipo == "item.completed";
+            if campo_str(item, "type") == Some("agent_message") {
+                return if completed {
+                    campo_str(item, "text")
+                        .filter(|text| !text.is_empty())
+                        .map_or_else(Vec::new, |text| vec![AgentEvent::Text(text.to_owned())])
+                } else {
+                    Vec::new()
+                };
             }
-            campo_str(item, "text")
-                .filter(|texto| !texto.is_empty())
-                .map_or_else(Vec::new, |texto| vec![AgentEvent::Text(texto.to_owned())])
+            codex_tool_events(item, completed)
         }
         "turn.completed" => valor
             .get("usage")
@@ -327,6 +338,105 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
         }
         _ => Vec::new(),
     }
+}
+
+fn codex_tool_events(item: &Value, completed: bool) -> Vec<AgentEvent> {
+    let Some(id) = campo_str(item, "id").filter(|id| !id.is_empty()) else {
+        return Vec::new();
+    };
+    let kind = campo_str(item, "type").unwrap_or_default();
+    if !matches!(
+        kind,
+        "command_execution" | "file_change" | "mcp_tool_call" | "web_search" | "todo_list"
+    ) {
+        return Vec::new();
+    }
+    let failed = item
+        .get("exit_code")
+        .and_then(Value::as_i64)
+        .is_some_and(|code| code != 0)
+        || matches!(campo_str(item, "status"), Some("failed" | "error"))
+        || item.get("error").is_some_and(|e| !e.is_null());
+    let status = if !completed {
+        ToolCallStatus::Running
+    } else if failed {
+        ToolCallStatus::Failed
+    } else {
+        ToolCallStatus::Completed
+    };
+    if kind == "file_change" {
+        let Some(changes) = item.get("changes").and_then(Value::as_array) else {
+            return Vec::new();
+        };
+        return changes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, change)| {
+                let path = campo_str(change, "path")?;
+                Some(AgentEvent::ToolActivity {
+                    call_id: format!("{id}:{index}"),
+                    name: kind.into(),
+                    summary: truncate_summary(&redact_common_secrets(path)),
+                    status,
+                    input: format_sanitized_input(Some(change)),
+                    output: None,
+                    edits: vec![FileEdit {
+                        path: path.replace('\\', "/"),
+                        kind: match campo_str(change, "kind") {
+                            Some("add") => FileEditKind::Created,
+                            Some("delete") => FileEditKind::Deleted,
+                            _ => FileEditKind::Modified,
+                        },
+                        additions: None,
+                        deletions: None,
+                        patch: None,
+                    }],
+                })
+            })
+            .collect();
+    }
+    let command = campo_str(item, "command");
+    let name = if kind == "mcp_tool_call" {
+        match (campo_str(item, "server"), campo_str(item, "tool")) {
+            (Some(server), Some(tool)) => format!("mcp:{server}/{tool}"),
+            (_, Some(tool)) => format!("mcp:{tool}"),
+            _ => kind.to_owned(),
+        }
+    } else {
+        kind.to_owned()
+    };
+    let input_value = item
+        .get("arguments")
+        .or_else(|| item.get("query"))
+        .or_else(|| item.get("items"));
+    let summary = command
+        .or_else(|| campo_str(item, "query"))
+        .map(|s| truncate_summary(&redact_common_secrets(s)))
+        .unwrap_or_else(|| summarize_tool_args(input_value, None));
+    let input = if let Some(command) = command {
+        Some(sanitize_tool_output(command))
+    } else {
+        format_sanitized_input(input_value)
+    };
+    let output = ["aggregated_output", "result", "error"]
+        .iter()
+        .find_map(|key| item.get(key).filter(|v| !v.is_null()))
+        .map(|v| {
+            sanitize_tool_output(
+                &v.as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| v.to_string()),
+            )
+        });
+    vec![AgentEvent::ToolActivity {
+        call_id: id.to_owned(),
+        name,
+        summary,
+        status,
+        input,
+        output,
+        edits: Vec::new(),
+    }]
 }
 
 fn campo_str<'a>(valor: &'a Value, campo: &str) -> Option<&'a str> {
@@ -508,6 +618,42 @@ mod tests {
     #[test]
     fn item_que_nao_e_mensagem_e_ignorado() {
         assert!(parse_line(FIXTURE_RACIOCINIO).is_empty());
+    }
+
+    #[test]
+    fn ciclo_de_ferramentas_preserva_ids_e_falhas() {
+        let inicio = parse_line(
+            r#"{"type":"item.started","item":{"id":"c1","type":"command_execution","command":"cargo test"}}"#,
+        );
+        let fim = parse_line(
+            r#"{"type":"item.completed","item":{"id":"c1","type":"command_execution","command":"cargo test","exit_code":1,"aggregated_output":"falhou"}}"#,
+        );
+        assert!(
+            matches!(&inicio[..], [AgentEvent::ToolActivity { call_id, status: ToolCallStatus::Running, .. }] if call_id == "c1")
+        );
+        assert!(
+            matches!(&fim[..], [AgentEvent::ToolActivity { call_id, status: ToolCallStatus::Failed, output: Some(output), .. }] if call_id == "c1" && output == "falhou")
+        );
+        let mcp = parse_line(
+            r#"{"type":"item.completed","item":{"id":"m1","type":"mcp_tool_call","server":"github","tool":"search","result":null,"error":{"message":"falha"}}}"#,
+        );
+        assert!(
+            matches!(&mcp[..], [AgentEvent::ToolActivity { name, status: ToolCallStatus::Failed, output: Some(output), .. }] if name == "mcp:github/search" && output.contains("falha"))
+        );
+    }
+
+    #[test]
+    fn alteracoes_de_arquivo_tem_ids_distintos() {
+        let eventos = parse_line(
+            r#"{"type":"item.completed","item":{"id":"f1","type":"file_change","changes":[{"path":"a.rs","kind":"update"},{"path":"b.rs","kind":"add"}]}}"#,
+        );
+        assert_eq!(eventos.len(), 2);
+        assert!(
+            matches!(&eventos[0], AgentEvent::ToolActivity { call_id, .. } if call_id == "f1:0")
+        );
+        assert!(
+            matches!(&eventos[1], AgentEvent::ToolActivity { call_id, .. } if call_id == "f1:1")
+        );
     }
 
     #[test]

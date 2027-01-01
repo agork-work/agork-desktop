@@ -61,6 +61,7 @@ import type { ProjectInfo } from "../api/types";
 
 interface Props {
   projects: ProjectInfo[];
+  allowLegacy?: boolean;
 }
 
 const COLORS = [
@@ -112,7 +113,34 @@ function getAwsSsoProfile(env: EnvironmentProfile): string | null {
   return awsAcc?.profile?.trim() ?? null;
 }
 
-export function VaultEnvironmentsSettings({ projects }: Props) {
+export function VaultEnvironmentsSettings({ projects, allowLegacy = false }: Props) {
+  const t = useT();
+  const [selection, setSelection] = useState<string | null>(projects[0]?.root ?? (allowLegacy ? "__legacy__" : null));
+  useEffect(() => {
+    if (selection === "__legacy__" && allowLegacy) return;
+    if (projects.some((project) => project.root === selection)) return;
+    setSelection(projects[0]?.root ?? (allowLegacy ? "__legacy__" : null));
+  }, [projects, selection, allowLegacy]);
+  const selectedProject = selection === "__legacy__" ? null : selection;
+  const options = projects.map((p) => ({
+    value: p.root,
+    label: p.appearance?.displayName || p.name,
+  }));
+  if (allowLegacy) options.push({ value: "__legacy__", label: t("Cofre legado") });
+  return (
+    <Stack gap="lg">
+      {options.length > 1 && (
+        <Select label={t("Projeto")} value={selection} onChange={setSelection}
+          data={options} allowDeselect={false} />
+      )}
+      {(selectedProject || (allowLegacy && selection === "__legacy__")) && (
+        <VaultSettingsForProject key={selection} selectedProject={selectedProject} />
+      )}
+    </Stack>
+  );
+}
+
+function VaultSettingsForProject({ selectedProject }: { selectedProject: string | null }) {
   const t = useT();
   const confirmar = useConfirmar();
   const [status, setStatus] = useState<VaultStatus>("uninitialized");
@@ -124,9 +152,6 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
   const [vaultError, setVaultError] = useState<string | null>(null);
   const [vaultBusy, setVaultBusy] = useState(false);
 
-  const [selectedProject, setSelectedProject] = useState<string | null>(
-    projects[0]?.root ?? null,
-  );
   const [envConfig, setEnvConfig] = useState<ProjectEnvironments>({
     activeId: null,
     environments: [],
@@ -153,10 +178,10 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
 
   const refreshVault = async () => {
     try {
-      const s = await vaultStatus();
+      const s = await vaultStatus(selectedProject);
       setStatus(s);
       if (s === "unlocked") {
-        setKeys(await vaultListKeys());
+        setKeys(await vaultListKeys(selectedProject));
       } else {
         setKeys([]);
       }
@@ -180,12 +205,6 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
       .then(setKubeContexts)
       .catch(() => setKubeContexts([]));
   }, []);
-
-  useEffect(() => {
-    if (!selectedProject && projects.length > 0) {
-      setSelectedProject(projects[0].root);
-    }
-  }, [projects, selectedProject]);
 
   useEffect(() => {
     if (!selectedProject) {
@@ -221,13 +240,13 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
     try {
       const next =
         status === "uninitialized"
-          ? await vaultInit(masterPassword)
-          : await vaultUnlock(masterPassword);
+          ? await vaultInit(masterPassword, selectedProject)
+          : await vaultUnlock(masterPassword, selectedProject);
       setStatus(next);
       setMasterPassword("");
       setRepetirSenha("");
       if (next === "unlocked") {
-        setKeys(await vaultListKeys());
+        setKeys(await vaultListKeys(selectedProject));
       }
       window.dispatchEvent(new Event("agork:environments-changed"));
     } catch (err) {
@@ -240,7 +259,7 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
   const handleLock = async () => {
     setVaultBusy(true);
     try {
-      setStatus(await vaultLock());
+      setStatus(await vaultLock(selectedProject));
       setKeys([]);
       window.dispatchEvent(new Event("agork:environments-changed"));
     } finally {
@@ -252,7 +271,7 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
     if (!newKey.trim() || !newValue) return;
     setVaultError(null);
     try {
-      const nextKeys = await vaultSetSecret(newKey.trim(), newValue);
+      const nextKeys = await vaultSetSecret(newKey.trim(), newValue, selectedProject);
       setKeys(nextKeys);
       setNewKey("");
       setNewValue("");
@@ -265,7 +284,7 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
     if (!(await confirmar({ titulo: t("Remover segredo?"), texto: t("{key} será apagado do cofre. Não dá para desfazer.", { key }), acao: t("Remover") }))) return;
     setVaultError(null);
     try {
-      setKeys(await vaultDeleteSecret(key));
+      setKeys(await vaultDeleteSecret(key, selectedProject));
     } catch (err) {
       setVaultError(formatError(err));
     }
@@ -479,6 +498,7 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
     setEksNotice(null);
     try {
       const msg = await awsEksUpdateKubeconfig(
+        env.id,
         env.awsProfile ?? "",
         env.eksCluster,
         env.awsRegion,
@@ -520,7 +540,9 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
             </Badge>
           </Group>
           <Text size="xs" c="dimmed">
-            {t("Armazena segredos em ~/.agork/vault.enc (Argon2id + AES-256-GCM) sem usar o Keychain do sistema. Os valores são injetados apenas nas variáveis de ambiente do processo e mascarados nos logs.")}
+            {selectedProject
+              ? t("Cofre criptografado exclusivo deste projeto. Os segredos são mascarados nos logs.")
+              : t("Cofre legado compartilhado. Referências existentes continuam usando este cofre.")}
           </Text>
           {vaultError && (
             <Alert color="red" variant="light" withCloseButton onClose={() => setVaultError(null)}>
@@ -639,16 +661,7 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
               {t("Novo ambiente")}
             </Button>
           </Group>
-          <Select
-            label={t("Projeto")}
-            placeholder={t("Selecione um projeto")}
-            value={selectedProject}
-            onChange={setSelectedProject}
-            data={projects.map((p) => ({
-              value: p.root,
-              label: p.appearance?.displayName || p.name,
-            }))}
-          />
+          {!selectedProject && <Text size="sm" c="dimmed">{t("Selecione um projeto para gerenciar ambientes.")}</Text>}
           {envError && (
             <Alert color="red" variant="light" withCloseButton onClose={() => setEnvError(null)}>
               {envError}
@@ -891,8 +904,8 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                 </Paper>
 
                 <Autocomplete
-                  label={t("Contexto Kubernetes padrão (~/.kube/config — opcional)")}
-                  description={t("Ativado automaticamente com `kubectl config use-context` ao trocar de ambiente ou rodar agentes.")}
+                  label={t("Contexto Kubernetes do ambiente (opcional)")}
+                  description={t("O contexto é enviado ao agente em KUBE_CONTEXT. Use a opção --context no kubectl.")}
                   placeholder={t("Selecione ou digite o contexto do cluster")}
                   value={editing.kubeContext ?? ""}
                   onChange={(v) => setEditing({ ...editing, kubeContext: v || null })}
@@ -946,12 +959,13 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
             {editing && (
               <Stack gap="sm">
                 <CloudAccountsEditor
+                  environmentId={editing.id}
                   accounts={editing.cloudAccounts ?? []}
                   onChange={(cloudAccounts) => setEditing({ ...editing, cloudAccounts })}
                   awsProfiles={awsProfiles}
                   doContexts={doContexts}
                   kubeContexts={kubeContexts}
-                  vaultKeys={keys}
+                  vaultKeys={keys.map((key) => selectedProject ? `project:${key}` : key)}
                   onKubeContextsRefresh={() => void kubeListContexts().then(setKubeContexts).catch(() => {})}
                 />
                 <Group justify="flex-end">
@@ -1041,7 +1055,7 @@ export function VaultEnvironmentsSettings({ projects }: Props) {
                   disabled={!newSecretEnvKey.trim() || !newSecretVaultKey.trim()}
                   onClick={() => {
                     const map = parseKeyValueLines(secretBindingsText);
-                    map[newSecretEnvKey.trim()] = newSecretVaultKey.trim();
+                    map[newSecretEnvKey.trim()] = `project:${newSecretVaultKey.trim()}`;
                     setSecretBindingsText(formatKeyValueLines(map));
                     setNewSecretEnvKey("");
                     setNewSecretVaultKey("");

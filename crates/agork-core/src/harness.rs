@@ -518,6 +518,7 @@ fn truncate_output(text: &str, max_chars: usize) -> String {
 pub fn system_instructions(request: &RunRequest) -> String {
     let mut parts = Vec::with_capacity(5);
     parts.push(BASE_HARNESS_PROMPT.to_string());
+    parts.push("Se precisar de uma resposta do usuário para continuar, comece a mensagem final com [PERGUNTAS] e apresente as perguntas necessárias.".to_string());
 
     let project_root = request.working_dir.display();
     if request.allow_local_disk_search {

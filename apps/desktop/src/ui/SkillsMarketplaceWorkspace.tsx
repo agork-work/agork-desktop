@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { LinkExterno } from "./LinkExterno";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActionIcon,
   Alert,
-  Anchor,
   Badge,
   Box,
   Button,
@@ -106,6 +106,8 @@ export function SkillsMarketplaceWorkspace({
   const [installedFilter, setInstalledFilter] = useState("");
 
   const [marketplaceItems, setMarketplaceItems] = useState<MarketplaceSkill[]>([]);
+  const [failedSources, setFailedSources] = useState<string[]>([]);
+  const marketplaceRequest = useRef(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [installSuccess, setInstallSuccess] = useState<{ name: string; path: string } | null>(null);
@@ -159,10 +161,15 @@ export function SkillsMarketplaceWorkspace({
   }, [installedSkills]);
 
   const loadMarketplace = useCallback(async (src: RegistryFilter, q: string) => {
+    const request = ++marketplaceRequest.current;
     setLoading(true);
     setError(null);
+    setFailedSources([]);
     try {
-      const items = await listarMarketplaceSkills(src, q);
+      const report = await listarMarketplaceSkills(src, q);
+      if (request !== marketplaceRequest.current) return;
+      const items = report.items;
+      setFailedSources(report.failedSources);
       const sorted = [...items].sort((a, b) => {
         const starsDiff = (b.githubStars ?? -1) - (a.githubStars ?? -1);
         if (starsDiff !== 0) return starsDiff;
@@ -170,9 +177,9 @@ export function SkillsMarketplaceWorkspace({
       });
       setMarketplaceItems(sorted);
     } catch (failure) {
-      setError(textoDoErro(failure));
+      if (request === marketplaceRequest.current) setError(textoDoErro(failure));
     } finally {
-      setLoading(false);
+      if (request === marketplaceRequest.current) setLoading(false);
     }
   }, [textoDoErro]);
 
@@ -326,6 +333,11 @@ export function SkillsMarketplaceWorkspace({
           mt="sm"
         >
           {error}
+        </Alert>
+      )}
+      {activeTab === "explore" && failedSources.length > 0 && (
+        <Alert color="yellow" variant="light" mx="lg" mt="sm">
+          {t("Não foi possível consultar as fontes: {sources}. Os resultados disponíveis podem estar incompletos.", { sources: failedSources.join(", ") })}
         </Alert>
       )}
 
@@ -509,17 +521,9 @@ export function SkillsMarketplaceWorkspace({
                                 </Text>
                               </Group>
                             )}
-                            <Anchor
-                              href={item.url}
-                              target="_blank"
-                              rel="noreferrer"
-                              aria-label={t("Abrir página de {name}", { name: item.name })}
-                              size="xs"
-                              c="dimmed"
-                              style={{ display: "inline-flex", alignItems: "center", gap: 3 }}
-                            >
+                            <LinkExterno url={item.url} ariaLabel={t("Abrir página de {name}", { name: item.name })}>
                               <IconExternalLink size={12} />
-                            </Anchor>
+                            </LinkExterno>
                           </Group>
 
                           <Group justify="flex-end" gap="xs">

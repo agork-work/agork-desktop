@@ -2,6 +2,228 @@
 
 use super::*;
 
+pub(crate) const WORK_PROFILES_KEY: &str = "settings.work_profiles.v1";
+
+fn project_focus_key(root: &str) -> Result<String, ErroApp> {
+    let path = std::fs::canonicalize(root)
+        .map_err(|e| ErroApp::new("project.invalid_root", e.to_string()))?;
+    if !path.is_dir() {
+        return Err(ErroApp::new("project.invalid_root", "projeto inválido"));
+    }
+    Ok(format!("project.work_profile:{}", path.to_string_lossy()))
+}
+
+#[tauri::command]
+pub fn get_project_work_profile(
+    project_root: String,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, ErroApp> {
+    let key = project_focus_key(&project_root)?;
+    bloquear(&state.store)?.setting(&key).map_err(erro_interno)
+}
+
+#[tauri::command]
+pub fn save_project_work_profile(
+    project_root: String,
+    focus: String,
+    only_if_absent: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<(), ErroApp> {
+    state.ensure_writable_store()?;
+    if !matches!(focus.as_str(), "general" | "devops" | "developer") {
+        return Err(ErroApp::new(
+            "profiles.invalid",
+            "perfil de trabalho inválido",
+        ));
+    }
+    let key = project_focus_key(&project_root)?;
+    let store = bloquear(&state.store)?;
+    if only_if_absent == Some(true) && store.setting(&key).map_err(erro_interno)?.is_some() {
+        return Ok(());
+    }
+    store.set_setting(&key, &focus).map_err(erro_interno)
+}
+
+pub(crate) fn work_profile_for_project(
+    store: &agork_store::Store,
+    root: &str,
+) -> Result<Option<WorkProfileConfig>, ErroApp> {
+    let key = project_focus_key(root)?;
+    let focus = store
+        .setting(&key)
+        .map_err(erro_interno)?
+        .unwrap_or_else(|| "general".into());
+    let Some(raw) = store.setting(WORK_PROFILES_KEY).map_err(erro_interno)? else {
+        return Ok(None);
+    };
+    let profiles: Vec<WorkProfileConfig> = serde_json::from_str(&raw).map_err(erro_interno)?;
+    validate_work_profiles(&profiles)?;
+    Ok(profiles.into_iter().find(|profile| profile.id == focus))
+}
+
+#[cfg(test)]
+mod work_profile_tests {
+    use super::*;
+
+    fn profiles() -> Vec<WorkProfileConfig> {
+        ["general", "devops", "developer"]
+            .into_iter()
+            .map(|id| WorkProfileConfig {
+                id: id.into(),
+                label: id.into(),
+                description: format!("Scope {id}"),
+                skills: vec![format!("{id}-skill")],
+                plugins: vec![],
+                connectors: vec![],
+            })
+            .collect()
+    }
+
+    #[test]
+    fn profiles_validate_and_resolve_per_project_after_persistence() {
+        let temp = tempfile::tempdir().unwrap();
+        let first = temp.path().join("first");
+        let second = temp.path().join("second");
+        std::fs::create_dir(&first).unwrap();
+        std::fs::create_dir(&second).unwrap();
+        let store = agork_store::Store::open(temp.path().join("test.db")).unwrap();
+        let profiles = profiles();
+        validate_work_profiles(&profiles).unwrap();
+        assert!(validate_work_profiles(&profiles[..2]).is_err());
+        store
+            .set_setting(
+                WORK_PROFILES_KEY,
+                &serde_json::to_string(&profiles).unwrap(),
+            )
+            .unwrap();
+        let first = first.to_str().unwrap();
+        let second = second.to_str().unwrap();
+        store
+            .set_setting(&project_focus_key(first).unwrap(), "devops")
+            .unwrap();
+        drop(store);
+        let store = agork_store::Store::open(temp.path().join("test.db")).unwrap();
+        assert_eq!(
+            work_profile_for_project(&store, first)
+                .unwrap()
+                .unwrap()
+                .skills,
+            ["devops-skill"]
+        );
+        assert_eq!(
+            work_profile_for_project(&store, second)
+                .unwrap()
+                .unwrap()
+                .id,
+            "general"
+        );
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkProfileConfig {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub skills: Vec<String>,
+    pub plugins: Vec<String>,
+    pub connectors: Vec<String>,
+}
+
+pub(crate) fn validate_work_profiles(profiles: &[WorkProfileConfig]) -> Result<(), ErroApp> {
+    let ids: std::collections::HashSet<&str> = profiles.iter().map(|p| p.id.as_str()).collect();
+    if profiles.len() != 3
+        || ids != std::collections::HashSet::from(["general", "devops", "developer"])
+    {
+        return Err(ErroApp::new(
+            "profiles.invalid",
+            "informe os perfis General, DevOps e Developer",
+        ));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_work_profiles(
+    state: State<'_, AppState>,
+) -> Result<Option<Vec<WorkProfileConfig>>, ErroApp> {
+    let profiles = bloquear(&state.store)?
+        .setting(WORK_PROFILES_KEY)
+        .map_err(erro_interno)?
+        .map(|raw| serde_json::from_str::<Vec<WorkProfileConfig>>(&raw).map_err(erro_interno))
+        .transpose()?;
+    if let Some(profiles) = &profiles {
+        validate_work_profiles(profiles)?;
+    }
+    Ok(profiles)
+}
+
+#[tauri::command]
+pub fn save_work_profiles(
+    profiles: Vec<WorkProfileConfig>,
+    only_if_absent: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<(), ErroApp> {
+    state.ensure_writable_store()?;
+    validate_work_profiles(&profiles)?;
+    let json = serde_json::to_string(&profiles).map_err(erro_interno)?;
+    let store = bloquear(&state.store)?;
+    if only_if_absent == Some(true)
+        && store
+            .setting(WORK_PROFILES_KEY)
+            .map_err(erro_interno)?
+            .is_some()
+    {
+        return Ok(());
+    }
+    store
+        .set_setting(WORK_PROFILES_KEY, &json)
+        .map_err(erro_interno)
+}
+
+pub(crate) fn project_agent_selection_key(root: &str) -> Result<String, ErroApp> {
+    let path = std::fs::canonicalize(root)
+        .map_err(|e| ErroApp::new("project.invalid_root", e.to_string()))?;
+    if !path.is_dir() {
+        return Err(ErroApp::new("project.invalid_root", "projeto inválido"));
+    }
+    Ok(format!(
+        "project.agent_selection:{}",
+        path.to_string_lossy()
+    ))
+}
+
+#[tauri::command]
+pub fn save_project_agent_selection(
+    project_root: String,
+    agent_ids: Vec<String>,
+    only_if_absent: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<(), ErroApp> {
+    state.ensure_writable_store()?;
+    let key = project_agent_selection_key(&project_root)?;
+    let json = serde_json::to_string(&agent_ids).map_err(erro_interno)?;
+    let store = bloquear(&state.store)?;
+    if only_if_absent == Some(true) && store.setting(&key).map_err(erro_interno)?.is_some() {
+        return Ok(());
+    }
+    store.set_setting(&key, &json).map_err(erro_interno)
+}
+
+#[tauri::command]
+pub fn get_project_agent_selection(
+    project_root: String,
+    state: State<'_, AppState>,
+) -> Result<Option<Vec<String>>, ErroApp> {
+    let key = project_agent_selection_key(&project_root)?;
+    bloquear(&state.store)?
+        .setting(&key)
+        .map_err(erro_interno)?
+        .map(|raw| serde_json::from_str(&raw).map_err(erro_interno))
+        .transpose()
+}
+
 #[tauri::command]
 pub fn save_project_settings(
     state: State<'_, AppState>,

@@ -176,8 +176,10 @@ async fn fetch_github_stars(client: &reqwest::Client, repo: &str) -> Option<u64>
             .and_then(|info| info.stargazers_count),
         _ => None,
     };
-    if let Ok(mut cache) = stars_cache().lock() {
-        cache.insert(repo.to_string(), stars);
+    if stars.is_some() {
+        if let Ok(mut cache) = stars_cache().lock() {
+            cache.insert(repo.to_string(), stars);
+        }
     }
     stars
 }
@@ -186,7 +188,7 @@ async fn fetch_skills_sh(
     client: &reqwest::Client,
     query: Option<&str>,
     limit: usize,
-) -> Vec<MarketplaceSkillDto> {
+) -> Result<Vec<MarketplaceSkillDto>, ()> {
     let resp = match query {
         Some(q) if !q.trim().is_empty() => {
             client
@@ -204,13 +206,13 @@ async fn fetch_skills_sh(
     };
 
     let Ok(resp) = resp else {
-        return Vec::new();
+        return Err(());
     };
     if !resp.status().is_success() {
-        return Vec::new();
+        return Err(());
     }
     let Ok(parsed) = resp.json::<SkillsShListResponse>().await else {
-        return Vec::new();
+        return Err(());
     };
 
     let mut out = Vec::new();
@@ -229,7 +231,7 @@ async fn fetch_skills_sh(
             .next()
             .unwrap_or("community")
             .to_string();
-        let stars = fetch_github_stars(client, &item.source).await;
+        let stars = None;
         let url = if item.source.is_empty() {
             format!("https://skills.sh/{slug}")
         } else {
@@ -257,14 +259,35 @@ async fn fetch_skills_sh(
             official: item.is_official,
         });
     }
-    out
+    // As estrelas são enriquecimento opcional; consulte os repositórios em paralelo.
+    let mut tasks = HashMap::new();
+    for item in &out {
+        if let Some(repo) = &item.repo {
+            tasks.entry(repo.clone()).or_insert_with(|| {
+                let client = client.clone();
+                let repo = repo.clone();
+                tauri::async_runtime::spawn(async move { fetch_github_stars(&client, &repo).await })
+            });
+        }
+    }
+    let mut stars = HashMap::new();
+    for (repo, task) in tasks {
+        stars.insert(repo, task.await.unwrap_or_default());
+    }
+    for item in &mut out {
+        item.github_stars = item
+            .repo
+            .as_ref()
+            .and_then(|repo| stars.get(repo).copied().flatten());
+    }
+    Ok(out)
 }
 
 async fn fetch_clawhub(
     client: &reqwest::Client,
     query: Option<&str>,
     limit: usize,
-) -> Vec<MarketplaceSkillDto> {
+) -> Result<Vec<MarketplaceSkillDto>, ()> {
     match query {
         Some(q) if !q.trim().is_empty() => {
             let Ok(resp) = client
@@ -273,15 +296,15 @@ async fn fetch_clawhub(
                 .send()
                 .await
             else {
-                return Vec::new();
+                return Err(());
             };
             if !resp.status().is_success() {
-                return Vec::new();
+                return Err(());
             }
             let Ok(parsed) = resp.json::<ClawHubSearchResponse>().await else {
-                return Vec::new();
+                return Err(());
             };
-            parsed
+            Ok(parsed
                 .results
                 .into_iter()
                 .take(limit)
@@ -362,7 +385,7 @@ async fn fetch_clawhub(
                         official: false,
                     })
                 })
-                .collect()
+                .collect())
         }
         _ => {
             let Ok(resp) = client
@@ -371,15 +394,15 @@ async fn fetch_clawhub(
                 .send()
                 .await
             else {
-                return Vec::new();
+                return Err(());
             };
             if !resp.status().is_success() {
-                return Vec::new();
+                return Err(());
             }
             let Ok(parsed) = resp.json::<ClawHubListResponse>().await else {
-                return Vec::new();
+                return Err(());
             };
-            parsed
+            Ok(parsed
                 .items
                 .into_iter()
                 .take(limit)
@@ -410,8 +433,37 @@ async fn fetch_clawhub(
                         official: false,
                     })
                 })
-                .collect()
+                .collect())
         }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarketplaceReport {
+    items: Vec<MarketplaceSkillDto>,
+    failed_sources: Vec<String>,
+}
+
+fn marketplace_report(
+    sources: Vec<(&str, Result<Vec<MarketplaceSkillDto>, ()>)>,
+    limit: Option<usize>,
+) -> MarketplaceReport {
+    let mut items = Vec::new();
+    let mut failed_sources = Vec::new();
+    for (source, result) in sources {
+        match result {
+            Ok(found) => items.extend(found),
+            Err(()) => failed_sources.push(source.to_string()),
+        }
+    }
+    items.sort_by_key(|item| std::cmp::Reverse(item.installs));
+    if let Some(limit) = limit {
+        items.truncate(limit);
+    }
+    MarketplaceReport {
+        items,
+        failed_sources,
     }
 }
 
@@ -419,78 +471,42 @@ async fn fetch_clawhub(
 pub async fn list_marketplace_skills(
     source: Option<String>,
     query: Option<String>,
-) -> Result<Vec<MarketplaceSkillDto>, ErroApp> {
+) -> Result<MarketplaceReport, ErroApp> {
     let client = http_client()?;
     let source_filter = source.as_deref().unwrap_or("all");
-    let q_owned = query
+    let query = query
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned);
-    let limit = if q_owned.is_some() { 15 } else { 10 };
-
-    let mut items = Vec::new();
-    let mut failed_sources: Vec<&'static str> = Vec::new();
-
-    match source_filter {
-        "skills.sh" => {
-            let sh = fetch_skills_sh(&client, q_owned.as_deref(), limit).await;
-            if sh.is_empty() && q_owned.is_none() {
-                failed_sources.push("skills.sh");
-            }
-            items.extend(sh);
-        }
-        "clawhub.ai" => {
-            let ch = fetch_clawhub(&client, q_owned.as_deref(), limit).await;
-            if ch.is_empty() && q_owned.is_none() {
-                failed_sources.push("clawhub.ai");
-            }
-            items.extend(ch);
-        }
+        .filter(|q| !q.is_empty())
+        .map(str::to_owned);
+    let limit = if query.is_some() { 15 } else { 10 };
+    let sources = match source_filter {
+        "skills.sh" => vec![(
+            "skills.sh",
+            fetch_skills_sh(&client, query.as_deref(), limit).await,
+        )],
+        "clawhub.ai" => vec![(
+            "clawhub.ai",
+            fetch_clawhub(&client, query.as_deref(), limit).await,
+        )],
         _ => {
-            // Consulta as fontes do marketplace em paralelo (#105).
             let c1 = client.clone();
-            let q1 = q_owned.clone();
-            let sh_task = tauri::async_runtime::spawn(async move {
+            let q1 = query.clone();
+            let sh = tauri::async_runtime::spawn(async move {
                 fetch_skills_sh(&c1, q1.as_deref(), limit).await
             });
-
             let c2 = client.clone();
-            let q2 = q_owned.clone();
-            let ch_task = tauri::async_runtime::spawn(async move {
+            let q2 = query.clone();
+            let ch = tauri::async_runtime::spawn(async move {
                 fetch_clawhub(&c2, q2.as_deref(), limit).await
             });
-
-            let sh = sh_task.await.unwrap_or_default();
-            let ch = ch_task.await.unwrap_or_default();
-
-            if sh.is_empty() && q_owned.is_none() {
-                failed_sources.push("skills.sh");
-            }
-            if ch.is_empty() && q_owned.is_none() {
-                failed_sources.push("clawhub.ai");
-            }
-
-            items.extend(sh);
-            items.extend(ch);
-            items.sort_by_key(|a| std::cmp::Reverse(a.installs));
-            if q_owned.is_none() {
-                items.truncate(10);
-            }
+            vec![
+                ("skills.sh", sh.await.unwrap_or(Err(()))),
+                ("clawhub.ai", ch.await.unwrap_or(Err(()))),
+            ]
         }
-    }
-
-    if items.is_empty() && !failed_sources.is_empty() {
-        return Err(ErroApp::new(
-            "marketplace.source_failed",
-            format!(
-                "Não foi possível carregar skills das fontes: {}.",
-                failed_sources.join(", ")
-            ),
-        ));
-    }
-
-    Ok(items)
+    };
+    Ok(marketplace_report(sources, query.is_none().then_some(10)))
 }
 
 #[tauri::command]
@@ -713,4 +729,42 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn falha_parcial_identifica_fonte_sem_confundir_busca_vazia() {
+        let report = marketplace_report(
+            vec![("skills.sh", Ok(vec![])), ("clawhub.ai", Err(()))],
+            None,
+        );
+        assert!(report.items.is_empty());
+        assert_eq!(report.failed_sources, vec!["clawhub.ai"]);
+    }
+
+    #[test]
+    fn resultado_disponivel_e_preservado_quando_outra_fonte_falha() {
+        let item = MarketplaceSkillDto {
+            id: "id".into(),
+            registry: "skills.sh".into(),
+            name: "skill".into(),
+            slug: "skill".into(),
+            description: String::new(),
+            developer: "dev".into(),
+            repo: None,
+            installs: 10,
+            github_stars: None,
+            url: String::new(),
+            official: false,
+        };
+        let report = marketplace_report(
+            vec![("skills.sh", Ok(vec![item])), ("clawhub.ai", Err(()))],
+            Some(10),
+        );
+        assert_eq!(report.items.len(), 1);
+        assert_eq!(report.failed_sources, vec!["clawhub.ai"]);
+    }
 }

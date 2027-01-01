@@ -6,6 +6,15 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 
 ## [v0.6.0] - 2026-12-31
 
+### Alterações em validação
+- Quality Gate por entrega, histórico na thread, correções limitadas, integração com PR e regras por repositório (#143–#148). A validação visual, em Windows e com GitHub e provedores reais ainda está pendente.
+- Atividades de ferramentas e edições com diffs, respostas ordenadas, links e cartões de PR (#137–#142). A reversão automática de conteúdo redigido fica desabilitada; faltam testes com saídas reais dos provedores.
+- Indicadores de estado de thread, relatório do projeto, foco no assistente de criação, perfis, configurações e cofres por projeto (#73, #77, #78, #81, #136). Referências legadas de segredo iniciadas por `project:` exigem `legacy:`.
+- Histórico de mensagens em SQLite com gravação incremental, detecção de conflitos e diffs sob demanda (#99, #100). A interface ainda carrega todas as páginas de mensagens; a paginação visual sob demanda permanece pendente.
+- Backup e restauração de mensagens, diffs e skills, com opção de exportar credenciais criptografadas por senha (#107). Backups antigos que contêm apenas indicadores não permitem recuperar credenciais.
+- Proteções adicionais para worktrees, execução, conta GitHub, kubeconfig e falhas de atualização ou de banco (#71, #80, #82, #85–#97, #101, #103–#105, #109). A liberação de portas e o comportamento no Windows ainda exigem validação em ambiente compatível.
+- Migração e edição de workflows salvos (#111). A seção de papéis e suas skills legadas permanecem disponíveis enquanto a conversão não for concluída.
+
 ### Corrigido
 - Formulário de novo projeto com uma só rolagem, botões sempre visíveis e fundo igual em todos os temas (#128).
 - Com vários repositórios no projeto, o painel de controle de versão lê branch e histórico do repositório selecionado, não da raiz, e "Criar PR com IA" diz ao agente em qual repositório abrir o PR.

@@ -65,6 +65,6 @@ cargo test --workspace
 
 ## 5. Invariantes Arquiteturais do Agork
 
-- **Independência de provedores**: o Agork não deve depender de proxies externos ou serviços locais de terceiros (como FreeLLMAPI em `127.0.0.1:31415`). Cada provedor OpenAI-compatible conecta diretamente ao seu endpoint HTTPS oficial com chave isolada no cofre criptografado local (`~/.agork/secrets.enc`, AES-256-GCM, chave `openai-compatible:<provider>`).
+- **Independência de provedores**: o Agork não deve depender de proxies externos ou serviços locais de terceiros (como FreeLLMAPI em `127.0.0.1:31415`). Cada provedor OpenAI-compatible conecta diretamente ao seu endpoint HTTPS oficial com chave isolada no armazenamento criptografado local (`~/.agork/secrets.enc`, AES-256-GCM, chave `openai-compatible:<provider>`). A chave de criptografia desse arquivo deriva do usuário e do diretório pessoal. Os segredos de ambientes usam `~/.agork/vault.enc`, protegido por senha mestra.
 - **Persistência em disco**: dados autoritativos do usuário (histórico de chats e conversas de projetos) ficam em `~/.agork/` (ex.: `~/.agork/chat-history.json`, `~/.agork/project-chats/`), garantindo consistência entre desenvolvimento (`tauri dev`) e produção (`Agork.app`).
 - **UI React / Mantine**: respeite `--agork-font-size` (configurado em Settings) e os temas claros/escuros em `apps/desktop/src/ui/themes.css`.

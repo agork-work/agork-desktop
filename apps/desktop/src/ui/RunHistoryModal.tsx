@@ -1,4 +1,4 @@
-import { Alert, Badge, Button, Group, Loader, Modal, Paper, ScrollArea, Stack, Text } from "@mantine/core";
+import { Alert, Badge, Button, Group, Loader, Modal, Paper, ScrollArea, Stack, Switch, Text } from "@mantine/core";
 import { IconRefresh } from "@tabler/icons-react";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
@@ -43,19 +43,21 @@ export function RunHistoryModal({
   const [runs, setRuns] = useState<RunRecordDto[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [allProjects, setAllProjects] = useState(true);
+  const [limit, setLimit] = useState(50);
 
   const loadRuns = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const list = await invoke<RunRecordDto[]>("list_workflow_runs", { limit: 50 });
+      const list = await invoke<RunRecordDto[]>("list_workflow_runs", { limit, allProjects });
       setRuns(list);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [limit, allProjects]);
 
   useEffect(() => {
     if (opened) {
@@ -86,6 +88,11 @@ export function RunHistoryModal({
             {t("Atualizar")}
           </Button>
         </Group>
+        <Switch
+          label={t("Todos os projetos")}
+          checked={allProjects}
+          onChange={(event) => { setLimit(50); setAllProjects(event.currentTarget.checked); }}
+        />
 
         {error && (
           <Alert color="red" variant="light">
@@ -123,6 +130,9 @@ export function RunHistoryModal({
                     <Text size="xs" lineClamp={2}>
                       {run.requestText}
                     </Text>
+                    {allProjects && run.projectRoot && (
+                      <Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>{run.projectRoot}</Text>
+                    )}
                     {run.error && (
                       <Text size="xs" c="red">
                         {run.error}
@@ -138,6 +148,11 @@ export function RunHistoryModal({
               ))}
             </Stack>
           </ScrollArea.Autosize>
+        )}
+        {!error && runs.length >= limit && (
+          <Button variant="light" loading={loading} onClick={() => setLimit((value) => value + 50)}>
+            {t("Carregar mais")}
+          </Button>
         )}
       </Stack>
     </Modal>

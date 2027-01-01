@@ -27,6 +27,9 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::erro::{erro_das_pendencias, ErroApp};
 use crate::state::AppState;
 
+#[path = "run_snapshots.rs"]
+pub(crate) mod run_snapshots;
+
 /// Evento com progresso, aprovação pendente e fim da execução.
 pub const EVENTO_EXECUCAO: &str = "run-event";
 
@@ -73,6 +76,8 @@ pub enum RunEvent {
         input: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         output: Option<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        edits: Vec<agork_core::FileEdit>,
     },
     Usage {
         #[serde(rename = "inputTokens")]
@@ -239,6 +244,9 @@ fn envelopar(
     fields.insert("runId".into(), run_id.into());
     fields.insert("threadId".into(), thread_id.into());
     fields.insert("sequence".into(), sequence.into());
+    if crate::quality_fix::is_fix_run(run_id) {
+        fields.insert("qualityFix".into(), true.into());
+    }
     if let Some(node) = node_id {
         fields.insert("nodeId".into(), node.into());
     }
@@ -249,10 +257,14 @@ fn envelopar(
 #[serde(rename_all = "camelCase")]
 pub struct FileChange {
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<String>,
     pub original: Option<String>,
     pub updated: Option<String>,
     pub additions: usize,
     pub deletions: usize,
+    #[serde(default)]
+    pub redacted: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -287,11 +299,18 @@ pub struct RunSession {
     pending_approval_id: Arc<std::sync::Mutex<Option<String>>>,
 }
 
+pub(crate) fn cancelar_execucao_por_id(runs: &HashMap<String, RunSession>, id: &str) {
+    if let Some(session) = runs.get(id) {
+        session.cancelar();
+    }
+}
+
 pub struct RunConfig {
     pub pedido: String,
     pub workflow: Workflow,
     pub agentes: Vec<Agent>,
     pub pasta_de_trabalho: PathBuf,
+    pub worktree_root: Option<PathBuf>,
     pub thread_id: String,
     pub run_id: String,
     pub mcp_servers: Vec<McpServerConfig>,
@@ -410,10 +429,31 @@ const MAX_PARALLEL_SUBAGENTS: usize = 3;
 
 static SUBAGENT_RUN_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+fn criar_worktree_subagente(
+    root: &std::path::Path,
+    temp: &std::path::Path,
+) -> Result<PathBuf, String> {
+    let path = temp.join(format!("agork-wt-{}", uuid::Uuid::new_v4()));
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["worktree", "add", "--detach"])
+        .arg(&path)
+        .arg("HEAD")
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    Ok(path)
+}
+
 struct AgorkSubagentDelegate {
     app: AppHandle,
     agentes: Vec<Agent>,
     parent_map: HashMap<String, String>,
+    chat_delegation: bool,
+    ancestors: Vec<String>,
     working_dir: PathBuf,
     mcp_servers: Vec<McpServerConfig>,
     resolved_env: crate::vault_env::ResolvedRunEnvironment,
@@ -421,6 +461,28 @@ struct AgorkSubagentDelegate {
     subagent_cancels: Arc<std::sync::Mutex<HashMap<String, Arc<AtomicBool>>>>,
     event_context: EventContext,
     depth: usize,
+}
+
+fn delegation_candidate(
+    parent: &str,
+    child: &str,
+    parent_map: &HashMap<String, String>,
+    chat: bool,
+    ancestors: &[String],
+) -> bool {
+    parent != child
+        && !ancestors.iter().any(|ancestor| ancestor == child)
+        && (chat || parent_map.get(child).is_some_and(|id| id == parent))
+}
+
+fn subagent_environment_allowed(raw: Option<&str>, active: Option<&str>) -> bool {
+    let Some(raw) = raw.filter(|value| !value.trim().is_empty()) else {
+        return true;
+    };
+    let Ok(allowed) = serde_json::from_str::<Vec<String>>(raw) else {
+        return false;
+    };
+    allowed.is_empty() || active.is_some_and(|id| allowed.iter().any(|allowed_id| allowed_id == id))
 }
 
 impl std::fmt::Debug for AgorkSubagentDelegate {
@@ -433,6 +495,17 @@ impl std::fmt::Debug for AgorkSubagentDelegate {
 }
 
 impl AgorkSubagentDelegate {
+    fn is_candidate(&self, parent: &Agent, child: &Agent) -> bool {
+        child.is_complete()
+            && delegation_candidate(
+                &parent.id.0,
+                &child.id.0,
+                &self.parent_map,
+                self.chat_delegation,
+                &self.ancestors,
+            )
+    }
+
     fn resolve_parent(&self, parent_role_or_name: &str) -> Option<&Agent> {
         let extracted_name = parent_role_or_name
             .strip_prefix("Seu nome é ")
@@ -446,18 +519,25 @@ impl AgorkSubagentDelegate {
     }
 
     fn is_subagent_allowed(&self, parent: &Agent, child: &Agent) -> bool {
-        let raw_rules = self
-            .app
-            .state::<AppState>()
-            .store
-            .lock()
-            .ok()
-            .and_then(|store| {
-                store
-                    .setting(&format!("agent.permissions.{}", parent.id.0))
-                    .ok()
-                    .flatten()
-            });
+        let state = self.app.state::<AppState>();
+        let Ok(store) = state.store.lock() else {
+            return false;
+        };
+        let Ok(allowed_envs) = store.setting(&format!("agent.allowed_envs.{}", child.id.0)) else {
+            return false;
+        };
+        if !subagent_environment_allowed(
+            allowed_envs.as_deref(),
+            self.resolved_env
+                .env_vars
+                .get("AGORK_ENV_ID")
+                .map(String::as_str),
+        ) {
+            return false;
+        }
+        let Ok(raw_rules) = store.setting(&format!("agent.permissions.{}", parent.id.0)) else {
+            return false;
+        };
         let Some(raw) = raw_rules.filter(|s| !s.trim().is_empty()) else {
             return true;
         };
@@ -483,34 +563,39 @@ impl AgorkSubagentDelegate {
         parent_role_or_name: &str,
         item: &SubagentTaskRequest,
     ) -> Result<String, RunError> {
-        let wt_id = SUBAGENT_RUN_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let unique = uuid::Uuid::new_v4().simple().to_string();
-        let wt_path = std::env::temp_dir().join(format!("agork-wt-{wt_id}-{}", &unique[..8]));
-        let create_out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&self.working_dir)
-            .args(["worktree", "add", "--detach"])
-            .arg(&wt_path)
-            .arg("HEAD")
-            .output();
+        let wt_path = criar_worktree_subagente(&self.working_dir, &std::env::temp_dir()).map_err(
+            |reason| {
+                // Nunca executa na pasta principal sem isolamento quando a worktree falha (#90).
+                RunError::Failed {
+                    code: None,
+                    stderr: format!(
+                        "Não foi possível criar worktree isolada para o subagente '{}': {}",
+                        item.agent_ref,
+                        if reason.is_empty() {
+                            "erro desconhecido ao criar worktree Git".to_string()
+                        } else {
+                            reason
+                        }
+                    ),
+                }
+            },
+        )?;
 
-        let created = create_out.as_ref().is_ok_and(|out| out.status.success());
-        if !created {
-            let reason = match create_out {
-                Ok(out) => String::from_utf8_lossy(&out.stderr).trim().to_string(),
-                Err(err) => err.to_string(),
-            };
-            // Nunca executa na pasta principal sem isolamento quando a worktree falha (#90).
-            return Err(RunError::Failed {
+        let initial_head = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&wt_path)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .map_err(|error| RunError::Failed {
                 code: None,
+                stderr: format!("Worktree preservada em `{}`. {error}", wt_path.display()),
+            })?;
+        if !initial_head.status.success() {
+            return Err(RunError::Failed {
+                code: initial_head.status.code(),
                 stderr: format!(
-                    "Não foi possível criar worktree isolada para o subagente '{}': {}",
-                    item.agent_ref,
-                    if reason.is_empty() {
-                        "erro desconhecido ao criar worktree Git".to_string()
-                    } else {
-                        reason
-                    }
+                    "Worktree preservada em `{}`. Não foi possível consultar HEAD.",
+                    wt_path.display()
                 ),
             });
         }
@@ -519,6 +604,8 @@ impl AgorkSubagentDelegate {
             app: self.app.clone(),
             agentes: self.agentes.clone(),
             parent_map: self.parent_map.clone(),
+            chat_delegation: self.chat_delegation,
+            ancestors: self.ancestors.clone(),
             working_dir: wt_path.clone(),
             mcp_servers: self.mcp_servers.clone(),
             resolved_env: self.resolved_env.clone(),
@@ -539,19 +626,58 @@ impl AgorkSubagentDelegate {
         let status_out = std::process::Command::new("git")
             .arg("-C")
             .arg(&wt_path)
-            .args(["status", "--porcelain"])
+            .args([
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+                "--ignored",
+            ])
             .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .unwrap_or_default();
+            .map_err(|error| RunError::Failed {
+                code: None,
+                stderr: format!(
+                    "Worktree preservada em `{}`. Falha ao consultar status: {error}",
+                    wt_path.display()
+                ),
+            })?;
+        if !status_out.status.success() {
+            return Err(RunError::Failed {
+                code: status_out.status.code(),
+                stderr: format!(
+                    "Worktree preservada em `{}`. Falha ao consultar status: {}",
+                    wt_path.display(),
+                    String::from_utf8_lossy(&status_out.stderr)
+                ),
+            });
+        }
+        let status_out = String::from_utf8_lossy(&status_out.stdout)
+            .trim()
+            .to_owned();
 
-        if status_out.is_empty() {
-            let _ = std::process::Command::new("git")
+        let current_head = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&wt_path)
+            .args(["rev-parse", "HEAD"])
+            .output();
+        let same_head = current_head
+            .as_ref()
+            .is_ok_and(|output| output.status.success() && output.stdout == initial_head.stdout);
+        if status_out.is_empty() && same_head {
+            let removed = std::process::Command::new("git")
                 .arg("-C")
                 .arg(&self.working_dir)
-                .args(["worktree", "remove", "--force"])
+                .args(["worktree", "remove"])
                 .arg(&wt_path)
                 .output();
+            if !removed.as_ref().is_ok_and(|output| output.status.success()) {
+                return Err(RunError::Failed {
+                    code: None,
+                    stderr: format!(
+                        "Não foi possível remover a worktree preservada em `{}`.",
+                        wt_path.display()
+                    ),
+                });
+            }
             return result;
         }
 
@@ -599,10 +725,7 @@ impl AgorkSubagentDelegate {
             .agentes
             .iter()
             .filter(|child| {
-                self.parent_map
-                    .get(&child.id.0)
-                    .is_some_and(|pid| pid == &parent.id.0)
-                    && self.is_subagent_allowed(parent, child)
+                self.is_candidate(parent, child) && self.is_subagent_allowed(parent, child)
             })
             .collect();
         let Some(target) = children.iter().copied().find(|child| {
@@ -714,6 +837,12 @@ impl AgorkSubagentDelegate {
             app: self.app.clone(),
             agentes: self.agentes.clone(),
             parent_map: self.parent_map.clone(),
+            chat_delegation: self.chat_delegation,
+            ancestors: {
+                let mut ancestors = self.ancestors.clone();
+                ancestors.push(parent.id.0.clone());
+                ancestors
+            },
             working_dir: self.working_dir.clone(),
             mcp_servers: self.mcp_servers.clone(),
             resolved_env: self.resolved_env.clone(),
@@ -755,6 +884,7 @@ impl AgorkSubagentDelegate {
                     status: None,
                     input: None,
                     output: None,
+                    edits: Vec::new(),
                 },
                 None,
             ),
@@ -765,6 +895,7 @@ impl AgorkSubagentDelegate {
                 status,
                 input,
                 output,
+                edits,
             } => self.event_context.emitir(
                 &self.app,
                 RunEvent::ToolUse {
@@ -774,6 +905,7 @@ impl AgorkSubagentDelegate {
                     status: Some(status.as_str()),
                     input,
                     output,
+                    edits,
                 },
                 None,
             ),
@@ -898,10 +1030,7 @@ impl SubagentDelegate for AgorkSubagentDelegate {
         self.agentes
             .iter()
             .filter(|child| {
-                self.parent_map
-                    .get(&child.id.0)
-                    .is_some_and(|pid| pid == &parent.id.0)
-                    && self.is_subagent_allowed(parent, child)
+                self.is_candidate(parent, child) && self.is_subagent_allowed(parent, child)
             })
             .map(|child| SubagentSpec {
                 id: child.id.0.clone(),
@@ -1156,6 +1285,7 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
         workflow,
         agentes,
         pasta_de_trabalho,
+        worktree_root,
         thread_id,
         run_id,
         mcp_servers,
@@ -1227,9 +1357,63 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
                 },
                 None,
             );
+            crate::quality_fix::notify_fix_finished(
+                &event_context.run_id,
+                StatusFinal::Failed,
+                &[],
+                0,
+                0,
+                Some("Falha ao registrar a execução.".into()),
+            );
             return;
         }
-        let before = snapshot_files(&pasta_de_trabalho);
+        // Execuções na mesma árvore aguardam a anterior terminar. Assim, cada captura parte
+        // do estado deixado pela execução precedente, inclusive alterações já existentes.
+        let _workspace =
+            match run_snapshots::WorkspaceLease::acquire(&pasta_de_trabalho, &cancelar_flag) {
+                Ok(Some(lease)) => lease,
+                result => {
+                    let error = result
+                        .err()
+                        .map(|message| ErroApp::new("run.workspace_failed", message));
+                    let cancelled = error.is_none();
+                    registro.status = if cancelled { "cancelled" } else { "failed" }.into();
+                    registro.finished_at = Some(started_at);
+                    let _ = salvar_registro_run(&app, &registro);
+                    if let Ok(mut runs) = app.state::<AppState>().runs.lock() {
+                        runs.remove(&event_context.run_id);
+                    }
+                    event_context.emitir(
+                        &app,
+                        RunEvent::Done {
+                            status: if cancelled {
+                                StatusFinal::Cancelled
+                            } else {
+                                StatusFinal::Failed
+                            },
+                            error,
+                            warnings: Vec::new(),
+                            text: String::new(),
+                            changes: Vec::new(),
+                        },
+                        None,
+                    );
+                    crate::quality_fix::notify_fix_finished(
+                        &event_context.run_id,
+                        if cancelled {
+                            StatusFinal::Cancelled
+                        } else {
+                            StatusFinal::Failed
+                        },
+                        &[],
+                        0,
+                        0,
+                        None,
+                    );
+                    return;
+                }
+            };
+        let before = run_snapshots::capture(&pasta_de_trabalho);
         let todos_agentes: Vec<Agent> = app
             .state::<AppState>()
             .store
@@ -1262,6 +1446,8 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
             app: app.clone(),
             agentes: todos_agentes,
             parent_map,
+            chat_delegation: workflow.nodes.iter().any(|node| node.id.0 == "chat-agent"),
+            ancestors: Vec::new(),
             working_dir: pasta_de_trabalho.clone(),
             mcp_servers: mcp_servers.clone(),
             resolved_env: resolved_env.clone(),
@@ -1408,6 +1594,7 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
                         status: None,
                         input: None,
                         output: None,
+                        edits: Vec::new(),
                     },
                     None,
                 ),
@@ -1418,6 +1605,7 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
                     status,
                     input,
                     output,
+                    edits,
                 }) => event_context.emitir(
                     &app,
                     RunEvent::ToolUse {
@@ -1427,6 +1615,7 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
                         status: Some(status.as_str()),
                         input: input.clone(),
                         output: output.clone(),
+                        edits: edits.clone(),
                     },
                     None,
                 ),
@@ -1497,6 +1686,8 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
                 (tool, modelo, entrada, saida)
             })
             .collect();
+        let fix_input = totais_de_uso.iter().map(|(_, _, input, _)| *input).sum();
+        let fix_output = totais_de_uso.iter().map(|(_, _, _, output)| *output).sum();
         crate::cloud::enviar_uso_da_execucao(
             app.clone(),
             event_context.run_id.clone(),
@@ -1529,7 +1720,22 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
             changes, warnings, ..
         } = &mut fim
         {
-            *changes = comparar_arquivos(before, snapshot_files(&pasta_de_trabalho));
+            match before.and_then(run_snapshots::finish) {
+                Ok((antes, depois)) => {
+                    *changes = comparar_arquivos(antes, depois);
+                    for change in changes.iter_mut() {
+                        proteger_alteracao_sensivel(change, &resolved_env.secret_values);
+                    }
+                    if let Some(root) = &worktree_root {
+                        for change in changes {
+                            change.workspace_root = Some(root.to_string_lossy().into_owned());
+                        }
+                    }
+                }
+                Err(error) => warnings.push(format!(
+                    "Não foi possível registrar as alterações desta execução: {error}"
+                )),
+            }
             if falha_persistencia_final {
                 warnings.push(
                     "O resultado terminou, mas não foi possível salvá-lo no histórico local."
@@ -1548,7 +1754,30 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
         if let Ok(mut runs) = app.state::<AppState>().runs.lock() {
             runs.remove(&event_context.run_id);
         }
+        let fix_result = match &fim {
+            RunEvent::Done {
+                status,
+                changes,
+                error,
+                ..
+            } => Some((
+                *status,
+                changes.clone(),
+                error.as_ref().map(ToString::to_string),
+            )),
+            _ => None,
+        };
         event_context.emitir(&app, fim, None);
+        if let Some((status, changes, error)) = fix_result {
+            crate::quality_fix::notify_fix_finished(
+                &event_context.run_id,
+                status,
+                &changes,
+                fix_input,
+                fix_output,
+                error,
+            );
+        }
     });
 
     sessao
@@ -1558,89 +1787,6 @@ fn salvar_registro_run(app: &AppHandle, registro: &agork_store::RunRecord) -> Re
     let state = app.state::<AppState>();
     let store = state.store.lock().map_err(|_| ())?;
     store.save_run(registro).map_err(|_| ())
-}
-
-/// Em repositórios Git, lê apenas os arquivos alterados/untracked via `git status` (respeitando
-/// `.gitignore`). Em pastas sem Git, faz a leitura completa como fallback (#101).
-fn snapshot_git_dirty_files(root: &PathBuf) -> Option<BTreeMap<String, String>> {
-    if !root.join(".git").exists() {
-        return None;
-    }
-    let out = std::process::Command::new("git")
-        .args(["status", "--porcelain", "-z", "-uall"])
-        .current_dir(root)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let mut result = BTreeMap::new();
-    let bytes = out.stdout;
-    let mut entries = bytes.split(|&b| b == 0).filter(|s| !s.is_empty());
-    while let Some(entry) = entries.next() {
-        if entry.len() < 4 {
-            continue;
-        }
-        let status = &entry[..2];
-        // Em renames/copies (`R`/`C`), o formato `-z` traz o caminho destino seguido do original.
-        let rel_bytes = &entry[3..];
-        if status[0] == b'R' || status[0] == b'C' {
-            let _ = entries.next();
-        }
-        let rel = String::from_utf8_lossy(rel_bytes).replace('\\', "/");
-        if rel.is_empty() {
-            continue;
-        }
-        let full = root.join(&rel);
-        if let Ok(meta) = fs::metadata(&full) {
-            if meta.is_file() && meta.len() <= 1_000_000 {
-                if let Ok(contents) = fs::read_to_string(&full) {
-                    result.insert(rel, contents);
-                }
-            }
-        }
-    }
-    Some(result)
-}
-
-fn snapshot_files(root: &PathBuf) -> BTreeMap<String, String> {
-    if let Some(git_snapshot) = snapshot_git_dirty_files(root) {
-        return git_snapshot;
-    }
-    fn visit(root: &PathBuf, folder: &PathBuf, result: &mut BTreeMap<String, String>) {
-        let Ok(entries) = fs::read_dir(folder) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if matches!(
-                name.as_str(),
-                ".git" | ".agork" | "node_modules" | "target" | "dist"
-            ) {
-                continue;
-            }
-            let Ok(file_type) = entry.file_type() else {
-                continue;
-            };
-            if file_type.is_symlink() {
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else { continue };
-            if meta.is_dir() {
-                visit(root, &path, result);
-            } else if meta.is_file() && meta.len() <= 1_000_000 {
-                if let Ok(contents) = fs::read_to_string(&path) {
-                    if let Ok(relative) = path.strip_prefix(root) {
-                        result.insert(relative.to_string_lossy().replace('\\', "/"), contents);
-                    }
-                }
-            }
-        }
-    }
-    let mut result = BTreeMap::new();
-    visit(root, root, &mut result);
-    result
 }
 
 fn comparar_arquivos(
@@ -1656,38 +1802,57 @@ fn comparar_arquivos(
             if original == updated {
                 return None;
             }
-            let old_lines: Vec<_> = original.as_deref().unwrap_or_default().lines().collect();
-            let new_lines: Vec<_> = updated.as_deref().unwrap_or_default().lines().collect();
-            let mut prefix = 0;
-            while prefix < old_lines.len().min(new_lines.len())
-                && old_lines[prefix] == new_lines[prefix]
-            {
-                prefix += 1;
-            }
-            let mut suffix = 0;
-            while suffix
-                < old_lines
-                    .len()
-                    .saturating_sub(prefix)
-                    .min(new_lines.len().saturating_sub(prefix))
-                && old_lines[old_lines.len() - 1 - suffix]
-                    == new_lines[new_lines.len() - 1 - suffix]
-            {
-                suffix += 1;
-            }
-            let additions = new_lines.len() - prefix - suffix;
-            let deletions = old_lines.len() - prefix - suffix;
-            drop(old_lines);
-            drop(new_lines);
+            let (additions, deletions) = agork_core::diff_patch::count_line_changes(
+                original.as_deref().unwrap_or_default(),
+                updated.as_deref().unwrap_or_default(),
+            );
             Some(FileChange {
                 path,
+                workspace_root: None,
                 original,
                 updated,
                 additions,
                 deletions,
+                redacted: false,
             })
         })
         .collect()
+}
+
+fn proteger_alteracao_sensivel(change: &mut FileChange, secrets: &[String]) {
+    let name = change
+        .path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let env = name == ".env" || name.starts_with(".env.");
+    for text in [&mut change.original, &mut change.updated]
+        .into_iter()
+        .flatten()
+    {
+        let mut clean = text.clone();
+        if env {
+            clean = clean
+                .lines()
+                .filter_map(|line| {
+                    let (key, _) = line.trim_start().split_once('=')?;
+                    let key = key.strip_prefix("export ").unwrap_or(key).trim();
+                    (!key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+                        .then(|| format!("{key}=***"))
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            change.redacted = true;
+        } else {
+            for secret in secrets.iter().filter(|s| !s.is_empty()) {
+                clean = clean.replace(secret, "***");
+            }
+            clean = agork_adapters::tool_sanitize::redact_common_secrets(&clean);
+            change.redacted |= clean != *text;
+        }
+        *text = clean;
+    }
 }
 
 /// Agente de um nó do workflow montado pela interface: `agente-<n>` no fluxo sequencial,
@@ -1814,6 +1979,69 @@ fn erro_da_execucao(erro: &EngineError, agentes: &[Agent]) -> ErroApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conversa_oferece_agentes_sem_alterar_relacoes_do_workflow() {
+        let parents = HashMap::from([("filho".to_string(), "pai".to_string())]);
+        assert!(delegation_candidate("pai", "livre", &parents, true, &[]));
+        assert!(!delegation_candidate("pai", "livre", &parents, false, &[]));
+        assert!(delegation_candidate("pai", "filho", &parents, false, &[]));
+        assert!(!delegation_candidate("pai", "pai", &parents, true, &[]));
+        assert!(!delegation_candidate(
+            "filho",
+            "pai",
+            &parents,
+            true,
+            &["pai".into()]
+        ));
+        assert!(subagent_environment_allowed(
+            Some(r#"["dev"]"#),
+            Some("dev")
+        ));
+        assert!(!subagent_environment_allowed(
+            Some(r#"["prod"]"#),
+            Some("dev")
+        ));
+        assert!(!subagent_environment_allowed(Some(r#"["prod"]"#), None));
+        assert!(!subagent_environment_allowed(Some("inválido"), Some("dev")));
+        assert!(subagent_environment_allowed(None, None));
+    }
+
+    #[test]
+    fn conta_edicoes_distantes_sem_incluir_linhas_iguais() {
+        let old: Vec<_> = (0..200).map(|i| format!("linha {i}")).collect();
+        let mut new = old.clone();
+        new[4] = "nova 4".into();
+        new[189] = "nova 189".into();
+        let changes = comparar_arquivos(
+            [("a.rs".into(), old.join("\n"))].into(),
+            [("a.rs".into(), new.join("\n"))].into(),
+        );
+        assert_eq!((changes[0].additions, changes[0].deletions), (2, 2));
+    }
+
+    #[test]
+    fn historico_oculta_valores_env_e_segredos_conhecidos() {
+        let mut change = FileChange {
+            path: ".env".into(),
+            workspace_root: None,
+            original: Some("TOKEN=valor-antigo\n# comentario secreto".into()),
+            updated: Some("TOKEN=valor-novo".into()),
+            additions: 1,
+            deletions: 1,
+            redacted: false,
+        };
+        proteger_alteracao_sensivel(&mut change, &[]);
+        assert!(change.redacted);
+        assert_eq!(change.original.as_deref(), Some("TOKEN=***"));
+        assert_eq!(change.updated.as_deref(), Some("TOKEN=***"));
+        change.path = "config.txt".into();
+        change.updated = Some("valor privado aqui".into());
+        change.redacted = false;
+        proteger_alteracao_sensivel(&mut change, &["valor privado".into()]);
+        assert!(change.redacted);
+        assert_eq!(change.updated.as_deref(), Some("*** aqui"));
+    }
     use agork_core::RunError;
 
     fn resultado(outcome: RunState, warnings: Vec<String>) -> WorkflowRun {
@@ -1843,6 +2071,80 @@ mod tests {
         assert_eq!(payload["threadId"], "thread-1");
         assert_eq!(payload["sequence"], 7);
         assert_eq!(payload["nodeId"], "node-2");
+    }
+
+    #[test]
+    fn worktrees_de_subagentes_sao_unicas_e_falhas_nao_usam_raiz() {
+        let temp = std::env::temp_dir().join(format!("agork-wt-test-{}", uuid::Uuid::new_v4()));
+        let repo = temp.join("repo");
+        std::fs::create_dir_all(&repo).expect("cria pasta temporária");
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+                .args(args)
+                .output()
+                .expect("git")
+        };
+        assert!(git(&["init"]).status.success());
+        let tree = git(&["write-tree"]);
+        assert!(tree.status.success());
+        let tree = String::from_utf8(tree.stdout).expect("árvore");
+        let commit = git(&["commit-tree", tree.trim(), "-m", "fixture"]);
+        assert!(commit.status.success());
+        let commit = String::from_utf8(commit.stdout).expect("commit");
+        assert!(git(&["update-ref", "HEAD", commit.trim()]).status.success());
+        let first = criar_worktree_subagente(&repo, &temp).expect("primeira");
+        let second = criar_worktree_subagente(&repo, &temp).expect("segunda");
+        assert_ne!(first, second);
+        assert_ne!(first, repo);
+        assert_eq!(
+            run_snapshots::registered_worktree(&repo, &first).expect("registrada"),
+            first.canonicalize().expect("canônica")
+        );
+        assert!(run_snapshots::registered_worktree(&repo, &temp).is_err());
+        let snapshot = run_snapshots::capture(&first).expect("captura worktree");
+        std::fs::write(first.join("arquivo.txt"), "isolado").expect("edita worktree");
+        let (_, after) = run_snapshots::finish(snapshot).expect("diff da worktree");
+        assert_eq!(
+            after.get("arquivo.txt").map(String::as_str),
+            Some("isolado")
+        );
+        assert!(!repo.join("arquivo.txt").exists());
+        std::fs::remove_file(first.join("arquivo.txt")).expect("limpa fixture");
+        assert!(criar_worktree_subagente(&temp.join("inexistente"), &temp).is_err());
+        for path in [&first, &second] {
+            assert!(
+                git(&["worktree", "remove", path.to_str().expect("caminho")])
+                    .status
+                    .success()
+            );
+        }
+        std::fs::remove_dir_all(temp).expect("limpa fixture");
+    }
+
+    #[test]
+    fn cancelar_por_id_preserva_outra_execucao() {
+        let session = || {
+            let (decisoes, _) = mpsc::channel();
+            RunSession {
+                decisoes,
+                cancelar_flag: Arc::new(AtomicBool::new(false)),
+                subagent_cancels: Arc::new(std::sync::Mutex::new(HashMap::new())),
+                esperando: Arc::new(AtomicBool::new(false)),
+                pending_approval_id: Arc::new(std::sync::Mutex::new(None)),
+            }
+        };
+        let runs = HashMap::from([("a".into(), session()), ("b".into(), session())]);
+        cancelar_execucao_por_id(&runs, "a");
+        assert!(runs["a"].cancelar_flag.load(Ordering::SeqCst));
+        assert!(!runs["b"].cancelar_flag.load(Ordering::SeqCst));
+        cancelar_execucao_por_id(&runs, "inexistente");
+        assert!(!runs["b"].cancelar_flag.load(Ordering::SeqCst));
     }
 
     #[test]

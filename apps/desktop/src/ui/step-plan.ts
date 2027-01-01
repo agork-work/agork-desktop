@@ -21,6 +21,7 @@ export interface StepPlanExecution {
   stepThreadIds: Record<string, string>;
   completedStepIds: string[];
   changedFiles: string[];
+  qualityBlockedGateId?: string;
 }
 
 /**

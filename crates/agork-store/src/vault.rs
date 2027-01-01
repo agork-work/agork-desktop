@@ -384,3 +384,78 @@ mod tests {
         assert!(reopened.list_keys().expect("keys").is_empty());
     }
 }
+
+/// Criptografa conteúdo portátil de backup com uma senha fornecida pelo usuário.
+pub fn selar_backup(conteudo: &[u8], senha: &str) -> Result<Vec<u8>, VaultError> {
+    if senha.is_empty() {
+        return Err(VaultError::EmptyPassword);
+    }
+    let mut salt = [0u8; SALT_LEN];
+    let mut nonce = [0u8; NONCE_LEN];
+    rand::thread_rng().fill_bytes(&mut salt);
+    rand::thread_rng().fill_bytes(&mut nonce);
+    let mut key = derive_key(senha, &salt)?;
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key));
+    let ciphertext = cipher
+        .encrypt(Nonce::from_slice(&nonce), conteudo)
+        .map_err(|e| VaultError::Crypto(e.to_string()));
+    key.zeroize();
+    let file = VaultFile {
+        version: VAULT_VERSION,
+        salt_b64: B64.encode(salt),
+        nonce_b64: B64.encode(nonce),
+        ciphertext_b64: B64.encode(ciphertext?),
+    };
+    serde_json::to_vec(&file).map_err(|e| VaultError::Serialization(e.to_string()))
+}
+
+/// Abre conteúdo portátil autenticado. A memória decifrada é apagada ao ser liberada.
+pub fn abrir_backup(
+    conteudo: &[u8],
+    senha: &str,
+) -> Result<zeroize::Zeroizing<Vec<u8>>, VaultError> {
+    let file: VaultFile =
+        serde_json::from_slice(conteudo).map_err(|e| VaultError::Serialization(e.to_string()))?;
+    if file.version != VAULT_VERSION {
+        return Err(VaultError::Serialization(
+            "versão de backup não suportada".into(),
+        ));
+    }
+    let salt: [u8; SALT_LEN] = B64
+        .decode(file.salt_b64)
+        .map_err(|_| VaultError::InvalidPassword)?
+        .try_into()
+        .map_err(|_| VaultError::InvalidPassword)?;
+    let nonce: [u8; NONCE_LEN] = B64
+        .decode(file.nonce_b64)
+        .map_err(|_| VaultError::InvalidPassword)?
+        .try_into()
+        .map_err(|_| VaultError::InvalidPassword)?;
+    let ciphertext = B64
+        .decode(file.ciphertext_b64)
+        .map_err(|_| VaultError::InvalidPassword)?;
+    let mut key = derive_key(senha, &salt)?;
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&key));
+    let plaintext = cipher
+        .decrypt(Nonce::from_slice(&nonce), ciphertext.as_ref())
+        .map_err(|_| VaultError::InvalidPassword);
+    key.zeroize();
+    plaintext.map(zeroize::Zeroizing::new)
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+
+    #[test]
+    fn backup_portatil_exige_senha_e_autentica_conteudo() {
+        let encrypted = selar_backup(b"credenciais de teste", "senha forte").unwrap();
+        assert!(!encrypted.windows(20).any(|w| w == b"credenciais de teste"));
+        assert!(abrir_backup(&encrypted, "senha errada").is_err());
+        assert_eq!(
+            &*abrir_backup(&encrypted, "senha forte").unwrap(),
+            b"credenciais de teste"
+        );
+        assert!(selar_backup(b"teste", "").is_err());
+    }
+}

@@ -74,7 +74,13 @@ impl AgentRunner for AntigravityRunner {
             },
         )?;
 
-        finalizar(acumulador, resultado)
+        let mut outcome = finalizar(acumulador, resultado)?;
+        // O stream observado do agy não fornece um ciclo de vida de ferramentas
+        // confirmado. A captura real neste ambiente também não pôde iniciar o servidor local.
+        let aviso = "\n\nEste provedor não informa as ferramentas usadas.";
+        on_event(AgentEvent::Text(aviso.to_owned()));
+        outcome.final_text.push_str(aviso);
+        Ok(outcome)
     }
 }
 

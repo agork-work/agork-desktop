@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Box, Combobox, Group, Loader, ScrollArea, Text, UnstyledButton, useCombobox } from "@mantine/core";
-import { IconCheck, IconPin, IconPinnedFilled, IconPlus, IconSelector, IconSettings, IconTrash } from "@tabler/icons-react";
+import { IconCheck, IconPin, IconPinnedFilled, IconPlus, IconSelector, IconTrash } from "@tabler/icons-react";
 import type { ProjectInfo } from "../api/types";
 import { useConfirmar } from "./Confirmacao";
 import { useT } from "./i18n";
@@ -19,7 +19,6 @@ interface Props {
   onSelecionar: (projeto: ProjectInfo) => void;
   onNovo: () => void;
   onAlternarPin: (root: string) => void;
-  onEditar?: (projeto: ProjectInfo) => void;
   onExcluir: (projeto: ProjectInfo) => void;
 }
 
@@ -41,7 +40,7 @@ function Aviso({ tipo }: { tipo?: AvisoDoProjeto }) {
   );
 }
 
-export function SeletorProjeto({ projetos, projetoAtual, fixados, avisos, onSelecionar, onNovo, onAlternarPin, onEditar, onExcluir }: Props) {
+export function SeletorProjeto({ projetos, projetoAtual, fixados, avisos, onSelecionar, onNovo, onAlternarPin, onExcluir }: Props) {
   const t = useT();
   const confirmar = useConfirmar();
   const [busca, setBusca] = useState("");
@@ -73,7 +72,6 @@ export function SeletorProjeto({ projetos, projetoAtual, fixados, avisos, onSele
     combobox.closeDropdown();
     if (valor === "novo") onNovo();
     else if (valor === "fixar" && projetoAtual) onAlternarPin(projetoAtual.root);
-    else if (valor === "editar" && projetoAtual) onEditar?.(projetoAtual);
     else if (valor === "remover" && projetoAtual) {
       const projeto = projetoAtual;
       void (async () => {
@@ -152,7 +150,6 @@ export function SeletorProjeto({ projetos, projetoAtual, fixados, avisos, onSele
           <Combobox.Footer>
             {acao("novo", <IconPlus size={15} />, t("Novo projeto"))}
             {projetoAtual && acao("fixar", fixado ? <IconPinnedFilled size={15} /> : <IconPin size={15} />, fixado ? t("Desafixar projeto") : t("Fixar no topo"))}
-            {projetoAtual && onEditar && projetoAtual.kind !== "google-drive" && acao("editar", <IconSettings size={15} />, t("Propriedades do projeto"))}
             {projetoAtual && acao("remover", <IconTrash size={15} />, t("Remover da lista"), "red")}
           </Combobox.Footer>
         </Combobox.Options>

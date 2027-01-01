@@ -1,5 +1,7 @@
+import { chaveChat, chaveProjeto, mensagensStore, mudaramMetadadosThreads } from "./ui/mensagens-store";
+import { estadoDaThread, motivoDaThread } from "./ui/estado-thread";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type KeyboardEvent, type PointerEvent, type SetStateAction } from "react";
-import { AppShell, Alert, Box } from "@mantine/core";
+import { AppShell, Alert, Box, Modal } from "@mantine/core";
 import { Spotlight, type SpotlightActionGroupData } from "@mantine/spotlight";
 import { IconFolder, IconMessage, IconPuzzle, IconSearch } from "@tabler/icons-react";
 import { useDisclosure } from "@mantine/hooks";
@@ -13,7 +15,16 @@ import { carregarStatusDoRepositorio } from "./api/git";
 import { verificarRtk, type RtkStatus } from "./api/agents";
 import { salvarPerfil, setupInicialPendente } from "./api/settings";
 import { decidirPlano } from "./api/run";
-import { carregarHistoricoChat, salvarHistoricoChat } from "./api/chat";
+import { concluirAprovacao, concluirAprovacoesDaExecucao, registrarAprovacao, useRunApprovals } from "./ui/run-approvals";
+import { publicarDecisaoPassos } from "./ui/inbox-decisions";
+import { useQualityOverview } from "./ui/use-quality-overview";
+import { acoesDeQualidade } from "./ui/estado-quality-gate";
+import { qualityCheckName } from "./ui/quality-output";
+import { acceptQualityGate, continueQualityFix, getQualityGate, getQualityFixCycle } from "./api/quality-gate";
+import { lerPerfil } from "./api/settings";
+import { CartaoQualityGate } from "./ui/CartaoQualityGate";
+import type { PlannedStep } from "./ui/step-plan";
+import { carregarHistoricoChat, carregarHistoricoLegado, salvarHistoricoChat } from "./api/chat";
 import { listarSkills, type SkillInfo } from "./api/skills";
 import { sincronizarSkillsPadrao } from "./api/defaultSkills";
 import type { Profile, ProjectInfo, RunEvent, WorkflowTask } from "./api/types";
@@ -22,6 +33,8 @@ import { Cabecalho, type PainelId } from "./ui/Cabecalho";
 import { ALTURA_BARRA_JANELA, BarraJanela, BotaoReabrirColuna } from "./ui/BarraJanela";
 import { plataforma } from "./ui/plataforma";
 import { lerFixados, ordenarProjetos } from "./ui/projetos-fixados";
+import { getProjectLocalSettings, hasProjectLocalSettings, loadProfiles } from "./ui/project-settings-store";
+import { saveProjectWorkProfile } from "./api/work-profiles";
 import { SplitWorkspaceView } from "./ui/SplitWorkspaceView";
 import { PainelLateral } from "./ui/PainelLateral";
 import type { SkillSelection } from "./ui/SkillEditorWorkspace";
@@ -49,25 +62,14 @@ const NovaSkillModal = lazy(() => import("./ui/NovaSkillModal").then((module) =>
 const InitialSetupWizard = lazy(() => import("./ui/InitialSetupWizard").then((module) => ({ default: module.InitialSetupWizard })));
 const SettingsModal = lazy(() => import("./ui/SettingsModal").then((module) => ({ default: module.SettingsModal })));
 const ProjectReportDashboard = lazy(() => import("./ui/ProjectReportDashboard").then((module) => ({ default: module.ProjectReportDashboard })));
-const ChatCentral = lazy(() => import("./ui/ChatCentral").then((module) => ({ default: module.ChatCentral })));
+const ChatCentralConectado = lazy(() => import("./ui/ChatCentralConectado").then((module) => ({ default: module.ChatCentralConectado })));
 
 // Cabe o cabeçalho da coluna ao lado dos botões nativos do macOS.
 const MIN_SIDEBAR_WIDTH = 220;
 const MAX_SIDEBAR_WIDTH = 480;
 const MIN_PANEL_WIDTH = 280;
 const MAX_PANEL_WIDTH = 1600;
-const RELEASES_API = "https://api.github.com/repos/agork-work/agork-desktop/releases/latest";
 const RELEASES_PAGE = "https://github.com/agork-work/agork-desktop/releases/latest";
-
-function compararVersoes(a: string, b: string): number {
-  const partesA = a.replace(/^v/, "").split(".").map(Number);
-  const partesB = b.replace(/^v/, "").split(".").map(Number);
-  for (let i = 0; i < Math.max(partesA.length, partesB.length); i += 1) {
-    const diferenca = (partesA[i] ?? 0) - (partesB[i] ?? 0);
-    if (diferenca !== 0) return diferenca;
-  }
-  return 0;
-}
 
 interface TerminalCommandRequest {
   id: string;
@@ -164,6 +166,18 @@ function PanelResizeHandle({ side, width, onResize }: { side: "left" | "right"; 
 }
 
 // Layout: sidebar à esquerda cobrindo do topo ao rodapé; cabeçalho com breadcrumb à direita dela.
+function threadsDoHistorico(messages: ChatMessage[]): ProjectThreadItem[] {
+  const ultimas = new Map<string, ChatMessage>();
+  for (const message of messages) if (message.threadId) ultimas.set(message.threadId, message);
+  return messages.filter(message => message.role === "user" && !message.threadId && message.id && message.text.trim())
+    .map(message => ({
+      id: message.id!, title: gerarTituloThread(message.text, message.threadTitle),
+      status: message.threadStatus === "done" ? "done" as const : "in_progress" as const,
+      estado: estadoDaThread({ raiz: message, ultimaMensagem: ultimas.get(message.id!) }),
+      motivo: motivoDaThread(message),
+    })).reverse();
+}
+
 export default function App() {
   const [sidebarAberta, { toggle: alternarSidebar }] = useDisclosure(true);
   const [novoAberto, { open: abrirNovo, close: fecharNovo }] = useDisclosure(false);
@@ -232,6 +246,8 @@ export default function App() {
     setSkillsAtivo(true);
   };
   const [projetos, setProjetos] = useState<ProjectInfo[]>([]);
+  const projetosRef = useRef(projetos);
+  projetosRef.current = projetos;
   const [projetoAtual, setProjetoAtual] = useState<ProjectInfo | null>(null);
   const [branchAtual, setBranchAtual] = useState<string | null>(null);
   const [chatOnly, setChatOnly] = useState(true);
@@ -304,7 +320,9 @@ export default function App() {
         threadId: string;
         agentName?: string;
         approvalId?: string;
+        runId?: string;
         steps?: InboxItem["steps"];
+        stepPlan?: InboxItem["stepPlan"];
         changedFiles?: string[];
         autoOpen?: boolean;
       }>).detail;
@@ -315,6 +333,7 @@ export default function App() {
         !settingsAberto &&
         !workflowAtivo &&
         !skillsAtivo &&
+        !reportArtifactProject &&
         (!detail.projectRoot || projetoAtual?.root === detail.projectRoot),
       );
       const novoItem: InboxItem = {
@@ -330,12 +349,16 @@ export default function App() {
         threadId: detail.threadId,
         agentName: detail.agentName,
         approvalId: detail.approvalId,
+        runId: detail.runId,
         steps: detail.steps,
+        stepPlan: detail.stepPlan,
         changedFiles: detail.changedFiles,
         createdAt: now,
         updatedAt: now,
       };
-      setInboxItems((atual) => [novoItem, ...atual]);
+      setInboxItems((atual) => detail.approvalId && atual.some((item) =>
+        item.approvalId === detail.approvalId && item.kind === detail.kind)
+        ? atual : [novoItem, ...atual]);
       if (shouldAutoOpen) {
         setInboxAtivo(true);
         setInboxSelecionadoId(novoItem.id);
@@ -344,6 +367,7 @@ export default function App() {
     const onInboxResolve = (event: Event) => {
       const detail = (event as CustomEvent<{
         approvalId?: string;
+        runId?: string;
         threadId?: string;
         kind?: InboxItem["kind"];
         status: Exclude<InboxItem["status"], "pending">;
@@ -354,11 +378,13 @@ export default function App() {
           if (item.status !== "pending") return item;
           const matchesApproval = Boolean(detail.approvalId && item.approvalId === detail.approvalId);
           const matchesThread = Boolean(
+            !detail.approvalId && !detail.runId &&
             detail.threadId &&
             item.threadId === detail.threadId &&
             (!detail.kind || item.kind === detail.kind),
           );
-          if (!matchesApproval && !matchesThread) return item;
+          const matchesRun = Boolean(!detail.approvalId && detail.runId && item.runId === detail.runId);
+          if (!matchesApproval && !matchesRun && !matchesThread) return item;
           return { ...item, status: detail.status, read: true, updatedAt: Date.now() };
         }),
       );
@@ -369,14 +395,14 @@ export default function App() {
       window.removeEventListener("agork:inbox-add", onInboxAdd);
       window.removeEventListener("agork:inbox-resolve", onInboxResolve);
     };
-  }, [settingsAberto, workflowAtivo, skillsAtivo, projetoAtual?.root]);
+  }, [settingsAberto, workflowAtivo, skillsAtivo, reportArtifactProject, projetoAtual?.root]);
   const [navHistory, setNavHistory] = useState<
-    { mode: "chat" | "project" | "workflow" | "skills"; projectRoot?: string | null }[]
+    { mode: "chat" | "project" | "workflow" | "skills" | "report"; projectRoot?: string | null }[]
   >([{ mode: "chat", projectRoot: null }]);
   const [navIndex, setNavIndex] = useState(0);
   const navegandoHistorico = useRef(false);
 
-  const currentNavMode: "chat" | "project" | "workflow" | "skills" = workflowAtivo
+  const currentNavMode: "chat" | "project" | "workflow" | "skills" | "report" = reportArtifactProject ? "report" : workflowAtivo
     ? "workflow"
     : skillsAtivo
       ? "skills"
@@ -389,26 +415,30 @@ export default function App() {
       navegandoHistorico.current = false;
       return;
     }
-    const entry = { mode: currentNavMode, projectRoot: projetoAtual?.root ?? null };
+    const entry = { mode: currentNavMode, projectRoot: reportArtifactProject?.root ?? projetoAtual?.root ?? null };
     setNavHistory((prev) => {
       const current = prev[navIndex];
-      if (current && current.mode === entry.mode && (entry.mode !== "project" || current.projectRoot === entry.projectRoot)) {
+      if (current && current.mode === entry.mode && (!["project", "report"].includes(entry.mode) || current.projectRoot === entry.projectRoot)) {
         return prev;
       }
       const next = [...prev.slice(0, navIndex + 1), entry].slice(-40);
       setNavIndex(next.length - 1);
       return next;
     });
-  }, [currentNavMode, projetoAtual?.root]);
+  }, [currentNavMode, projetoAtual?.root, reportArtifactProject?.root]);
 
-  const aplicarNavEntry = (entry: { mode: "chat" | "project" | "workflow" | "skills"; projectRoot?: string | null }) => {
+  const aplicarNavEntry = (entry: { mode: "chat" | "project" | "workflow" | "skills" | "report"; projectRoot?: string | null }) => {
     navegandoHistorico.current = true;
     setWorkflowAtivo(entry.mode === "workflow");
     setSkillsAtivo(entry.mode === "skills");
+    setReportArtifactProject(null);
     setChatOnly(entry.mode === "chat");
-    if (entry.mode === "project" && entry.projectRoot) {
+    if ((entry.mode === "project" || entry.mode === "report") && entry.projectRoot) {
       const found = projetos.find((p) => p.root === entry.projectRoot);
-      if (found) setProjetoAtual(found);
+      if (found) {
+        if (entry.mode === "report") setReportArtifactProject(found);
+        void abrir(found);
+      }
     }
   };
 
@@ -425,27 +455,22 @@ export default function App() {
     setNavIndex(nextIdx);
     aplicarNavEntry(navHistory[nextIdx]);
   };
-  const [chats, setChats] = useState<ChatSession[]>(() => {
-    try {
-      const stored = JSON.parse(localStorage.getItem("agork.chats") ?? "[]") as ChatSession[];
-      return Array.isArray(stored)
-        ? stored
-          .filter((chat) => chat && typeof chat.id === "string" && Array.isArray(chat.messages))
-          .map((chat) => ({ ...chat, messages: semImagensEmbutidas(chat.messages) }))
-        : [];
-    } catch {
-      return [];
-    }
-  });
+  const [chats, setChats] = useState<ChatSession[]>([]);
   const [historicoChatCarregado, setHistoricoChatCarregado] = useState(false);
+  const historicoChatCarregadoRef = useRef(false);
+  historicoChatCarregadoRef.current = historicoChatCarregado;
   const salvarHistoricoEmFila = useRef(Promise.resolve());
   const temporizadorHistorico = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const chatsAtuaisRef = useRef(chats);
+  chatsAtuaisRef.current = chats;
   const [chatAtualId, setChatAtualId] = useState<string | null>(() => chats[0]?.id ?? null);
-  const [mensagensChat, setMensagensChat] = useState<ChatMessage[]>(() => chats[0]?.messages ?? []);
-  const [mensagensProjeto, setMensagensProjeto] = useState<ChatMessage[]>([]);
+  const setMensagensProjeto = useCallback((update: SetStateAction<ChatMessage[]>) => {
+    if (projetoAtual?.root) mensagensStore.set(chaveProjeto(projetoAtual.root), update);
+  }, [projetoAtual?.root]);
   const [historicoProjetoCarregado, setHistoricoProjetoCarregado] = useState<string | null>(null);
   // Guardado cru: o App fica fora do provedor de idioma, então traduz ao mostrar (TextoDoErro).
   const [erro, setErro] = useState<unknown>(null);
+  const [skillsSyncWarning, setSkillsSyncWarning] = useState(false);
   const [preferencias, setPreferencias] = useState<AppPreferences>(() => {
     try {
       const stored = JSON.parse(localStorage.getItem("agork.preferences") ?? "{}") as Partial<AppPreferences> & { panelSide?: AppPreferences["sidebarSide"] };
@@ -469,11 +494,24 @@ export default function App() {
   });
   const { setColorScheme } = useMantineColorScheme();
   const [painelAberto, setPainelAberto] = useState<PainelId | null>(null);
+  const [gitInitialRepo, setGitInitialRepo] = useState<string | null>(null);
+  useEffect(() => {
+    const open = (event: Event) => {
+      const path = (event as CustomEvent<string>).detail;
+      if (!path) return;
+      setGitInitialRepo(path);
+      setPainelAberto("git");
+    };
+    window.addEventListener("agork:open-git-repository", open);
+    return () => window.removeEventListener("agork:open-git-repository", open);
+  }, []);
   const [maximizado, setMaximizado] = useState(false);
   const [threadSelecionadaId, setThreadSelecionadaId] = useState<string | null>(null);
   const [threadsPorProjeto, setThreadsPorProjeto] = useState<Record<string, ProjectThreadItem[]>>({});
+  const threadsPorProjetoRef = useRef(threadsPorProjeto);
+  threadsPorProjetoRef.current = threadsPorProjeto;
   const [mensagensPorProjeto, setMensagensPorProjeto] = useState<Record<string, ChatMessage[]>>({});
-  const [threadStatusPorId, setThreadStatusPorId] = useState<Record<string, "running" | "completed">>({});
+  const [threadStatusPorId, setThreadStatusPorId] = useState<Record<string, "running" | "completed" | "queued">>({});
   const [skillEditor, setSkillEditor] = useState<SkillSelection | null>(null);
   const [skillsLista, setSkillsLista] = useState<SkillInfo[]>([]);
   const [novaSkillAberto, setNovaSkillAberto] = useState(false);
@@ -484,48 +522,58 @@ export default function App() {
   const [appVersion, setAppVersion] = useState<string | null>(releaseNotes?.version ?? null);
   const [updateVersion, setUpdateVersion] = useState<string | null>(null);
   const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
-  const [storeWarning, setStoreWarning] = useState<string | null>(null);
   const [pendingUpdate, setPendingUpdate] = useState<Update | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [quadroTarefas, setQuadroTarefas] = useState<{ batchId: string | null; tasks: WorkflowTask[] }>({ batchId: null, tasks: [] });
+  const [quadrosPorRun, setQuadrosPorRun] = useState<Record<string, { root: string; batchId: string | null; tasks: WorkflowTask[] }>>({});
+  const quadroTarefas = {
+    tasks: Object.values(quadrosPorRun).filter((quadro) => quadro.root === projetoAtual?.root).flatMap((quadro) => quadro.tasks),
+  };
+  const excluirTarefas = (ids: string[]) => {
+    const remover = new Set(ids);
+    setQuadrosPorRun((atual) => Object.fromEntries(Object.entries(atual).map(([runId, quadro]) => [
+      runId, quadro.root === projetoAtual?.root ? { ...quadro, tasks: quadro.tasks.filter((task) => !remover.has(task.id)) } : quadro,
+    ])));
+  };
   const [execucoesAgentes, setExecucoesAgentes] = useState<TrackedAgentRun[]>([]);
-  const tarefasProjetoCarregado = useRef<string | null>(null);
-  const [tarefasAguardandoLiberacao, setTarefasAguardandoLiberacao] = useState(false);
-  const [_planoPendente, setPlanoPendente] = useState<string | null>(null);
-  const [approvalIdPendente, setApprovalIdPendente] = useState<string | null>(null);
+  const [tarefasProjetoCarregado, setTarefasProjetoCarregado] = useState<string | null>(null);
+  const aprovacoes = useRunApprovals();
+  const liberacaoTarefas = aprovacoes.find((item) => item.kind === "tasks" && (
+    quadrosPorRun[item.runId]?.root === projetoAtual?.root ||
+    Boolean(item.threadId && (threadsPorProjeto[projetoAtual?.root ?? ""] ?? []).some((thread) => thread.id === item.threadId))
+  ));
+  const tarefasAguardandoLiberacao = Boolean(liberacaoTarefas);
   const [_tarefaSelecionadaId, setTarefaSelecionadaId] = useState<string | null>(null);
   const tarefasAnunciadas = useRef(new Set<string>());
 
   useEffect(() => {
     const root = projetoAtual?.root ?? null;
     if (!root) {
-      tarefasProjetoCarregado.current = null;
-      setQuadroTarefas({ batchId: null, tasks: [] });
+      setTarefasProjetoCarregado(null);
       return;
     }
     try {
       const raw = localStorage.getItem(`agork.tasks:${root}`);
-      const parsed = raw ? JSON.parse(raw) as { batchId?: string | null; tasks?: WorkflowTask[] } : null;
-      setQuadroTarefas({
-        batchId: parsed?.batchId ?? null,
-        tasks: Array.isArray(parsed?.tasks) ? parsed.tasks : [],
-      });
+      const parsed = raw ? JSON.parse(raw) as { batchId?: string | null; tasks?: WorkflowTask[]; runs?: Record<string, { root: string; batchId: string | null; tasks: WorkflowTask[] }> } : null;
+      const saved = parsed?.runs ?? (Array.isArray(parsed?.tasks) && parsed.tasks.length
+        ? { [`legacy:${root}`]: { root, batchId: parsed.batchId ?? null, tasks: parsed.tasks } } : {});
+      setQuadrosPorRun((atual) => ({ ...saved, ...atual }));
     } catch {
-      setQuadroTarefas({ batchId: null, tasks: [] });
+      // Mantém os quadros de outras execuções.
     }
-    tarefasProjetoCarregado.current = root;
+    setTarefasProjetoCarregado(root);
   }, [projetoAtual?.root]);
 
   useEffect(() => {
     const root = projetoAtual?.root ?? null;
-    if (!root || tarefasProjetoCarregado.current !== root) return;
+    if (!root || tarefasProjetoCarregado !== root) return;
     try {
-      localStorage.setItem(`agork.tasks:${root}`, JSON.stringify(quadroTarefas));
+      const runs = Object.fromEntries(Object.entries(quadrosPorRun).filter(([, quadro]) => quadro.root === root));
+      localStorage.setItem(`agork.tasks:${root}`, JSON.stringify({ runs }));
     } catch {
       // ignora erro de cota do storage
     }
-  }, [quadroTarefas, projetoAtual?.root]);
+  }, [quadrosPorRun, projetoAtual?.root, tarefasProjetoCarregado]);
 
   useEffect(() => {
     let cancelado = false;
@@ -533,16 +581,33 @@ export default function App() {
     listen<RunEvent>("run-event", ({ payload }) => {
       if (payload.kind === "approval") {
         const ehEntrevista = payload.plan.trimStart().startsWith("[PERGUNTAS]");
-        window.dispatchEvent(new CustomEvent("agork:approval-state", {
-          detail: {
-            plan: payload.plan,
-            stepApproval: Boolean(payload.stepApproval),
-            approvalId: payload.approvalId,
-            runId: payload.runId ?? null,
-            threadId: payload.threadId ?? null,
-          },
-        }));
-        setApprovalIdPendente(payload.approvalId);
+        registrarAprovacao({
+          plan: payload.plan, stepApproval: Boolean(payload.stepApproval),
+          approvalId: payload.approvalId, runId: payload.runId ?? payload.approvalId,
+          threadId: payload.threadId ?? null, kind: "plan",
+        });
+        if (!ehEntrevista) {
+          const root = Object.entries(threadsPorProjetoRef.current)
+            .find(([, threads]) => threads.some((thread) => thread.id === payload.threadId))?.[0] ?? "";
+          const project = projetosRef.current.find((item) => item.root === root);
+          window.dispatchEvent(new CustomEvent("agork:inbox-add", { detail: {
+            kind: "workflow-approval", status: "pending",
+            title: traduzir(preferencias.language, payload.stepApproval ? "Autorização de etapa" : "Plano aguardando aprovação"),
+            summary: payload.plan.slice(0, 240), body: payload.plan,
+            projectRoot: root, projectName: project?.appearance?.displayName || project?.name || "Chat",
+            threadId: payload.threadId ?? "", approvalId: payload.approvalId, runId: payload.runId, autoOpen: true,
+          } }));
+        } else {
+          const root = Object.entries(threadsPorProjetoRef.current)
+            .find(([, threads]) => threads.some(thread => thread.id === payload.threadId))?.[0] ?? "";
+          const project = projetosRef.current.find(item => item.root === root);
+          window.dispatchEvent(new CustomEvent("agork:inbox-add", { detail: {
+            kind: "question", status: "pending", title: traduzir(preferencias.language, "O agente tem perguntas para você"),
+            summary: payload.plan.slice(0, 240), body: payload.plan.trimStart().replace(/^\[PERGUNTAS\]\s*/, ""),
+            projectRoot: root, projectName: project?.appearance?.displayName || project?.name || "Chat",
+            threadId: payload.threadId ?? "", approvalId: payload.approvalId, runId: payload.runId,
+          } }));
+        }
         invoke("send_os_notification", {
           title: traduzir(preferencias.language, "Agork · Aprovação necessária"),
           body: ehEntrevista
@@ -550,14 +615,15 @@ export default function App() {
             : traduzir(preferencias.language, "Um plano ou etapa aguarda sua aprovação."),
         }).catch(() => {});
         if (payload.stepApproval || ehEntrevista) return;
-        setPlanoPendente(payload.plan);
         setTarefaSelecionadaId(null);
         invoke<string>("save_plan", { content: payload.plan }).catch(() => {});
         return;
       }
       if (payload.kind === "tasks-awaiting-release") {
-        setTarefasAguardandoLiberacao(true);
-        setApprovalIdPendente(payload.approvalId);
+        registrarAprovacao({
+          plan: "", stepApproval: false, approvalId: payload.approvalId,
+          runId: payload.runId ?? payload.approvalId, threadId: payload.threadId ?? null, kind: "tasks",
+        });
         setPainelAberto("tasks");
         invoke("send_os_notification", {
           title: traduzir(preferencias.language, "Agork · Tarefas aguardando liberação"),
@@ -602,6 +668,7 @@ export default function App() {
             ...atual,
             {
               id: payload.subagentRunId,
+              runId: payload.runId,
               kind: "subagent",
               agentId: payload.agentId,
               agentName: payload.agentName,
@@ -621,36 +688,33 @@ export default function App() {
         setExecucoesAgentes((atual) => {
           let targetIdx = -1;
           for (let i = atual.length - 1; i >= 0; i -= 1) {
-            if (atual[i].status === "running") {
+            if (atual[i].status === "running" && payload.runId && atual[i].runId === payload.runId) {
               targetIdx = i;
               break;
             }
           }
           if (targetIdx < 0) return atual;
-          return atual.map((item, i) => (i === targetIdx ? { ...item, lastTool: label } : item));
+          return atual.map((item, i) =>
+            i === targetIdx
+              ? { ...item, lastTool: label, lastToolName: payload.name, lastToolSummary: payload.summary }
+              : item,
+          );
         });
         return;
       }
       if (payload.kind === "done") {
+        if (!document.hasFocus()) void invoke("send_os_notification", {
+          title: traduzir(preferencias.language, "Agork · Execução encerrada"),
+          body: traduzir(preferencias.language, payload.status === "failed" ? "A execução falhou" : "A execução terminou"),
+        }).catch(() => {});
         const doneRunId = payload.runId;
-        setTarefasAguardandoLiberacao(false);
+        concluirAprovacoesDaExecucao(doneRunId);
         // Só limpa a aprovação pendente se pertencer à execução que terminou (#86).
         setInboxItems((atual) => {
-          const matchingApproval = atual.find(
-            (item) =>
-              item.status === "pending" &&
-              item.kind === "workflow-approval" &&
-              (!doneRunId || !item.runId || item.runId === doneRunId),
-          );
-          if (matchingApproval) {
-            setPlanoPendente(null);
-            setApprovalIdPendente(null);
-            window.dispatchEvent(new CustomEvent("agork:approval-state", { detail: null }));
-          }
           return atual.map((item) =>
             item.status === "pending" &&
             item.kind === "workflow-approval" &&
-            (!doneRunId || !item.runId || item.runId === doneRunId)
+            Boolean(doneRunId && item.runId === doneRunId)
               ? { ...item, status: "completed", read: true, updatedAt: Date.now() }
               : item,
           );
@@ -658,7 +722,7 @@ export default function App() {
         const finalStatus = payload.status === "completed" ? "completed" : payload.status === "cancelled" ? "cancelled" : "failed";
         setExecucoesAgentes((atual) =>
           atual.map((item) =>
-            item.status === "running" && (!doneRunId || !item.runId || item.runId === doneRunId)
+            item.status === "running" && Boolean(doneRunId && item.runId === doneRunId)
               ? { ...item, status: finalStatus, finishedAt: Date.now() }
               : item,
           ),
@@ -666,8 +730,9 @@ export default function App() {
         return;
       }
       if (payload.kind !== "task-update") return;
-      if (payload.status === "in-progress" && !tarefasAnunciadas.current.has(payload.taskId)) {
-        tarefasAnunciadas.current.add(payload.taskId);
+      const taskKey = `${payload.runId ?? payload.batchId}:${payload.taskId}`;
+      if (payload.status === "in-progress" && !tarefasAnunciadas.current.has(taskKey)) {
+        tarefasAnunciadas.current.add(taskKey);
         window.dispatchEvent(new CustomEvent("agork:thread-agent-started", {
           detail: {
             threadId: payload.threadId,
@@ -690,9 +755,13 @@ export default function App() {
           },
         }));
       }
-      setQuadroTarefas((atual) => {
-        // Novo lote (retry) substitui o anterior, evitando barras lado a lado.
-        const base = atual.batchId === payload.batchId ? atual.tasks : [];
+      setQuadrosPorRun((atual) => {
+        const runId = payload.runId ?? payload.batchId;
+        const root = atual[runId]?.root ?? Object.entries(threadsPorProjetoRef.current)
+          .find(([, threads]) => threads.some((thread) => thread.id === payload.threadId))?.[0]
+          ?? projetoAtualRef.current?.root ?? "";
+        const previous = atual[runId];
+        const base = previous?.batchId === payload.batchId ? previous.tasks : [];
         const tarefa: WorkflowTask = {
           batchId: payload.batchId,
           threadId: payload.threadId,
@@ -708,7 +777,7 @@ export default function App() {
         };
         const existente = base.findIndex((item) => item.id === tarefa.id && item.batchId === tarefa.batchId);
         const tasks = existente < 0 ? [...base, tarefa] : base.map((item, index) => index === existente ? tarefa : item);
-        return { batchId: payload.batchId, tasks };
+        return { ...atual, [runId]: { root, batchId: payload.batchId, tasks } };
       });
     }).then((unlisten) => { if (cancelado) unlisten(); else parar = unlisten; }).catch(() => {});
     return () => { cancelado = true; parar?.(); };
@@ -717,56 +786,29 @@ export default function App() {
   const verificarAtualizacao = async (isCancelled?: () => boolean) => {
     setCheckingUpdate(true);
     setUpdateCheckError(null);
-    let updaterError: string | null = null;
     try {
-      let instalada = releaseNotes?.version ?? null;
       try {
-        instalada = await getVersion();
+        const instalada = await getVersion();
         if (!isCancelled?.()) setAppVersion(instalada);
       } catch {
-        // Fora do runtime Tauri (ex.: preview web) usa releaseNotes.version.
+        // A prévia web não disponibiliza a versão do runtime Tauri.
       }
 
-      try {
-        const update = await check();
-        if (isCancelled?.()) return;
-        if (update?.available) {
-          setPendingUpdate(update);
-          setUpdateVersion(update.version.replace(/^v/, ""));
-          setUpdateCheckError(null);
-          return;
-        }
-        setPendingUpdate(null);
-      } catch (err) {
-        updaterError = err instanceof Error ? err.message : String(err);
-        if (!isCancelled?.()) setPendingUpdate(null);
-      }
-
-      if (!instalada) {
-        if (updaterError && !isCancelled?.()) {
-          setUpdateCheckError(`Falha ao verificar atualizações: ${updaterError}`);
-        }
-        return;
-      }
-      const response = await fetch(RELEASES_API, { headers: { Accept: "application/vnd.github+json" } });
+      const update = await check();
       if (isCancelled?.()) return;
-      if (!response.ok) {
-        const details = updaterError
-          ? `Updater: ${updaterError} | GitHub API: HTTP ${response.status}`
-          : `GitHub API respondeu HTTP ${response.status}`;
-        setUpdateCheckError(`Falha ao verificar atualizações (${details}).`);
-        return;
+      if (update?.available) {
+        setPendingUpdate(update);
+        setUpdateVersion(update.version.replace(/^v/, ""));
+      } else {
+        setPendingUpdate(null);
+        setUpdateVersion(null);
       }
-      const release = await response.json() as { tag_name?: unknown; draft?: unknown; prerelease?: unknown };
-      if (isCancelled?.() || release.draft || release.prerelease || typeof release.tag_name !== "string") return;
-      const remota = release.tag_name.replace(/^v/, "");
-      if (!/^\d+\.\d+\.\d+$/.test(remota)) return;
-      setUpdateVersion(compararVersoes(remota, instalada) > 0 ? remota : null);
-      setUpdateCheckError(null);
     } catch (err) {
       if (!isCancelled?.()) {
+        setPendingUpdate(null);
+        setUpdateVersion(null);
         const msg = err instanceof Error ? err.message : String(err);
-        setUpdateCheckError(`Falha ao verificar atualizações: ${msg}`);
+        setUpdateCheckError(msg);
       }
     } finally {
       if (!isCancelled?.()) setCheckingUpdate(false);
@@ -781,9 +823,6 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    void invoke<string | null>("get_store_warning")
-      .then((warning) => setStoreWarning(warning ?? null))
-      .catch(() => {});
     void verificarRtk()
       .then(setRtkStatus)
       .catch(() => setRtkStatus({ installed: false, version: null }));
@@ -813,65 +852,24 @@ export default function App() {
     let ativo = true;
     carregarHistoricoChat().then((persistido) => {
       if (!ativo) return;
-      let local: ChatSession[] = [];
-      try {
-        const valor = JSON.parse(localStorage.getItem("agork.chats") ?? "[]");
-        if (Array.isArray(valor)) local = valor;
-      } catch { /* O histórico em disco continua disponível. */ }
-      const porId = new Map<string, ChatSession>();
-      for (const chat of [...persistido, ...local]) {
-        if (!chat || typeof chat.id !== "string" || !Array.isArray(chat.messages)) continue;
-        const anterior = porId.get(chat.id);
-        if (!anterior || Number(chat.updatedAt) >= Number(anterior.updatedAt)) {
-          porId.set(chat.id, { ...chat, messages: semImagensEmbutidas(chat.messages) });
-        }
-      }
-      const conversas = [...porId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+      const conversas = persistido.sort((a, b) => b.updatedAt - a.updatedAt);
       setChats(conversas);
       const selecionada = conversas.find((chat) => chat.id === chatAtualId) ?? conversas[0];
       setChatAtualId(selecionada?.id ?? null);
-      setMensagensChat(selecionada?.messages ?? []);
+      for (const chat of conversas) mensagensStore.hydrate(chaveChat(chat.id), chat.messages);
       setHistoricoChatCarregado(true);
     }).catch((failure) => {
       console.error("agork: não foi possível restaurar o histórico do disco", failure);
       setErro({ code: "history.load_failed", params: {}, message: "Não foi possível carregar o histórico de conversas salvo no disco." });
-      setHistoricoChatCarregado(true);
+      void carregarHistoricoLegado().then((legacy) => {
+        if (!ativo) return;
+        setChats(legacy);
+        setChatAtualId(legacy[0]?.id ?? null);
+        for (const chat of legacy) mensagensStore.hydrate(chaveChat(chat.id), chat.messages);
+      }).catch(() => {});
     });
     return () => { ativo = false; };
   }, []);
-
-  // O localStorage permanece como cache rápido; o histórico autoritativo fica em ~/.agork.
-  useEffect(() => {
-    if (!historicoChatCarregado) return;
-    if (temporizadorHistorico.current) clearTimeout(temporizadorHistorico.current);
-    temporizadorHistorico.current = setTimeout(() => {
-      const historico = chats.map((chat) => ({ ...chat, messages: semImagensEmbutidas(chat.messages) }));
-      try {
-        localStorage.setItem("agork.chats", JSON.stringify(historico));
-      } catch (falha) {
-        console.warn("agork: não foi possível atualizar o cache local do histórico", falha);
-      }
-      salvarHistoricoEmFila.current = salvarHistoricoEmFila.current
-        .catch(() => undefined)
-        .then(() => salvarHistoricoChat(historico))
-        .catch((failure) => {
-          console.error("agork: não foi possível salvar o histórico de conversas no disco", failure);
-          setErro({ code: "history.save_failed", params: {}, message: "Não foi possível salvar o histórico de conversas no disco." });
-        });
-    }, 1000);
-    return () => {
-      if (temporizadorHistorico.current) clearTimeout(temporizadorHistorico.current);
-    };
-  }, [chats, historicoChatCarregado]);
-
-  useEffect(() => {
-    if (!historicoChatCarregado || !chatAtualId) return;
-    const primeiraBruta = mensagensChat.find((mensagem) => mensagem.role === "user")?.text.trim() ?? "";
-    const primeiraMensagem = primeiraBruta.replace(/(?:^|\s)@[^\s]+/g, " ").replace(/\s+/g, " ").trim();
-    setChats((atual) => atual.map((chat) => chat.id === chatAtualId
-      ? { ...chat, title: (primeiraMensagem || primeiraBruta).slice(0, 52), messages: mensagensChat, updatedAt: Date.now() }
-      : chat));
-  }, [mensagensChat, chatAtualId, historicoChatCarregado]);
 
   const alternarPainel = (painel: PainelId) => {
     if (painelAberto === painel) {
@@ -910,7 +908,7 @@ export default function App() {
       });
     };
     const atualizarStatusThread = (event: Event) => {
-      const { threadId, status } = (event as CustomEvent<{ threadId?: string; status?: "running" | "completed" | "idle" }>).detail ?? {};
+      const { threadId, status } = (event as CustomEvent<{ threadId?: string; status?: "running" | "completed" | "queued" | "idle" }>).detail ?? {};
       if (!threadId || !status) return;
       setThreadStatusPorId((atual) => {
         if (status === "idle") {
@@ -921,19 +919,10 @@ export default function App() {
         return { ...atual, [threadId]: status };
       });
     };
-    const limparPlano = (event: Event) => {
-      const detail = (event as CustomEvent<{ plan: string; stepApproval: boolean } | null>).detail;
-      if (detail === null) {
-        setPlanoPendente(null);
-        setApprovalIdPendente(null);
-      }
-    };
-    window.addEventListener("agork:approval-state", limparPlano);
     window.addEventListener("agork:thread-open", abrirThread);
     window.addEventListener("agork:thread-close", fecharThread);
     window.addEventListener("agork:thread-status", atualizarStatusThread);
     return () => {
-      window.removeEventListener("agork:approval-state", limparPlano);
       window.removeEventListener("agork:thread-open", abrirThread);
       window.removeEventListener("agork:thread-close", fecharThread);
       window.removeEventListener("agork:thread-status", atualizarStatusThread);
@@ -994,23 +983,22 @@ export default function App() {
                 />;
               }
               if (kind === "tasks") {
-                return (
+                  return (
                   <PainelTarefas
                     tasks={quadroTarefas.tasks}
                     aguardandoLiberacao={tarefasAguardandoLiberacao}
                     onDeleteTasks={(ids) => {
                       const remover = new Set(ids);
-                      setQuadroTarefas((atual) => ({ ...atual, tasks: atual.tasks.filter((item) => !remover.has(item.id)) }));
+                      excluirTarefas(ids);
                       setTarefaSelecionadaId((atual) => (atual && remover.has(atual) ? null : atual));
                     }}
                     onSelectTask={(task) => {
                       setTarefaSelecionadaId(task.id);
                     }}
                     onLiberar={async () => {
-                      if (!approvalIdPendente) return;
-                      await decidirPlano(true, "", approvalIdPendente);
-                      setApprovalIdPendente(null);
-                      setTarefasAguardandoLiberacao(false);
+                      if (!liberacaoTarefas) return;
+                      await decidirPlano(true, "", liberacaoTarefas.approvalId, liberacaoTarefas.runId);
+                      concluirAprovacao(liberacaoTarefas.approvalId);
                     }}
                   />
                 );
@@ -1025,7 +1013,7 @@ export default function App() {
                 );
               }
               if (kind === "git") {
-                return <PainelGit maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} />;
+                return <PainelGit maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} initialRepo={gitInitialRepo} projectRoot={projetoAtual?.root ?? null} />;
               }
               return null;
             }}
@@ -1045,20 +1033,16 @@ export default function App() {
                 />}
         {painelAberto === "tasks" && <PainelTarefas tasks={quadroTarefas.tasks} aguardandoLiberacao={tarefasAguardandoLiberacao} onDeleteTasks={(ids) => {
           const remover = new Set(ids);
-          setQuadroTarefas((atual) => ({
-            ...atual,
-            tasks: atual.tasks.filter((item) => !remover.has(item.id)),
-          }));
+          excluirTarefas(ids);
           setTarefaSelecionadaId((atual) => (atual && remover.has(atual) ? null : atual));
         }} onSelectTask={(task) => {
           setTarefaSelecionadaId(task.id);
         }} onLiberar={async () => {
-          if (!approvalIdPendente) return;
-          await decidirPlano(true, "", approvalIdPendente);
-          setApprovalIdPendente(null);
-          setTarefasAguardandoLiberacao(false);
+          if (!liberacaoTarefas) return;
+          await decidirPlano(true, "", liberacaoTarefas.approvalId, liberacaoTarefas.runId);
+          concluirAprovacao(liberacaoTarefas.approvalId);
         }} />}
-        {painelAberto === "git" && <PainelGit maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} />}
+        {painelAberto === "git" && <PainelGit maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} initialRepo={gitInitialRepo} projectRoot={projetoAtual?.root ?? null} />}
         {painelAberto === "agents" && (
           <PainelAgentes
             runs={execucoesAgentes}
@@ -1066,20 +1050,14 @@ export default function App() {
             onClearFinished={() => setExecucoesAgentes((atual) => atual.filter((item) => item.status === "running"))}
           />
         )}
-        {painelAberto === "thread" && threadSelecionadaId && (() => {
-          const mensagensAtuais = chatOnly ? mensagensChat : mensagensProjeto;
-          const mensagensDaThread = mensagensAtuais.filter((message) => message.id === threadSelecionadaId || message.threadId === threadSelecionadaId);
-          const atualizarThread = (atualizar: SetStateAction<ChatMessage[]>) => {
-            const atualizarMensagens = chatOnly ? setMensagensChat : atualizarMensagensProjeto;
-            atualizarMensagens((atuais) => {
-              const outrasMensagens = atuais.filter((message) => message.id !== threadSelecionadaId && message.threadId !== threadSelecionadaId);
-              const threadAtual = atuais.filter((message) => message.id === threadSelecionadaId || message.threadId === threadSelecionadaId);
-              const threadAtualizada = typeof atualizar === "function" ? atualizar(threadAtual) : atualizar;
-              return [...outrasMensagens, ...threadAtualizada];
-            });
-          };
-          return <ChatCentral key={`thread:${threadSelecionadaId}`} compact threadViewId={threadSelecionadaId} externalRunning={threadStatusPorId[threadSelecionadaId] === "running"} projetoAtual={chatOnly ? null : projetoAtual} chatOnly={chatOnly} messages={mensagensDaThread} setMessages={atualizarThread} keepToolActivityInChat={preferencias.keepToolActivityInChat !== false} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} />;
-        })()}
+        {painelAberto === "thread" && threadSelecionadaId && (
+          <Suspense fallback={null}><ChatCentralConectado key={`thread:${threadSelecionadaId}`} compact threadViewId={threadSelecionadaId}
+            messageKey={chatOnly ? chaveChat(chatAtualId) : chaveProjeto(projetoAtual?.root)}
+            externalRunning={threadStatusPorId[threadSelecionadaId] === "running"}
+            projetoAtual={chatOnly ? null : projetoAtual} chatOnly={chatOnly}
+            keepToolActivityInChat={preferencias.keepToolActivityInChat !== false} maximizado={maximizado}
+            onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} /></Suspense>
+        )}
       </PainelLateral>
       {!maximizado && (
         <PanelResizeHandle
@@ -1140,7 +1118,29 @@ export default function App() {
       .catch((e) => setErro(e));
   }, []);
 
+  useEffect(() => {
+    void invoke("save_work_profiles", { profiles: loadProfiles(), onlyIfAbsent: true })
+      .catch(() => { /* A seção Profiles informa falhas de persistência. */ });
+  }, []);
+
+  useEffect(() => {
+    for (const project of projetos) {
+      if (hasProjectLocalSettings(project.root)) {
+        void saveProjectWorkProfile(project.root, getProjectLocalSettings(project.root).focus, true)
+          .catch(() => { /* O projeto pode estar indisponível. */ });
+      }
+      const legacy = getProjectLocalSettings(project.root).enabledAgentIds;
+      if (legacy === undefined) continue;
+      void invoke<string[] | null>("get_project_agent_selection", { projectRoot: project.root })
+        .then((saved) => saved === null
+          ? invoke("save_project_agent_selection", { projectRoot: project.root, agentIds: legacy, onlyIfAbsent: true })
+          : undefined)
+        .catch(() => { /* O projeto pode estar indisponível. */ });
+    }
+  }, [projetos]);
+
   const mensagensProjetoPorRootRef = useRef<Map<string, ChatMessage[]>>(new Map());
+  const timersHistoricoProjeto = useRef(new Map<string, number>());
   const chatAtualIdRef = useRef<string | null>(chatAtualId);
   chatAtualIdRef.current = chatAtualId;
   const projetoAtualRef = useRef<ProjectInfo | null>(projetoAtual);
@@ -1172,44 +1172,91 @@ export default function App() {
       if (!ativo) return;
       console.error("agork: não foi possível restaurar o histórico do projeto", failure);
       setMensagensProjeto([]);
-      setHistoricoProjetoCarregado(root);
+      setHistoricoProjetoCarregado(null);
+      setErro({ code: "history.load_failed", params: {}, message: "Não foi possível carregar o histórico do projeto." });
     });
     return () => { ativo = false; };
   }, [projetoAtual?.root, projetoAtual?.kind]);
 
-  useEffect(() => {
-    const root = projetoAtual?.root;
-    if (!root || projetoAtual?.kind === "google-drive" || historicoProjetoCarregado !== root) return;
-    mensagensProjetoPorRootRef.current.set(root, mensagensProjeto);
-    const novasThreads: ProjectThreadItem[] = mensagensProjeto
-      .filter((msg) => msg.role === "user" && !msg.threadId && msg.id && msg.text.trim())
-      .map((msg) => ({
-        id: msg.id!,
-        title: gerarTituloThread(msg.text, msg.threadTitle),
-        status: msg.threadStatus === "done" ? ("done" as const) : ("in_progress" as const),
-      }))
-      .reverse();
-    setThreadsPorProjeto((atual) => {
-      const anteriores = atual[root] ?? [];
-      if (
-        anteriores.length === novasThreads.length
-        && anteriores.every((item, idx) => item.id === novasThreads[idx].id && item.title === novasThreads[idx].title && item.status === novasThreads[idx].status)
-      ) {
-        return atual;
-      }
-      return { ...atual, [root]: novasThreads };
-    });
-    const timer = window.setTimeout(() => {
-      setMensagensPorProjeto((atual) => ({ ...atual, [root]: mensagensProjeto }));
-      salvarMensagensProjeto(root, mensagensProjeto).catch((failure) => {
-        console.error("agork: não foi possível salvar o histórico do projeto", failure);
-        setErro({ code: "history.save_failed", params: {}, message: "Não foi possível salvar as mensagens do projeto neste dispositivo." });
-      });
+  const agendarHistoricoChat = useCallback(() => {
+    if (!historicoChatCarregadoRef.current || temporizadorHistorico.current) return;
+    temporizadorHistorico.current = setTimeout(() => {
+      temporizadorHistorico.current = null;
+      const historico = chatsAtuaisRef.current.map(chat => ({
+        ...chat, messages: semImagensEmbutidas(mensagensStore.has(chaveChat(chat.id)) ? mensagensStore.get(chaveChat(chat.id)) : chat.messages),
+      }));
+      salvarHistoricoEmFila.current = salvarHistoricoEmFila.current.catch(() => undefined)
+        .then(() => salvarHistoricoChat(historico)).catch(failure => {
+          console.error("agork: falha ao salvar chat", failure);
+          setErro(failure && typeof failure === "object" && "code" in failure && failure.code === "messages_db.conflict"
+            ? failure
+            : { code: "history.save_failed", params: {}, message: "Não foi possível salvar o histórico de conversas no disco." });
+        });
     }, 1000);
-    return () => {
-      window.clearTimeout(timer);
+  }, []);
+  useEffect(() => {
+    if (historicoChatCarregado) agendarHistoricoChat();
+  }, [chats, historicoChatCarregado, agendarHistoricoChat]);
+  useEffect(() => () => {
+    if (temporizadorHistorico.current) clearTimeout(temporizadorHistorico.current);
+  }, []);
+
+  // A persistência e os resumos observam o store sem renderizar o App a cada trecho.
+  useEffect(() => {
+    const timersBusca = new Map<string, ReturnType<typeof setTimeout>>();
+    const timerBusca = (key: string, action: () => void) => {
+      const old = timersBusca.get(key);
+      if (old) clearTimeout(old);
+      timersBusca.set(key, setTimeout(() => { timersBusca.delete(key); action(); }, 1200));
     };
-  }, [mensagensProjeto, projetoAtual?.root, projetoAtual?.kind, historicoProjetoCarregado]);
+    const unsubscribe = mensagensStore.subscribeAll((key, atuais, anteriores) => {
+      if (key.startsWith("project:")) {
+        const root = key.slice(8);
+        mensagensProjetoPorRootRef.current.set(root, atuais);
+        if (mudaramMetadadosThreads(anteriores, atuais)) {
+          const threads = threadsDoHistorico(atuais);
+          const old = threadsPorProjetoRef.current[root] ?? [];
+          if (old.length !== threads.length || !old.every((item, i) =>
+            item.id === threads[i].id && item.title === threads[i].title && item.status === threads[i].status
+            && item.estado === threads[i].estado && item.motivo === threads[i].motivo)) {
+            const next = { ...threadsPorProjetoRef.current, [root]: threads };
+            threadsPorProjetoRef.current = next;
+            setThreadsPorProjeto(next);
+            setMensagensPorProjeto(old => ({ ...old, [root]: atuais }));
+          }
+        }
+        if (!timersHistoricoProjeto.current.has(root)) {
+          const timer = window.setTimeout(() => {
+            timersHistoricoProjeto.current.delete(root);
+            void salvarMensagensProjeto(root, mensagensStore.get(key)).catch(failure => {
+              console.error("agork: falha ao salvar histórico", failure);
+              setErro(failure && typeof failure === "object" && "code" in failure && failure.code === "messages_db.conflict"
+                ? failure
+                : { code: "history.save_failed", params: {}, message: "Não foi possível salvar o histórico do projeto neste dispositivo." });
+            });
+          }, 1000);
+          timersHistoricoProjeto.current.set(root, timer);
+        }
+        timerBusca(key, () => setMensagensPorProjeto(old => ({ ...old, [root]: mensagensStore.get(key) })));
+      } else if (key.startsWith("chat:")) {
+        const id = key.slice(5);
+        agendarHistoricoChat();
+        const first = atuais.find(m => m.role === "user")?.text.trim() ?? "";
+        const title = (first.replace(/(?:^|\s)@[^\s]+/g, " ").replace(/\s+/g, " ").trim() || first).slice(0, 52);
+        const chat = chatsAtuaisRef.current.find(item => item.id === id);
+        if (chat && chat.title !== title) {
+          setChats(old => old.map(item => item.id === id ? { ...item, title } : item));
+        }
+        timerBusca(key, () => {
+          const first = mensagensStore.get(key).find(m => m.role === "user")?.text.trim() ?? "";
+          const title = (first.replace(/(?:^|\s)@[^\s]+/g, " ").replace(/\s+/g, " ").trim() || first).slice(0, 52);
+          setChats(old => old.map(chat => chat.id === id
+            ? { ...chat, title, messages: mensagensStore.get(key), updatedAt: Date.now() } : chat));
+        });
+      }
+    });
+    return () => { unsubscribe(); for (const timer of timersBusca.values()) clearTimeout(timer); };
+  }, [agendarHistoricoChat]);
 
   useEffect(() => {
     const projetosParaCarregar = projetos.filter(
@@ -1222,19 +1269,17 @@ export default function App() {
     let ativo = true;
     void Promise.all(
       projetosParaCarregar.map(async (projeto) => {
-        const msgs = await carregarMensagensProjeto(projeto.root).catch(() => []);
+        const msgs = await carregarMensagensProjeto(projeto.root).catch((failure) => {
+          console.error("agork: não foi possível carregar o histórico do projeto", failure);
+          return null;
+        });
+        if (!msgs) return null;
         mensagensProjetoPorRootRef.current.set(projeto.root, msgs);
-        const threads: ProjectThreadItem[] = msgs
-          .filter((msg) => msg.role === "user" && !msg.threadId && msg.id && msg.text.trim())
-          .map((msg) => ({
-            id: msg.id!,
-            title: gerarTituloThread(msg.text, msg.threadTitle),
-            status: msg.threadStatus === "done" ? ("done" as const) : ("in_progress" as const),
-          }))
-          .reverse();
+        const threads = threadsDoHistorico(msgs);
         return [projeto.root, threads, msgs] as const;
       }),
-    ).then((pares) => {
+    ).then((resultados) => {
+      const pares = resultados.filter((item): item is NonNullable<typeof item> => item !== null);
       if (!ativo || pares.length === 0) return;
       setThreadsPorProjeto((atual) => {
         const proximo = { ...atual };
@@ -1272,14 +1317,7 @@ export default function App() {
         setMensagensPorProjeto((atual) => ({ ...atual, [projeto.root]: atualizadas }));
         setThreadsPorProjeto((atual) => ({
           ...atual,
-          [projeto.root]: atualizadas
-            .filter((msg) => msg.role === "user" && !msg.threadId && msg.id && msg.text.trim())
-            .map((msg) => ({
-              id: msg.id!,
-              title: gerarTituloThread(msg.text, msg.threadTitle),
-              status: msg.threadStatus === "done" ? ("done" as const) : ("in_progress" as const),
-            }))
-            .reverse(),
+          [projeto.root]: threadsDoHistorico(atualizadas),
         }));
         return salvarMensagensProjeto(projeto.root, atualizadas);
       })
@@ -1301,19 +1339,7 @@ export default function App() {
     update: SetStateAction<ChatMessage[]>,
   ) => {
     if (origin.chatOnly) {
-      if (origin.chatId && origin.chatId === chatAtualIdRef.current) {
-        setMensagensChat(update);
-      } else if (origin.chatId) {
-        setChats((atuais) =>
-          atuais.map((chat) => {
-            if (chat.id !== origin.chatId) return chat;
-            const proximo = typeof update === "function" ? update(chat.messages) : update;
-            return { ...chat, messages: proximo, updatedAt: Date.now() };
-          }),
-        );
-      } else {
-        setMensagensChat(update);
-      }
+      mensagensStore.set(chaveChat(origin.chatId), update);
       return;
     }
     const root = origin.projectRoot;
@@ -1331,8 +1357,9 @@ export default function App() {
     }
     const atuais = mensagensProjetoPorRootRef.current.get(root) ?? [];
     const proximo = typeof update === "function" ? update(atuais) : update;
+    mensagensStore.set(chaveProjeto(root), proximo);
     mensagensProjetoPorRootRef.current.set(root, proximo);
-    void salvarMensagensProjeto(root, proximo).catch(() => {});
+
   };
 
   const abrir = async (projeto: ProjectInfo) => {
@@ -1353,6 +1380,23 @@ export default function App() {
       setErro(e);
     }
   };
+
+  useEffect(() => {
+    const suggest = (event: Event) => {
+      const root = (event as CustomEvent<{ projectRoot: string }>).detail?.projectRoot;
+      const project = projetos.find(p => p.root === root);
+      if (!project) return;
+      fecharSettings();
+      setInboxAtivo(false); setWorkflowAtivo(false); setSkillsAtivo(false); setSkillEditor(null);
+      void abrir(project).then(() => {
+        window.setTimeout(() => window.dispatchEvent(new CustomEvent("agork:chat-prefill", { detail: {
+          prompt: "Leia os workflows de CI em .github/workflows deste projeto e proponha um agork.quality.json equivalente, versão 1. Inclua comandos, momentos, obrigatoriedade e caminhos. Mostre o JSON proposto e um diff para revisão. Não grave arquivos nem execute comandos. Vou revisar e colar a proposta nas configurações.",
+        } })), 200);
+      });
+    };
+    window.addEventListener("agork:quality-suggest", suggest);
+    return () => window.removeEventListener("agork:quality-suggest", suggest);
+  }, [projetos, fecharSettings]);
 
   const aoCriar = async (projeto: ProjectInfo) => {
     await ativarProjeto(projeto);
@@ -1376,6 +1420,33 @@ export default function App() {
     abrirNovo();
   };
 
+  const decisoesInboxEmAndamento = useRef(new Set<string>());
+  const decidirItemInbox = async (item: InboxItem, approved: boolean, feedback: string, steps?: PlannedStep[]) => {
+    if (item.status !== "pending" || decisoesInboxEmAndamento.current.has(item.id)) return;
+    decisoesInboxEmAndamento.current.add(item.id);
+    try {
+      if (item.kind === "workflow-approval" && item.approvalId) {
+        await decidirPlano(approved, feedback, item.approvalId, item.runId);
+        concluirAprovacao(item.approvalId);
+      } else if (item.kind === "step-plan") {
+        const projeto = projetosRef.current.find((p) => p.root === item.projectRoot);
+        if (!projeto) throw new Error("Projeto do plano não encontrado.");
+        await abrir(projeto);
+        if (!publicarDecisaoPassos({ item, approved, feedback, steps })) return;
+      } else {
+        return;
+      }
+      setInboxItems((atual) => atual.map((entry) => entry.id === item.id
+        ? { ...entry, status: approved ? "approved" : "rejected", read: true, feedback: feedback || undefined, steps: steps ?? entry.steps, updatedAt: Date.now() }
+        : entry));
+      setInboxAtivo(false);
+    } catch (error) {
+      setErro(error);
+    } finally {
+      decisoesInboxEmAndamento.current.delete(item.id);
+    }
+  };
+
   const editarConfiguracaoProjeto = (projeto: ProjectInfo) => {
     setProjetoParaEditar(projeto);
     abrirNovo();
@@ -1385,7 +1456,7 @@ export default function App() {
     const chat: ChatSession = { id: crypto.randomUUID(), title: "", messages: [], updatedAt: Date.now() };
     setChats((atual) => [chat, ...atual]);
     setChatAtualId(chat.id);
-    setMensagensChat([]);
+    mensagensStore.set(chaveChat(chat.id), []);
     setChatOnly(true);
     setErro(null);
   };
@@ -1398,7 +1469,7 @@ export default function App() {
     const maisRecente = chats[0];
     if (maisRecente) {
       setChatAtualId(maisRecente.id);
-      setMensagensChat(maisRecente.messages);
+      if (!mensagensStore.has(chaveChat(maisRecente.id))) mensagensStore.set(chaveChat(maisRecente.id), maisRecente.messages);
     } else {
       criarChat();
     }
@@ -1416,7 +1487,7 @@ export default function App() {
 
   const abrirChat = (chat: ChatSession) => {
     setChatAtualId(chat.id);
-    setMensagensChat(chat.messages);
+    if (!mensagensStore.has(chaveChat(chat.id))) mensagensStore.set(chaveChat(chat.id), chat.messages);
     setChatOnly(true);
     setErro(null);
   };
@@ -1424,10 +1495,11 @@ export default function App() {
   const excluirChat = (chat: ChatSession) => {
     const restantes = chats.filter((item) => item.id !== chat.id);
     setChats(restantes);
+    mensagensStore.delete(chaveChat(chat.id));
     if (chatAtualId !== chat.id) return;
     const proximo = restantes[0];
     setChatAtualId(proximo?.id ?? null);
-    setMensagensChat(proximo?.messages ?? []);
+    if (proximo && !mensagensStore.has(chaveChat(proximo.id))) mensagensStore.set(chaveChat(proximo.id), proximo.messages);
     if (!proximo) criarChat();
   };
 
@@ -1454,13 +1526,13 @@ export default function App() {
     carregarSkills();
     // Instala a cópia embutida (offline) e depois busca a versão mais recente das skills padrão.
     void sincronizarSkillsPadrao(false)
-      .catch(() => undefined)
+      .catch(() => { setSkillsSyncWarning(true); })
       .then(() => {
         carregarSkills();
         return sincronizarSkillsPadrao(true);
       })
-      .then(carregarSkills)
-      .catch(() => undefined);
+      .then(() => { setSkillsSyncWarning(false); carregarSkills(); })
+      .catch(() => { setSkillsSyncWarning(true); carregarSkills(); });
     window.addEventListener("agork:skills-updated", carregarSkills);
     return () => window.removeEventListener("agork:skills-updated", carregarSkills);
   }, []);
@@ -1586,8 +1658,71 @@ export default function App() {
     : plataforma() === "macos"
       ? colunaEsquerda ? 0 : sidebarAberta ? 88 : 120
       : sidebarAberta ? 0 : 44;
+  const quality = useQualityOverview(projetos.map((p) => p.root));
+  const [qualityGateId, setQualityGateId] = useState<string | null>(null);
+  const qualityNotified = useRef<{ key: string; ids: Set<string> } | null>(null);
+  useEffect(() => {
+    if (!quality.loaded) return;
+    const candidates = acoesDeQualidade(quality.results).filter((g) =>
+      !(threadsPorProjeto[g.projectRoot] ?? []).some((t) => t.id === g.threadId && ["done", "completed"].includes(t.status ?? "")));
+    const byThread = new Map<string, typeof candidates[number]>();
+    for (const gate of candidates) byThread.set(JSON.stringify([gate.projectRoot, gate.threadId]), gate);
+    const ids = new Set([...byThread.values()].map((g) => g.fixGateId ?? g.id));
+    const previous = qualityNotified.current;
+    if (previous?.key === quality.key && !document.hasFocus()) {
+      for (const gate of byThread.values()) {
+        if (previous.ids.has(gate.fixGateId ?? gate.id)) continue;
+        const current = quality.results.find((g) => g.id === gate.fixGateId) ?? gate;
+        const check = current.checks.find((c) => ["failed", "timed_out"].includes(c.status));
+        const thread = (threadsPorProjeto[gate.projectRoot] ?? []).find((t) => t.id === gate.threadId);
+        void invoke("send_os_notification", {
+          title: traduzir(preferencias.language, "Agork · Quality Gate"),
+          body: traduzir(preferencias.language, "{check} falhou em {thread}", {
+            check: traduzir(preferencias.language, qualityCheckName(check?.kind ?? "")), thread: thread?.title ?? gate.threadId ?? "",
+          }),
+        }).catch(() => {});
+      }
+    }
+    qualityNotified.current = { key: quality.key, ids };
+    setInboxItems((items) => {
+      let changed = false;
+      const next = items.map((item) => {
+        if (item.kind !== "quality-gate") return item;
+        const candidate = byThread.get(JSON.stringify([item.projectRoot, item.threadId]));
+        if (!candidate && item.status === "pending") {
+          changed = true;
+          return { ...item, status: "completed" as const, read: true, updatedAt: Date.now() };
+        }
+        return item;
+      });
+      for (const gate of byThread.values()) {
+        const id = gate.fixGateId ?? gate.id;
+        const current = quality.results.find((g) => g.id === id) ?? gate;
+        const check = current.checks.find((c) => ["failed", "timed_out"].includes(c.status));
+        const project = projetos.find((p) => p.root === gate.projectRoot);
+        if (!project || !gate.threadId) continue;
+        const index = next.findIndex((i) => i.kind === "quality-gate" && i.projectRoot === gate.projectRoot && i.threadId === gate.threadId);
+        if (index >= 0 && next[index].gateId === id) continue;
+        const now = Date.now();
+        const entry: InboxItem = {
+          id: index >= 0 ? next[index].id : gerarProximoInboxId(), kind: "quality-gate", status: "pending", read: false,
+          title: traduzir(preferencias.language, "Falha no Quality Gate"),
+          summary: traduzir(preferencias.language, qualityCheckName(check?.kind ?? "")),
+          body: current.firstError?.slice(0, 3000) ?? "", projectRoot: gate.projectRoot,
+          projectName: project.appearance?.displayName || project.name, threadId: gate.threadId, gateId: id,
+          createdAt: index >= 0 ? next[index].createdAt : now, updatedAt: now,
+        };
+        if (index >= 0) next[index] = entry; else next.unshift(entry);
+        changed = true;
+      }
+      return changed ? next : items;
+    });
+  }, [quality.results, quality.loaded, quality.key, threadsPorProjeto, projetos, preferencias.language]);
+
   const propsSidebar = {
     projetos,
+    qualityResults: quality.results,
+    onOpenQuality: setQualityGateId,
     chats,
     chatAtualId,
     projetoAtual,
@@ -1678,7 +1813,6 @@ export default function App() {
     },
     onExcluirChat: excluirChat,
     onExcluirProjeto: (projeto: ProjectInfo) => void excluirProjeto(projeto),
-    onEditarProjeto: editarConfiguracaoProjeto,
     settingsAtivo: settingsAberto,
     onConfiguracoes: () => {
       if (settingsAberto) fecharSettings();
@@ -1686,6 +1820,7 @@ export default function App() {
     },
     appVersion,
     updateVersion,
+    updateCheckError,
     onOpenUpdate: () => setUpdateModalOpen(true),
     onMinimizarSidebar: alternarSidebar,
     podeVoltar: navIndex > 0,
@@ -1699,46 +1834,18 @@ export default function App() {
     if (projeto) propsSidebar.onAbrirProjeto(projeto);
   };
 
+  const onSpotlightVerifyQuality = useCallback(() => {
+    if (projetoAtual) void abrir(projetoAtual).then(() => window.dispatchEvent(new Event("agork:open-quality")));
+  }, [projetoAtual]);
+  const onSpotlightViewQuality = useCallback(() => {
+    if (!projetoAtual) return;
+    const gate = acoesDeQualidade(quality.results).find(g => g.projectRoot === projetoAtual.root);
+    if (gate) setQualityGateId(gate.fixGateId ?? gate.id);
+    else void abrir(projetoAtual).then(() => window.dispatchEvent(new Event("agork:open-quality")));
+  }, [projetoAtual, quality.results]);
+
   return (
     <I18nProvider language={preferencias.language}>
-      {storeWarning && (
-        <>
-          <div
-            role="alert"
-            style={{
-              position: "fixed",
-              top: 0,
-              left: 0,
-              right: 0,
-              zIndex: 10001,
-              background: "#b91c1c",
-              color: "#ffffff",
-              padding: "10px 16px",
-              fontSize: "13px",
-              fontWeight: 600,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: "12px",
-              boxShadow: "0 2px 8px rgba(0, 0, 0, 0.35)",
-            }}
-          >
-            <span>
-              Banco de dados indisponível ({storeWarning}). A edição de dados está bloqueada para evitar perda silenciosa. Corrija o acesso a ~/.agork/agork.db e reinicie o aplicativo.
-            </span>
-          </div>
-          <div
-            aria-hidden="true"
-            style={{
-              position: "fixed",
-              inset: 0,
-              zIndex: 10000,
-              background: "rgba(0, 0, 0, 0.18)",
-              cursor: "not-allowed",
-            }}
-          />
-        </>
-      )}
     <ConfirmacaoProvider>
       <SudoPrompt />
     <UpdateModal
@@ -1807,7 +1914,6 @@ export default function App() {
           projetos={projetos}
           modoChatAtivo={chatOnly}
           onAbrirProjeto={(projeto) => void abrir(projeto)}
-          onEditarProjeto={editarConfiguracaoProjeto}
           painelAberto={painelAberto}
           onAlternarPainel={alternarPainel}
           onAbrirAtividade={() => window.dispatchEvent(new Event("agork:activity-open"))}
@@ -1856,6 +1962,11 @@ export default function App() {
                   <TextoDoErro erro={erro} />
                 </Alert>
               )}
+              {skillsSyncWarning && (
+                <Alert className="agork-top-alert" color="yellow" variant="light" withCloseButton onClose={() => setSkillsSyncWarning(false)} mb="sm">
+                  {traduzir(preferencias.language, "Não foi possível atualizar as skills padrão. As skills locais disponíveis foram preservadas. Verifique o acesso ao repositório em Módulos.")}
+                </Alert>
+              )}
               <Box className="chat-central" style={{ flex: 1, minHeight: 0, display: workflowAtivo ? "flex" : "none", flexDirection: "column" }}>
                 <PainelWorkflow
                   versao={versaoConfiguracoes}
@@ -1878,32 +1989,8 @@ export default function App() {
                   onUpdateSteps={(id, steps) => {
                     setInboxItems((atual) => atual.map((i) => (i.id === id ? { ...i, steps, updatedAt: Date.now() } : i)));
                   }}
-                  onApprove={(item, editedSteps) => {
-                    setInboxItems((atual) => atual.map((i) => (
-                      i.id === item.id
-                        ? { ...i, status: "approved", read: true, steps: editedSteps ?? i.steps, updatedAt: Date.now() }
-                        : i
-                    )));
-                    window.dispatchEvent(new CustomEvent("agork:inbox-decision", {
-                      detail: { item, approved: true, editedSteps, feedback: "" },
-                    }));
-                    setInboxAtivo(false);
-                    const proj = projetos.find((p) => p.root === item.projectRoot);
-                    if (proj && projetoAtual?.root !== proj.root) void abrir(proj);
-                  }}
-                  onReject={(item, feedbackText) => {
-                    setInboxItems((atual) => atual.map((i) => (
-                      i.id === item.id
-                        ? { ...i, status: "rejected", read: true, feedback: feedbackText, updatedAt: Date.now() }
-                        : i
-                    )));
-                    window.dispatchEvent(new CustomEvent("agork:inbox-decision", {
-                      detail: { item, approved: false, feedback: feedbackText },
-                    }));
-                    setInboxAtivo(false);
-                    const proj = projetos.find((p) => p.root === item.projectRoot);
-                    if (proj && projetoAtual?.root !== proj.root) void abrir(proj);
-                  }}
+                  onApprove={(item, editedSteps) => void decidirItemInbox(item, true, "", editedSteps)}
+                  onReject={(item, feedbackText) => void decidirItemInbox(item, false, feedbackText)}
                   onOpenInChat={(item) => {
                     setInboxAtivo(false);
                     const proj = projetos.find((p) => p.root === item.projectRoot);
@@ -1911,32 +1998,64 @@ export default function App() {
                       void abrirThreadDoProjeto(proj, item.threadId);
                     }
                   }}
+                  onQualityAction={(item, action) => {
+                    if (!item.gateId) return;
+                    void (async () => {
+                      const gate = await getQualityGate(item.gateId!);
+                      if (!gate) throw new Error("Verificação não encontrada.");
+                      if (action === "accept") {
+                        const profile = await lerPerfil();
+                        await acceptQualityGate(gate.id, profile.name);
+                        return;
+                      }
+                      const project = projetosRef.current.find((p) => p.root === item.projectRoot);
+                      if (!project) throw new Error("Projeto não encontrado.");
+                      const cycle = gate.originRunId ? await getQualityFixCycle(gate.originRunId, gate.repoPath) : null;
+                      if (cycle && ["review", "exhausted", "interrupted"].includes(cycle.state)) {
+                        await continueQualityFix(gate.id);
+                        setInboxAtivo(false);
+                        await abrirThreadDoProjeto(project, item.threadId);
+                        return;
+                      }
+                      setInboxAtivo(false);
+                      await abrirThreadDoProjeto(project, item.threadId);
+                      const prompt = gate.checks.filter((c) => ["failed", "timed_out"].includes(c.status))
+                        .map((c) => `${c.label}\n${c.output}`).join("\n\n");
+                      window.dispatchEvent(new CustomEvent("agork:thread-send", { detail: {
+                        threadId: item.threadId, text: prompt, direct: true, preserveDraft: true, qualityCorrection: "Quality Gate",
+                      } }));
+                    })().catch(setErro);
+                  }}
                   onDelete={(id) => {
                     setInboxItems((atual) => atual.filter((i) => i.id !== id));
                     setInboxSelecionadoId((atual) => (atual === id ? null : atual));
                   }}
                 />
               )}
-              {reportArtifactProject && !inboxAtivo && !workflowAtivo && !skillsAtivo && !skillEditor && (
+              {reportArtifactProject && projetoAtual?.root === reportArtifactProject.root && !inboxAtivo && !workflowAtivo && !skillsAtivo && !skillEditor && (
                 <Suspense fallback={null}>
                   <Box style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
                     <ProjectReportDashboard
                       project={reportArtifactProject}
+                      qualityResults={quality.results}
                       threads={threadsPorProjeto[reportArtifactProject.root] ?? []}
                       messages={mensagensPorProjeto[reportArtifactProject.root] ?? []}
+                      loaded={Object.hasOwn(mensagensPorProjeto, reportArtifactProject.root)}
+                      onOpenThread={(id) => { sairDasTelas(); void abrirThreadDoProjeto(reportArtifactProject, id); }}
+                      onOpenChat={() => { sairDasTelas(); setPainelAberto(null); setThreadSelecionadaId(null); setChatOnly(false); }}
+                      onConnectGitHub={() => { setSettingsInitialSection("projects"); abrirSettings(); }}
                     />
                   </Box>
                 </Suspense>
               )}
               <Box style={{ flex: 1, minHeight: 0, display: !reportArtifactProject && !inboxAtivo && !workflowAtivo && !skillsAtivo && !skillEditor ? "flex" : "none", flexDirection: "column" }}>
-                <ChatCentral
+                <ChatCentralConectado
                   key="main-chat"
                   projetoAtual={chatOnly ? null : projetoAtual}
                   chatOnly={chatOnly}
                   chatId={chatOnly ? chatAtualId : null}
                   onUpdateOriginMessages={atualizarMensagensDeOrigem}
-                  messages={chatOnly ? mensagensChat : mensagensProjeto}
-                  setMessages={chatOnly ? setMensagensChat : atualizarMensagensProjeto}
+                  messageKey={chatOnly ? chaveChat(chatAtualId) : chaveProjeto(projetoAtual?.root)}
                   tasks={chatOnly ? undefined : quadroTarefas.tasks}
                   keepToolActivityInChat={preferencias.keepToolActivityInChat !== false}
                   splitAberto={painelAberto === "split"}
@@ -1989,7 +2108,7 @@ export default function App() {
         projects={projetos.filter((project) => project.kind !== "google-drive")}
         onEditProject={(project) => {
           fecharSettings();
-          setProjetoParaEditar(project);
+          editarConfiguracaoProjeto(project);
         }}
         onNewProject={() => {
           fecharSettings();
@@ -2006,6 +2125,19 @@ export default function App() {
       />
       </Suspense>
     </AppShell>
+    <Modal opened={Boolean(qualityGateId)} onClose={() => setQualityGateId(null)} title="Quality Gate" size="lg">
+      {qualityGateId && <CartaoQualityGate ids={[qualityGateId]} showOpen={false} onOpen={() => {}}
+        onAddGate={(id) => setQualityGateId(id)} onFix={(prompt, label, gate) => {
+          const project = projetosRef.current.find((p) => p.root === gate.projectRoot);
+          if (!project || !gate.threadId) return;
+          setQualityGateId(null);
+          void abrirThreadDoProjeto(project, gate.threadId).then(() => {
+            window.dispatchEvent(new CustomEvent("agork:thread-send", { detail: {
+              threadId: gate.threadId, text: prompt, direct: true, preserveDraft: true, qualityCorrection: label,
+            } }));
+          }).catch(setErro);
+        }} />}
+    </Modal>
     <GlobalSpotlight
       projetos={projetos}
       threadsPorProjeto={threadsPorProjeto}
@@ -2016,6 +2148,8 @@ export default function App() {
       onAbrirThread={onSpotlightAbrirThread}
       onAbrirChat={onSpotlightAbrirChat}
       onAbrirSkill={onSpotlightAbrirSkill}
+      onVerifyQuality={projetoAtual ? onSpotlightVerifyQuality : undefined}
+      onViewQuality={projetoAtual ? onSpotlightViewQuality : undefined}
     />
     </ConfirmacaoProvider>
     </I18nProvider>
@@ -2032,6 +2166,8 @@ const GlobalSpotlight = memo(function GlobalSpotlight({
   onAbrirThread,
   onAbrirChat,
   onAbrirSkill,
+  onVerifyQuality,
+  onViewQuality,
 }: {
   projetos: ProjectInfo[];
   threadsPorProjeto: Record<string, ProjectThreadItem[]>;
@@ -2042,10 +2178,16 @@ const GlobalSpotlight = memo(function GlobalSpotlight({
   onAbrirThread: (projeto: ProjectInfo, threadId: string) => void;
   onAbrirChat: (chat: ChatSession) => void;
   onAbrirSkill: (skill: SkillInfo) => void;
+  onVerifyQuality?: () => void;
+  onViewQuality?: () => void;
 }) {
   const t = useT();
   const grupos = useMemo<SpotlightActionGroupData[]>(() => {
   const grupos: SpotlightActionGroupData[] = [];
+  if (onVerifyQuality && onViewQuality) grupos.push({ group: t("Quality Gate"), actions: [
+    { id: "quality:verify", label: t("Verificar código do projeto"), onClick: onVerifyQuality },
+    { id: "quality:failures", label: t("Ver falhas do Quality Gate"), onClick: onViewQuality },
+  ] });
   if (projetos.length > 0) {
     grupos.push({
       group: t("Projetos"),
@@ -2146,7 +2288,7 @@ const GlobalSpotlight = memo(function GlobalSpotlight({
     });
   }
   return grupos;
-  }, [projetos, threadsPorProjeto, mensagensPorProjeto, chats, skills, t, onAbrirProjeto, onAbrirThread, onAbrirChat, onAbrirSkill]);
+  }, [projetos, threadsPorProjeto, mensagensPorProjeto, chats, skills, t, onAbrirProjeto, onAbrirThread, onAbrirChat, onAbrirSkill, onVerifyQuality, onViewQuality]);
   return (
     <Spotlight
       actions={grupos}

@@ -36,6 +36,7 @@ export const PROJETO_RASCUNHO = "agork:new-project";
 export const pastaPadraoDosProjetos = () => invoke<string>("default_projects_dir");
 export const salvarProjeto = (input: ProjectSetupInput) =>
   invoke<ProjectSetupResult>("save_project_setup", { input });
+export const inspecionarProjeto = (path: string) => invoke<ProjectInfo>("inspect_project_setup", { path });
 export const cancelarClonagem = () => invoke<void>("cancel_project_setup");
 
 export const salvarConfiguracoesProjeto = (allowLocalDiskSearch: boolean) =>

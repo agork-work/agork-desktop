@@ -374,6 +374,17 @@ pub fn find_executable(name: &str, tool: Tool) -> Result<PathBuf, RunError> {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    {
+        let with_extensions: Vec<_> = candidatos
+            .iter()
+            .flat_map(|candidate| {
+                ["exe", "cmd", "bat"].map(|extension| candidate.with_extension(extension))
+            })
+            .collect();
+        candidatos.extend(with_extensions);
+    }
+
     candidatos
         .into_iter()
         .find(|candidato| is_executable_file(candidato))
@@ -447,7 +458,7 @@ pub fn command_for_agent(
 
 /// Inclui o diretório do RTK no PATH dos processos dos agentes. As integrações do OpenCode e
 /// os hooks das outras CLIs chamam `rtk` pelo nome e não conseguem descobri-lo fora do PATH.
-fn path_dos_processos() -> Option<OsString> {
+pub fn path_dos_processos() -> Option<OsString> {
     let atual = std::env::var_os("PATH").unwrap_or_default();
     let mut caminhos = Vec::new();
     // O Bili inicia a CLI pelo nome (`claude`, `codex` etc.), então o PATH do
@@ -638,7 +649,20 @@ fn send_bounded_lines(mut reader: impl BufRead, sender: &std::sync::mpsc::SyncSe
     }
 }
 
-fn terminate_process_group(child: &mut Child) {
+pub fn configure_process_group(command: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0000_0200);
+    }
+}
+
+pub fn terminate_process_group(child: &mut Child) {
     #[cfg(unix)]
     {
         let group = -(child.id() as libc::pid_t);
@@ -651,7 +675,17 @@ fn terminate_process_group(child: &mut Child) {
             libc::kill(group, libc::SIGKILL);
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let _ = child.kill();
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = child.kill();
     }
@@ -770,6 +804,9 @@ mod bounded_process_tests {
                 env,
                 url: None,
                 headers: std::collections::BTreeMap::new(),
+                env_secret_bindings: Default::default(),
+                header_secret_bindings: Default::default(),
+                project_secret_bindings: Default::default(),
                 enabled_globally: true,
                 project_roots: Vec::new(),
             },
@@ -785,6 +822,9 @@ mod bounded_process_tests {
                     "Authorization".into(),
                     "Bearer tok".into(),
                 )]),
+                env_secret_bindings: Default::default(),
+                header_secret_bindings: Default::default(),
+                project_secret_bindings: Default::default(),
                 enabled_globally: true,
                 project_roots: Vec::new(),
             },

@@ -31,8 +31,26 @@ impl Store {
         Ok(Store { conexao })
     }
 
+    /// Executa uma operação inteira em uma transação. Erros descartam todas as gravações.
+    pub fn transacao<T, E: From<crate::StoreError>>(
+        &self,
+        operacao: impl FnOnce(&Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let tx = self
+            .conexao
+            .unchecked_transaction()
+            .map_err(crate::StoreError::from)?;
+        let resultado = operacao(self)?;
+        tx.commit().map_err(crate::StoreError::from)?;
+        Ok(resultado)
+    }
+
     pub(crate) fn conexao(&self) -> &Connection {
         &self.conexao
+    }
+
+    pub(crate) fn conexao_mut(&mut self) -> &mut Connection {
+        &mut self.conexao
     }
 }
 

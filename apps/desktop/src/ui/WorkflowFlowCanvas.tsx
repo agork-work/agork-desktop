@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   Background,
   BackgroundVariant,
   Controls,
   Handle,
+  MiniMap,
   Position,
   ReactFlow,
   useEdgesState,
@@ -27,6 +28,7 @@ import {
   Text,
   ThemeIcon,
   Tooltip,
+  useComputedColorScheme,
 } from "@mantine/core";
 import {
   IconCheck,
@@ -37,6 +39,7 @@ import {
 } from "@tabler/icons-react";
 import type { Agent, Profile } from "../api/types";
 import { AgentAvatarGlyph } from "./agentAvatars";
+import { podeConectarWorkflow } from "./workflow-connections";
 
 export interface FlowLiveRun {
   agentId: string;
@@ -242,7 +245,11 @@ function AgentFlowNode({ data }: NodeProps<Node<AgentNodeData>>) {
         background: "var(--mantine-color-body)",
         borderColor: isRunning
           ? "var(--mantine-color-blue-5)"
-          : "var(--mantine-color-default-border)",
+          : liveStatus === "failed"
+            ? "var(--mantine-color-red-6)"
+            : liveStatus === "completed"
+              ? "var(--mantine-color-green-6)"
+              : "var(--mantine-color-default-border)",
         borderWidth: isRunning ? 1.5 : 1,
         boxShadow: isRunning
           ? "0 0 0 3px rgba(59, 130, 246, 0.22), 0 4px 14px rgba(59, 130, 246, 0.14)"
@@ -387,6 +394,7 @@ export function WorkflowFlowCanvas({
   onEditAgent,
   onOpenThread,
 }: Props) {
+  const colorScheme = useComputedColorScheme("light");
   const { initialNodes, initialEdges } = useMemo(() => {
     const byId = new Map(agents.map((a) => [a.id, a]));
     const childrenMap = new Map<string, Agent[]>();
@@ -404,7 +412,12 @@ export function WorkflowFlowCanvas({
       }
     }
 
-    const runByAgent = new Map(activeRuns.map((r) => [r.agentId, r]));
+    const runByAgent = new Map<string, FlowLiveRun>();
+    for (const run of activeRuns) {
+      if (run.status === "running" || runByAgent.get(run.agentId)?.status !== "running") {
+        runByAgent.set(run.agentId, run);
+      }
+    }
     const hasAnyRunning = activeRuns.some((r) => r.status === "running");
 
     const nodes: Node[] = [];
@@ -493,25 +506,44 @@ export function WorkflowFlowCanvas({
 
   const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges);
+  const layoutKey = JSON.stringify([
+    initialNodes.map(({ id, position }) => [id, position.x, position.y]),
+    initialEdges.map(({ source, target }) => [source, target]),
+  ]);
+  const previousLayout = useRef(layoutKey);
 
   useEffect(() => {
-    setNodes(initialNodes);
+    const sameLayout = previousLayout.current === layoutKey;
+    setNodes(current => {
+      const previous = new Map(current.map(node => [node.id, node]));
+      return initialNodes.map(node => {
+        const old = previous.get(node.id);
+        return old && sameLayout ? { ...old, ...node, position: old.position } : node;
+      });
+    });
     setEdges(initialEdges);
-  }, [initialNodes, initialEdges, setNodes, setEdges]);
+    previousLayout.current = layoutKey;
+  }, [initialNodes, initialEdges, layoutKey, setNodes, setEdges]);
+
+  const validConnection = useCallback(
+    (connection: Pick<Connection, "source" | "target">) =>
+      podeConectarWorkflow(agents, userNodeId, connection.source, connection.target),
+    [agents, userNodeId],
+  );
 
   const handleConnect = useCallback(
     (connection: Connection) => {
-      if (!connection.source || !connection.target) return;
-      if (connection.target === userNodeId || connection.source === connection.target) return;
+      if (!connection.source || !connection.target || !validConnection(connection)) return;
       const targetAgent = agents.find((a) => a.id === connection.target);
       if (!targetAgent) return;
       void onChangeParent(targetAgent, connection.source);
     },
-    [agents, onChangeParent, userNodeId],
+    [agents, onChangeParent, validConnection],
   );
 
   return (
     <Box
+      className="agork-workflow-flow"
       data-workflow-drop={userNodeId}
       style={{ width: "100%", height: "100%", minHeight: 360 }}
     >
@@ -522,12 +554,26 @@ export function WorkflowFlowCanvas({
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         onConnect={handleConnect}
+        isValidConnection={validConnection}
+        colorMode={colorScheme}
         fitView
         fitViewOptions={{ padding: 0.2, minZoom: 0.65, maxZoom: 1 }}
       >
-        <AutoCenter trigger={`${nodes.length}:${edges.length}`} />
+        <AutoCenter trigger={layoutKey} />
         <Background variant={BackgroundVariant.Dots} gap={20} size={1.2} />
         <Controls showInteractive={false} />
+        <MiniMap
+          pannable
+          zoomable
+          nodeColor={node => {
+            const status = (node.data as AgentNodeData).liveStatus;
+            if (status === "running") return "var(--mantine-color-blue-5)";
+            if (status === "completed") return "var(--mantine-color-green-6)";
+            if (status === "failed") return "var(--mantine-color-red-6)";
+            return "var(--mantine-color-gray-5)";
+          }}
+          maskColor="color-mix(in srgb, var(--mantine-color-body) 70%, transparent)"
+        />
       </ReactFlow>
     </Box>
   );

@@ -31,5 +31,8 @@ export const limparDadosAgork = (vaultPassword?: string | null) =>
   invoke<void>("clear_agork_data", { vaultPassword: vaultPassword || null });
 export const limparModuloAgork = (module: ClearDataModule, vaultPassword?: string | null) =>
   invoke<void>("clear_agork_module", { module, vaultPassword: vaultPassword || null });
-export const exportarBackupConfiguracoes = () =>
-  invoke<string | null>("backup_agork_settings");
+export const exportarBackupConfiguracoes = (password?: string) =>
+  invoke<string | null>("backup_agork_settings", { password: password || null });
+
+export const restaurarBackupConfiguracoes = (password?: string) =>
+  invoke<string | null>("restore_agork_settings", { password: password || null });

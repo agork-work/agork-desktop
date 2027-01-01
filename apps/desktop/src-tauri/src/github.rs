@@ -1,6 +1,7 @@
+use std::collections::BTreeMap;
 use std::process::Command;
 
-use agork_store::{delete_api_key, get_api_key, set_api_key};
+use agork_store::{delete_api_key, get_api_key, set_api_key, set_api_keys, SecretError};
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
@@ -60,16 +61,27 @@ fn read_non_empty_secret(key: &str) -> Option<String> {
 }
 
 fn resolve_token_and_key(effective_path: Option<&str>) -> Option<(String, String)> {
+    resolve_token_and_key_checked(effective_path).ok().flatten()
+}
+
+fn resolve_token_and_key_checked(
+    effective_path: Option<&str>,
+) -> Result<Option<(String, String)>, SecretError> {
     let project_key = token_key_for_project(effective_path);
-    if let Some(token) = read_non_empty_secret(&project_key) {
-        return Some((token, project_key));
+    let mut keys = vec![project_key];
+    if keys[0] != SECRET_TOKEN_KEY {
+        keys.push(SECRET_TOKEN_KEY.to_string());
     }
-    if project_key != SECRET_TOKEN_KEY {
-        if let Some(token) = read_non_empty_secret(SECRET_TOKEN_KEY) {
-            return Some((token, SECRET_TOKEN_KEY.to_string()));
+    for key in keys {
+        match get_api_key(&key) {
+            Ok(token) if !token.trim().is_empty() => {
+                return Ok(Some((token.trim().to_string(), key)))
+            }
+            Ok(_) | Err(SecretError::NotFound) => {}
+            Err(error) => return Err(error),
         }
     }
-    None
+    Ok(None)
 }
 
 fn gh_account_key_for_project(project_path: Option<&str>) -> String {
@@ -172,12 +184,17 @@ pub fn gh_set_project_account(
 /// para injeção segura no ambiente de execução dos agentes.
 pub fn resolve_project_github_token(project_path: Option<&str>) -> Option<String> {
     let gh_key = gh_account_key_for_project(project_path);
-    if let Some(account) = read_non_empty_secret(&gh_key) {
-        if let Some(token) = gh_token_for_account(&account) {
-            return Some(token);
-        }
-    }
-    resolve_token_and_key(project_path).map(|(token, _)| token)
+    resolve_selected_gh_token(read_non_empty_secret(&gh_key), gh_token_for_account, || {
+        resolve_token_and_key(project_path).map(|(token, _)| token)
+    })
+}
+
+fn resolve_selected_gh_token(
+    account: Option<String>,
+    lookup: impl FnOnce(&str) -> Option<String>,
+    fallback: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    account.as_deref().and_then(lookup).or_else(fallback)
 }
 
 fn read_cached_account(token_key: &str) -> Option<CachedGitHubAccount> {
@@ -206,32 +223,81 @@ fn persist_github_credentials(
     let cached_json = serde_json::to_string(&cached)
         .map_err(|e| ErroApp::interno(format!("falha ao serializar conta GitHub: {e}")))?;
 
-    set_api_key(&token_key, token)
-        .map_err(|e| ErroApp::interno(format!("falha ao salvar token: {e}")))?;
-    let _ = set_api_key(&meta_key(&token_key), &cached_json);
+    let mut updates = BTreeMap::from([
+        (token_key.clone(), token.to_string()),
+        (meta_key(&token_key), cached_json.clone()),
+    ]);
+    let mut remove = Vec::new();
     if let Some(rt) = refresh_token.map(str::trim).filter(|s| !s.is_empty()) {
-        let _ = set_api_key(&refresh_key(&token_key), rt);
+        updates.insert(refresh_key(&token_key), rt.to_string());
+    } else {
+        remove.push(refresh_key(&token_key));
     }
 
-    // Garante persistência global padrão quando a primeira conexão ocorre dentro de um projeto,
-    // evitando que o app apareça desconectado ao reiniciar sem projeto aberto ou em outro projeto.
-    if token_key != SECRET_TOKEN_KEY && read_non_empty_secret(SECRET_TOKEN_KEY).is_none() {
-        let _ = set_api_key(SECRET_TOKEN_KEY, token);
-        let _ = set_api_key(&meta_key(SECRET_TOKEN_KEY), &cached_json);
-        if let Some(rt) = refresh_token.map(str::trim).filter(|s| !s.is_empty()) {
-            let _ = set_api_key(&refresh_key(SECRET_TOKEN_KEY), rt);
+    // Mantém o fallback global apenas quando ainda não há uma conta global.
+    if token_key != SECRET_TOKEN_KEY {
+        match get_api_key(SECRET_TOKEN_KEY) {
+            Ok(_) => {}
+            Err(SecretError::NotFound) => {
+                updates.insert(SECRET_TOKEN_KEY.to_string(), token.to_string());
+                updates.insert(meta_key(SECRET_TOKEN_KEY), cached_json);
+                if let Some(rt) = refresh_token.map(str::trim).filter(|s| !s.is_empty()) {
+                    updates.insert(refresh_key(SECRET_TOKEN_KEY), rt.to_string());
+                } else {
+                    remove.push(refresh_key(SECRET_TOKEN_KEY));
+                }
+            }
+            Err(error) => {
+                return Err(ErroApp::interno(format!(
+                    "falha ao ler conta GitHub: {error}"
+                )))
+            }
         }
     }
+    set_api_keys(&updates, &remove)
+        .map_err(|e| ErroApp::interno(format!("falha ao salvar credenciais GitHub: {e}")))?;
 
     Ok(())
 }
 
-fn clear_github_credentials_for_key(key: &str) -> Result<(), ErroApp> {
-    delete_api_key(key)
-        .map_err(|e| ErroApp::interno(format!("falha ao desconectar GitHub: {e}")))?;
-    let _ = delete_api_key(&meta_key(key));
-    let _ = delete_api_key(&refresh_key(key));
-    Ok(())
+pub(crate) fn copy_github_credentials(source: &str, target: &str) -> Result<bool, ErroApp> {
+    if source == target {
+        return Ok(false);
+    }
+    match get_api_key(target) {
+        Ok(_) => return Ok(false),
+        Err(SecretError::NotFound) => {}
+        Err(error) => return Err(ErroApp::interno(error.to_string())),
+    }
+    let token = match get_api_key(source) {
+        Ok(token) => token,
+        Err(SecretError::NotFound) => return Ok(false),
+        Err(error) => return Err(ErroApp::interno(error.to_string())),
+    };
+    let mut updates = BTreeMap::from([(target.to_string(), token)]);
+    let mut remove = Vec::new();
+    for (source_key, target_key) in [
+        (meta_key(source), meta_key(target)),
+        (refresh_key(source), refresh_key(target)),
+    ] {
+        match get_api_key(&source_key) {
+            Ok(value) => {
+                updates.insert(target_key, value);
+            }
+            Err(SecretError::NotFound) => remove.push(target_key),
+            Err(error) => return Err(ErroApp::interno(error.to_string())),
+        }
+    }
+    set_api_keys(&updates, &remove).map_err(|error| ErroApp::interno(error.to_string()))?;
+    Ok(true)
+}
+
+pub(crate) fn clear_github_credentials_for_key(key: &str) -> Result<(), ErroApp> {
+    set_api_keys(
+        &BTreeMap::new(),
+        &[key.to_string(), meta_key(key), refresh_key(key)],
+    )
+    .map_err(|e| ErroApp::interno(format!("falha ao desconectar GitHub: {e}")))
 }
 
 fn active_project_path(state: &AppState) -> Option<String> {
@@ -321,6 +387,7 @@ pub struct GitHubPullRequestDto {
     pub state: String,
     pub url: String,
     pub updated_at: Option<String>,
+    pub created_at: Option<String>,
     pub author: Option<GitHubAuthorDto>,
     pub head_ref_name: String,
     pub base_ref_name: String,
@@ -346,6 +413,7 @@ pub struct GitHubWorkflowRunDto {
     pub status: String,
     pub conclusion: Option<String>,
     pub head_branch: Option<String>,
+    pub head_sha: Option<String>,
     pub event: Option<String>,
     pub url: String,
     pub updated_at: Option<String>,
@@ -378,6 +446,7 @@ struct GhWorkflowRunItem {
     status: Option<String>,
     conclusion: Option<String>,
     head_branch: Option<String>,
+    head_sha: Option<String>,
     event: Option<String>,
     html_url: String,
     updated_at: Option<String>,
@@ -435,6 +504,7 @@ struct GhPullResponse {
     state: String,
     html_url: String,
     updated_at: Option<String>,
+    created_at: Option<String>,
     user: Option<GhSimpleUser>,
     head: GhRef,
     base: GhRef,
@@ -456,6 +526,8 @@ struct GhSimpleLabel {
 struct GhRef {
     #[serde(rename = "ref")]
     ref_name: String,
+    #[serde(default)]
+    sha: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -472,7 +544,21 @@ fn http_client() -> Result<reqwest::Client, ErroApp> {
 
 enum FetchUserError {
     Unauthorized,
+    Offline(String),
     Transient(String),
+}
+
+fn erro_status_usuario(status: reqwest::StatusCode) -> Option<FetchUserError> {
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        Some(FetchUserError::Unauthorized)
+    } else if !status.is_success() {
+        Some(FetchUserError::Transient(format!(
+            "GitHub retornou HTTP {}.",
+            status.as_u16()
+        )))
+    } else {
+        None
+    }
 }
 
 async fn fetch_user_detailed(token: &str) -> Result<GhUserResponse, FetchUserError> {
@@ -483,16 +569,17 @@ async fn fetch_user_detailed(token: &str) -> Result<GhUserResponse, FetchUserErr
         .bearer_auth(token)
         .send()
         .await
-        .map_err(|e| FetchUserError::Transient(format!("erro de conexão com o GitHub: {e}")))?;
+        .map_err(|e| {
+            let message = format!("erro de conexão com o GitHub: {e}");
+            if e.is_connect() || e.is_timeout() {
+                FetchUserError::Offline(message)
+            } else {
+                FetchUserError::Transient(message)
+            }
+        })?;
 
-    if resp.status().as_u16() == 401 {
-        return Err(FetchUserError::Unauthorized);
-    }
-    if !resp.status().is_success() {
-        return Err(FetchUserError::Transient(format!(
-            "GitHub retornou HTTP {}.",
-            resp.status().as_u16()
-        )));
+    if let Some(error) = erro_status_usuario(resp.status()) {
+        return Err(error);
     }
     resp.json::<GhUserResponse>()
         .await
@@ -506,7 +593,9 @@ async fn fetch_user(token: &str) -> Result<GhUserResponse, ErroApp> {
             "github",
             "Token do GitHub inválido ou expirado (HTTP 401).".to_string(),
         )),
-        Err(FetchUserError::Transient(msg)) => Err(ErroApp::interno(msg)),
+        Err(FetchUserError::Offline(msg) | FetchUserError::Transient(msg)) => {
+            Err(ErroApp::interno(msg))
+        }
     }
 }
 
@@ -647,6 +736,203 @@ fn read_git_github_remote(dir: &std::path::Path) -> Option<(String, String)> {
     parse_github_owner_repo(&url)
 }
 
+fn trusted_github_slug(remote: &str) -> Option<(String, String)> {
+    let remote = remote.trim().trim_end_matches('/').trim_end_matches(".git");
+    let path = if let Some(path) = remote.strip_prefix("git@github.com:") {
+        path.to_owned()
+    } else {
+        let url = reqwest::Url::parse(remote).ok()?;
+        if url.host_str()? != "github.com"
+            || !matches!(url.scheme(), "https" | "ssh")
+            || url.port().is_some()
+        {
+            return None;
+        }
+        url.path().trim_start_matches('/').to_owned()
+    };
+    let parts: Vec<_> = path.split('/').collect();
+    if parts.len() != 2
+        || parts.iter().any(|p| {
+            p.is_empty()
+                || !p
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        })
+    {
+        return None;
+    }
+    Some((parts[0].into(), parts[1].into()))
+}
+
+fn trusted_remote(dir: &std::path::Path) -> Option<(String, String)> {
+    let output = Command::new("git")
+        .args(["remote", "get-url", "origin"])
+        .current_dir(dir)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    trusted_github_slug(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn allowed_pull_repo(owner: &str, repo: &str, remotes: &[(String, String)]) -> bool {
+    remotes
+        .iter()
+        .any(|(o, r)| o.eq_ignore_ascii_case(owner) && r.eq_ignore_ascii_case(repo))
+}
+
+fn remote_pull_host(remote: &str) -> Option<String> {
+    let remote = remote.trim();
+    let host = if let Some((host, path)) = remote
+        .split_once(':')
+        .filter(|(h, _)| h.contains('@') && !h.contains('/'))
+    {
+        if path.trim_matches('/').split('/').count() != 2 {
+            return None;
+        }
+        host.rsplit('@').next()?.to_ascii_lowercase()
+    } else {
+        let url = reqwest::Url::parse(remote).ok()?;
+        if !matches!(url.scheme(), "https" | "ssh")
+            || url.path().trim_matches('/').split('/').count() != 2
+        {
+            return None;
+        }
+        url.host_str()?.to_ascii_lowercase()
+    };
+    if matches!(host.as_str(), "gitlab.com" | "bitbucket.org") || host.is_empty() {
+        return None;
+    }
+    Some(host)
+}
+
+#[tauri::command]
+pub async fn github_project_pull_hosts(state: State<'_, AppState>) -> Result<Vec<String>, ErroApp> {
+    let project =
+        active_project_path(&state).ok_or_else(|| ErroApp::interno("Nenhum projeto aberto."))?;
+    let directories = bloquear(&state.project)?
+        .as_ref()
+        .map(|p| p.directories.clone())
+        .unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut hosts = std::collections::BTreeSet::new();
+        for base in std::iter::once(std::path::PathBuf::from(project)).chain(directories) {
+            let Ok(canonical_base) = base.canonicalize() else {
+                continue;
+            };
+            let mut repos = Vec::new();
+            scan_git_repos(&base, &base, 3, &mut repos);
+            for repo in repos {
+                let Ok(path) = base.join(repo.path).canonicalize() else {
+                    continue;
+                };
+                if !path.starts_with(&canonical_base) {
+                    continue;
+                }
+                let Ok(output) = Command::new("git")
+                    .args(["remote", "get-url", "origin"])
+                    .current_dir(path)
+                    .output()
+                else {
+                    continue;
+                };
+                if output.status.success() {
+                    if let Some(host) = remote_pull_host(&String::from_utf8_lossy(&output.stdout)) {
+                        hosts.insert(host);
+                    }
+                }
+            }
+        }
+        hosts.into_iter().collect()
+    })
+    .await
+    .map_err(ErroApp::interno)
+}
+
+async fn authorized_pull_token(
+    state: &AppState,
+    owner: &str,
+    repo: &str,
+) -> Result<String, ErroApp> {
+    let project =
+        active_project_path(state).ok_or_else(|| ErroApp::interno("Nenhum projeto aberto."))?;
+    let directories = bloquear(&state.project)?
+        .as_ref()
+        .map(|p| p.directories.clone())
+        .unwrap_or_default();
+    let root = std::path::PathBuf::from(&project);
+    let remotes = tauri::async_runtime::spawn_blocking(move || {
+        let mut found = Vec::new();
+        for base in std::iter::once(root).chain(directories) {
+            let Ok(canonical_base) = base.canonicalize() else {
+                continue;
+            };
+            let mut repos = Vec::new();
+            scan_git_repos(&base, &base, 3, &mut repos);
+            for repo in repos {
+                let Ok(path) = base.join(repo.path).canonicalize() else {
+                    continue;
+                };
+                if path.starts_with(&canonical_base) {
+                    if let Some(remote) = trusted_remote(&path) {
+                        found.push(remote);
+                    }
+                }
+            }
+        }
+        found
+    })
+    .await
+    .map_err(ErroApp::interno)?;
+    if !allowed_pull_repo(owner, repo, &remotes) {
+        return Err(ErroApp::interno("O repositório não pertence ao projeto."));
+    }
+    let (token, _) = resolve_token_and_key(Some(&project))
+        .ok_or_else(|| ErroApp::interno("GitHub não conectado."))?;
+    Ok(token)
+}
+
+#[tauri::command]
+pub async fn github_pull_request(
+    state: State<'_, AppState>,
+    owner: String,
+    repo: String,
+    number: u64,
+) -> Result<GitHubPullRequestDto, ErroApp> {
+    if number == 0 {
+        return Err(ErroApp::interno("Número de PR inválido."));
+    }
+    let token = authorized_pull_token(&state, &owner, &repo).await?;
+    let response = http_client()?
+        .get(format!(
+            "https://api.github.com/repos/{owner}/{repo}/pulls/{number}"
+        ))
+        .header("Accept", "application/vnd.github+json")
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(ErroApp::interno)?
+        .error_for_status()
+        .map_err(ErroApp::interno)?
+        .json::<GhPullResponse>()
+        .await
+        .map_err(ErroApp::interno)?;
+    Ok(GitHubPullRequestDto {
+        number: response.number,
+        title: response.title,
+        state: response.state,
+        url: response.html_url,
+        updated_at: response.updated_at,
+        created_at: response.created_at,
+        author: response.user.map(|u| GitHubAuthorDto { login: u.login }),
+        head_ref_name: response.head.ref_name,
+        base_ref_name: response.base.ref_name,
+        is_draft: response.draft.unwrap_or(false),
+        merged_at: response.merged_at,
+    })
+}
+
 fn detect_project_github_repo(dir: &std::path::Path) -> Result<(String, String), ErroApp> {
     let output = Command::new("git")
         .args(["remote", "get-url", "origin"])
@@ -668,6 +954,143 @@ fn detect_project_github_repo(dir: &std::path::Path) -> Result<(String, String),
                 url.trim()
             ),
         )
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedIssuesRepo {
+    owner: String,
+    repo: String,
+    count: Option<u64>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedIssuesReport {
+    connected: bool,
+    repositories: Vec<ResolvedIssuesRepo>,
+}
+
+fn resolved_count(value: &serde_json::Value) -> Option<u64> {
+    if value
+        .get("incomplete_results")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        return None;
+    }
+    value.get("total_count").and_then(serde_json::Value::as_u64)
+}
+
+fn unique_github_repos(repos: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut seen = std::collections::HashSet::new();
+    repos
+        .into_iter()
+        .filter(|(owner, repo)| {
+            seen.insert((owner.to_ascii_lowercase(), repo.to_ascii_lowercase()))
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub async fn github_resolved_issues_count(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+    refresh: Option<bool>,
+) -> Result<ResolvedIssuesReport, ErroApp> {
+    let root = active_project_path(&state)
+        .ok_or_else(|| ErroApp::new("github", "Nenhum projeto aberto."))?;
+    let Some((token, _)) = resolve_token_and_key(Some(&root)) else {
+        return Ok(ResolvedIssuesReport {
+            connected: false,
+            repositories: vec![],
+        });
+    };
+    let project = bloquear(&state.project)?
+        .clone()
+        .ok_or_else(|| ErroApp::new("github", "Nenhum projeto aberto."))?;
+    let dirs = paths
+        .iter()
+        .filter_map(|path| resolve_repo_dir(&state, Some(path)).ok())
+        .filter_map(|path| path.canonicalize().ok())
+        .filter(|path| project.contains(path))
+        .collect::<Vec<_>>();
+    let repos = tauri::async_runtime::spawn_blocking(move || {
+        unique_github_repos(
+            dirs.iter()
+                .filter_map(|dir| detect_project_github_repo(dir).ok())
+                .collect(),
+        )
+    })
+    .await
+    .map_err(ErroApp::interno)?;
+    type Cache = std::collections::HashMap<String, (std::time::Instant, u64)>;
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let client = http_client()?;
+    let mut repositories = Vec::new();
+    for (owner, repo) in repos {
+        let key = format!(
+            "{root}:{}:{}",
+            fnv1a_64(token.as_bytes()),
+            format!("{owner}/{repo}").to_ascii_lowercase()
+        );
+        let cached = if refresh.unwrap_or(false) {
+            None
+        } else {
+            cache.lock().ok().and_then(|c| {
+                c.get(&key)
+                    .filter(|(at, _)| at.elapsed() < std::time::Duration::from_secs(300))
+                    .map(|(_, n)| *n)
+            })
+        };
+        let result = if let Some(count) = cached {
+            Ok(count)
+        } else {
+            let query = format!("repo:{owner}/{repo} is:issue is:closed reason:completed");
+            match client
+                .get("https://api.github.com/search/issues")
+                .header("Accept", "application/vnd.github+json")
+                .bearer_auth(&token)
+                .query(&[("q", query.as_str()), ("per_page", "1")])
+                .send()
+                .await
+            {
+                Ok(response) if response.status().is_success() => {
+                    match response.json::<serde_json::Value>().await {
+                        Ok(value) => resolved_count(&value)
+                            .ok_or_else(|| "Resposta inválida do GitHub.".to_string()),
+                        Err(_) => Err("Resposta inválida do GitHub.".to_string()),
+                    }
+                }
+                Ok(response) => Err(format!("GitHub HTTP {}.", response.status())),
+                Err(_) => Err("Não foi possível conectar ao GitHub.".to_string()),
+            }
+        };
+        if let Ok(count) = result {
+            if let Ok(mut cache) = cache.lock() {
+                cache.insert(key, (std::time::Instant::now(), count));
+            }
+            repositories.push(ResolvedIssuesRepo {
+                owner,
+                repo,
+                count: Some(count),
+                error: None,
+            });
+        } else {
+            repositories.push(ResolvedIssuesRepo {
+                owner,
+                repo,
+                count: None,
+                error: result.err(),
+            });
+        }
+    }
+    Ok(ResolvedIssuesReport {
+        connected: true,
+        repositories,
     })
 }
 
@@ -923,7 +1346,13 @@ pub async fn github_app_status(
 ) -> Result<GitHubAppStatusDto, ErroApp> {
     let client_id = saved_client_id();
     let effective_path = resolve_project_path(&state, project_path);
-    let Some((token, token_key)) = resolve_token_and_key(effective_path.as_deref()) else {
+    let resolved = resolve_token_and_key_checked(effective_path.as_deref()).map_err(|_| {
+        ErroApp::new(
+            "github.storage",
+            "Não foi possível ler as credenciais locais do GitHub.",
+        )
+    })?;
+    let Some((token, token_key)) = resolved else {
         return Ok(GitHubAppStatusDto {
             connected: false,
             login: None,
@@ -965,12 +1394,12 @@ pub async fn github_app_status(
                         } else {
                             effective_path.as_deref()
                         };
-                        let _ = persist_github_credentials(
+                        persist_github_credentials(
                             effective_for_save,
                             &new_token,
                             next_refresh.as_deref().or(Some(rt.as_str())),
                             &user,
-                        );
+                        )?;
                         return Ok(GitHubAppStatusDto {
                             connected: true,
                             login: Some(user.login),
@@ -993,8 +1422,13 @@ pub async fn github_app_status(
                 error_message: Some("Token do GitHub inválido ou expirado (HTTP 401).".to_string()),
             })
         }
-        Err(FetchUserError::Transient(msg)) => {
-            // Erro transitório (sem rede, timeout, 5xx): mantém a sessão conectada com os metadados em cache e sinaliza offline (#104).
+        Err(error @ (FetchUserError::Offline(_) | FetchUserError::Transient(_))) => {
+            let (kind, msg) = match error {
+                FetchUserError::Offline(msg) => ("offline", msg),
+                FetchUserError::Transient(msg) => ("unavailable", msg),
+                FetchUserError::Unauthorized => unreachable!(),
+            };
+            // Falhas transitórias preservam a conta em cache até uma nova verificação.
             let cached = read_cached_account(&token_key);
             Ok(GitHubAppStatusDto {
                 connected: true,
@@ -1002,7 +1436,7 @@ pub async fn github_app_status(
                 name: cached.as_ref().and_then(|c| c.name.clone()),
                 avatar_url: cached.and_then(|c| c.avatar_url),
                 client_id,
-                error_kind: Some("offline".to_string()),
+                error_kind: Some(kind.to_owned()),
                 error_message: Some(msg),
             })
         }
@@ -1517,6 +1951,7 @@ pub async fn github_app_dashboard(
                     state: pr.state,
                     url: pr.html_url,
                     updated_at: pr.updated_at,
+                    created_at: pr.created_at,
                     author: pr.user.map(|u| GitHubAuthorDto { login: u.login }),
                     head_ref_name: pr.head.ref_name,
                     base_ref_name: pr.base.ref_name,
@@ -1558,6 +1993,7 @@ pub async fn github_app_dashboard(
                     status: run.status.unwrap_or_else(|| "unknown".to_string()),
                     conclusion: run.conclusion,
                     head_branch: run.head_branch,
+                    head_sha: run.head_sha,
                     event: run.event,
                     url: run.html_url,
                     updated_at: run.updated_at,
@@ -1608,6 +2044,110 @@ mod tests {
     use super::*;
 
     #[test]
+    fn conta_gh_do_projeto_tem_prioridade_e_fallback() {
+        let selected = resolve_selected_gh_token(
+            Some("conta-projeto".into()),
+            |account| (account == "conta-projeto").then(|| "gh-sintetico".into()),
+            || panic!("fallback não deve ser consultado"),
+        );
+        assert_eq!(selected.as_deref(), Some("gh-sintetico"));
+        let fallback = resolve_selected_gh_token(
+            Some("conta-indisponivel".into()),
+            |_| None,
+            || Some("app-sintetico".into()),
+        );
+        assert_eq!(fallback.as_deref(), Some("app-sintetico"));
+        assert_ne!(
+            gh_account_key_for_project(Some("/projeto-a")),
+            gh_account_key_for_project(Some("/projeto-b"))
+        );
+        assert_eq!(
+            gh_account_key_for_project(Some("/projeto-a/")),
+            gh_account_key_for_project(Some("/projeto-a"))
+        );
+    }
+
+    #[test]
+    fn resolved_issues_count_and_repositories_are_validated() {
+        assert_eq!(
+            resolved_count(&serde_json::json!({"total_count": 1234, "items": []})),
+            Some(1234)
+        );
+        assert_eq!(
+            resolved_count(&serde_json::json!({"message": "rate limited"})),
+            None
+        );
+        let repos = unique_github_repos(vec![
+            ("Org".into(), "Repo".into()),
+            ("org".into(), "repo".into()),
+            ("org".into(), "other".into()),
+        ]);
+        assert_eq!(repos.len(), 2);
+    }
+
+    #[test]
+    fn pull_request_only_allows_project_github_remotes() {
+        assert_eq!(
+            trusted_github_slug("git@github.com:Org/Repo.git"),
+            Some(("Org".into(), "Repo".into()))
+        );
+        assert_eq!(
+            trusted_github_slug("https://github.com/Org/Repo.git"),
+            Some(("Org".into(), "Repo".into()))
+        );
+        assert!(trusted_github_slug("https://github.com.evil.test/Org/Repo").is_none());
+        assert!(trusted_github_slug("https://gitlab.com/Org/Repo").is_none());
+        let remotes = vec![("Org".into(), "Repo".into())];
+        assert!(allowed_pull_repo("org", "repo", &remotes));
+        assert!(!allowed_pull_repo("org", "other", &remotes));
+        assert!(!allowed_pull_repo("other", "repo", &remotes));
+        assert_eq!(
+            remote_pull_host("git@enterprise.example:org/repo.git"),
+            Some("enterprise.example".into())
+        );
+        assert!(remote_pull_host("https://gitlab.com/org/repo.git").is_none());
+    }
+
+    #[test]
+    fn pull_request_response_reads_all_states_and_creation_time() {
+        for (state, draft, merged) in [
+            ("open", false, None),
+            ("open", true, None),
+            ("closed", false, Some("2026-01-02T00:00:00Z")),
+            ("closed", false, None),
+        ] {
+            let value = serde_json::json!({
+                "number": 134, "title": "Fix", "state": state, "html_url": "https://github.com/o/r/pull/134",
+                "created_at": "2026-01-01T00:00:00Z", "draft": draft, "merged_at": merged,
+                "head": {"ref": "fix"}, "base": {"ref": "main"}
+            });
+            let pr: GhPullResponse = serde_json::from_value(value).unwrap();
+            assert_eq!(pr.state, state);
+            assert_eq!(pr.draft, Some(draft));
+            assert_eq!(pr.merged_at.as_deref(), merged);
+            assert!(pr.created_at.is_some());
+        }
+    }
+
+    #[test]
+    fn status_do_usuario_diferencia_token_invalido_e_servico_indisponivel() {
+        assert!(erro_status_usuario(reqwest::StatusCode::OK).is_none());
+        assert!(matches!(
+            erro_status_usuario(reqwest::StatusCode::UNAUTHORIZED),
+            Some(FetchUserError::Unauthorized)
+        ));
+        for status in [
+            reqwest::StatusCode::FORBIDDEN,
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+        ] {
+            assert!(matches!(
+                erro_status_usuario(status),
+                Some(FetchUserError::Transient(_))
+            ));
+        }
+    }
+
+    #[test]
     fn github_token_persists_with_global_fallback_and_cached_meta() {
         let temp = std::env::temp_dir().join(format!(
             "agork-github-secrets-test-{}.json",
@@ -1649,5 +2189,385 @@ mod tests {
 
         let _ = std::fs::remove_file(&temp);
         std::env::remove_var("AGORK_SECRETS_PATH");
+    }
+
+    #[test]
+    fn credenciais_github_reabrem_em_outro_processo() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("secrets.enc");
+        for stage in ["gravar", "reabrir", "corrompido"] {
+            if stage == "corrompido" {
+                std::fs::write(&path, "arquivo inválido").unwrap();
+            }
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "github::tests::credenciais_github_auxiliar",
+                ])
+                .env("AGORK_SECRETS_PATH", &path)
+                .env("AGORK_GITHUB_TEST_STAGE", stage)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+    }
+
+    #[test]
+    #[ignore = "executado em processo isolado pelo teste de persistência"]
+    fn credenciais_github_auxiliar() {
+        let Ok(stage) = std::env::var("AGORK_GITHUB_TEST_STAGE") else {
+            return;
+        };
+        let source = token_key_for_project(Some("rascunho"));
+        let target = token_key_for_project(Some("projeto"));
+        if stage == "gravar" {
+            let user = GhUserResponse {
+                login: "conta-sintetica".into(),
+                name: None,
+                avatar_url: None,
+            };
+            persist_github_credentials(
+                Some("rascunho"),
+                "token-sintetico",
+                Some("refresh-sintetico"),
+                &user,
+            )
+            .unwrap();
+            assert!(copy_github_credentials(&source, &target).unwrap());
+            assert!(!copy_github_credentials(&source, &target).unwrap());
+            clear_github_credentials_for_key(&source).unwrap();
+        } else if stage == "reabrir" {
+            assert_eq!(get_api_key(&target).unwrap(), "token-sintetico");
+            assert_eq!(
+                get_api_key(&refresh_key(&target)).unwrap(),
+                "refresh-sintetico"
+            );
+            assert_eq!(
+                read_cached_account(&target).unwrap().login,
+                "conta-sintetica"
+            );
+            assert_eq!(get_api_key(SECRET_TOKEN_KEY).unwrap(), "token-sintetico");
+            assert!(matches!(get_api_key(&source), Err(SecretError::NotFound)));
+        } else {
+            assert!(resolve_token_and_key_checked(Some("projeto")).is_err());
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullCheckItem {
+    name: String,
+    state: String,
+    url: Option<String>,
+    duration_ms: Option<i64>,
+    reason: Option<String>,
+    job_id: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullChecks {
+    head_sha: String,
+    open: bool,
+    access: bool,
+    total: usize,
+    passed: usize,
+    failed: usize,
+    pending: usize,
+    not_run: usize,
+    items: Vec<PullCheckItem>,
+}
+
+#[derive(Deserialize)]
+struct GhChecksPage {
+    check_runs: Vec<GhCheckRun>,
+}
+#[derive(Deserialize)]
+struct GhCheckRun {
+    name: String,
+    status: String,
+    conclusion: Option<String>,
+    details_url: Option<String>,
+    started_at: Option<String>,
+    completed_at: Option<String>,
+}
+#[derive(Deserialize)]
+struct GhStatusesPage {
+    statuses: Vec<GhCommitStatus>,
+}
+#[derive(Deserialize)]
+struct GhCommitStatus {
+    context: String,
+    state: String,
+    target_url: Option<String>,
+    description: Option<String>,
+}
+
+fn has_next_page(link: Option<&str>) -> bool {
+    link.is_some_and(|h| h.contains("rel=\"next\""))
+}
+
+fn check_state(status: &str, conclusion: Option<&str>) -> &'static str {
+    if status != "completed" {
+        return "pending";
+    }
+    match conclusion {
+        Some("success") => "passed",
+        Some("failure" | "timed_out" | "error") => "failed",
+        Some(
+            "skipped" | "cancelled" | "neutral" | "stale" | "startup_failure" | "action_required",
+        ) => "notRun",
+        _ => "notRun",
+    }
+}
+
+fn actions_job_id(url: &str) -> Option<u64> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    if parsed.scheme() != "https" || parsed.host_str()? != "github.com" {
+        return None;
+    }
+    let parts: Vec<_> = parsed.path_segments()?.collect();
+    if parts.len() == 7 && parts[2] == "actions" && parts[3] == "runs" && parts[5] == "job" {
+        parts[6].parse().ok()
+    } else {
+        None
+    }
+}
+
+fn convert_check(check: GhCheckRun) -> PullCheckItem {
+    let duration_ms = check
+        .started_at
+        .as_deref()
+        .and_then(|a| chrono::DateTime::parse_from_rfc3339(a).ok())
+        .zip(
+            check
+                .completed_at
+                .as_deref()
+                .and_then(|a| chrono::DateTime::parse_from_rfc3339(a).ok()),
+        )
+        .map(|(a, b)| (b - a).num_milliseconds().max(0));
+    let job_id = check.details_url.as_deref().and_then(actions_job_id);
+    PullCheckItem {
+        name: check.name,
+        state: check_state(&check.status, check.conclusion.as_deref()).into(),
+        url: check.details_url,
+        duration_ms,
+        reason: check.conclusion,
+        job_id,
+    }
+}
+
+fn convert_status(status: GhCommitStatus) -> PullCheckItem {
+    let state = match status.state.as_str() {
+        "success" => "passed",
+        "failure" | "error" => "failed",
+        _ => "pending",
+    };
+    PullCheckItem {
+        name: status.context,
+        state: state.into(),
+        url: status.target_url,
+        duration_ms: None,
+        reason: status.description,
+        job_id: None,
+    }
+}
+
+fn summarize_checks(
+    head_sha: String,
+    open: bool,
+    access: bool,
+    items: Vec<PullCheckItem>,
+) -> PullChecks {
+    let count = |state: &str| items.iter().filter(|i| i.state == state).count();
+    PullChecks {
+        head_sha,
+        open,
+        access,
+        total: items.len(),
+        passed: count("passed"),
+        failed: count("failed"),
+        pending: count("pending"),
+        not_run: count("notRun"),
+        items,
+    }
+}
+
+#[tauri::command]
+pub async fn github_pull_request_checks(
+    state: State<'_, AppState>,
+    owner: String,
+    repo: String,
+    number: u64,
+) -> Result<PullChecks, ErroApp> {
+    if number == 0 {
+        return Err(ErroApp::interno("Número de PR inválido."));
+    }
+    let token = authorized_pull_token(&state, &owner, &repo).await?;
+    let client = http_client()?;
+    let base = format!("https://api.github.com/repos/{owner}/{repo}");
+    let pr = client
+        .get(format!("{base}/pulls/{number}"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(ErroApp::interno)?
+        .error_for_status()
+        .map_err(ErroApp::interno)?
+        .json::<GhPullResponse>()
+        .await
+        .map_err(ErroApp::interno)?;
+    let open = pr.state == "open";
+    let sha = pr
+        .head
+        .sha
+        .ok_or_else(|| ErroApp::interno("PR sem SHA de origem."))?;
+    if !matches!(sha.len(), 40 | 64) || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(ErroApp::interno("SHA inválido."));
+    }
+    let mut items = Vec::new();
+    for source in ["check-runs", "status"] {
+        for page in 1..=100 {
+            let response = client
+                .get(format!(
+                    "{base}/commits/{sha}/{source}?per_page=100&page={page}"
+                ))
+                .header("Accept", "application/vnd.github+json")
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(ErroApp::interno)?;
+            if response.status() == reqwest::StatusCode::FORBIDDEN {
+                return Ok(summarize_checks(sha, open, false, Vec::new()));
+            }
+            let response = response.error_for_status().map_err(ErroApp::interno)?;
+            let next = has_next_page(
+                response
+                    .headers()
+                    .get(reqwest::header::LINK)
+                    .and_then(|h| h.to_str().ok()),
+            );
+            if source == "check-runs" {
+                let data = response
+                    .json::<GhChecksPage>()
+                    .await
+                    .map_err(ErroApp::interno)?;
+                items.extend(data.check_runs.into_iter().map(convert_check));
+            } else {
+                let data = response
+                    .json::<GhStatusesPage>()
+                    .await
+                    .map_err(ErroApp::interno)?;
+                items.extend(data.statuses.into_iter().map(convert_status));
+            }
+            if !next {
+                break;
+            }
+            if page == 100 {
+                return Err(ErroApp::interno("Limite de páginas do CI excedido."));
+            }
+        }
+    }
+    Ok(summarize_checks(sha, open, true, items))
+}
+
+#[tauri::command]
+pub async fn github_pull_check_log(
+    state: State<'_, AppState>,
+    owner: String,
+    repo: String,
+    job_id: u64,
+) -> Result<String, ErroApp> {
+    if job_id == 0 {
+        return Err(ErroApp::interno("Job inválido."));
+    }
+    let token = authorized_pull_token(&state, &owner, &repo).await?;
+    let mut response = http_client()?
+        .get(format!(
+            "https://api.github.com/repos/{owner}/{repo}/actions/jobs/{job_id}/logs"
+        ))
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(ErroApp::interno)?
+        .error_for_status()
+        .map_err(ErroApp::interno)?;
+    let mut tail = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(ErroApp::interno)? {
+        tail.extend_from_slice(&chunk);
+        if tail.len() > 24000 {
+            tail.drain(..tail.len() - 24000);
+        }
+    }
+    let text = String::from_utf8_lossy(&tail);
+    Ok(agork_adapters::tool_sanitize::redact_common_secrets(&text)
+        .chars()
+        .rev()
+        .take(6000)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect())
+}
+
+#[cfg(test)]
+mod pull_checks_tests {
+    use super::*;
+
+    #[test]
+    fn checks_and_statuses_are_classified_without_marking_skips_as_failures() {
+        let checks: GhChecksPage = serde_json::from_value(serde_json::json!({
+            "check_runs": [
+                {"name":"lint","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:00:02Z"},
+                {"name":"test","status":"completed","conclusion":"failure"},
+                {"name":"build","status":"in_progress"},
+                {"name":"skip","status":"completed","conclusion":"skipped"},
+                {"name":"cancel","status":"completed","conclusion":"cancelled"},
+                {"name":"runner","status":"completed","conclusion":"startup_failure"}
+            ]
+        })).unwrap();
+        let mut items: Vec<_> = checks.check_runs.into_iter().map(convert_check).collect();
+        assert_eq!(items[0].duration_ms, Some(2000));
+        let statuses: GhStatusesPage = serde_json::from_value(serde_json::json!({
+            "statuses":[{"context":"external","state":"error"},{"context":"other","state":"pending"}]
+        })).unwrap();
+        items.extend(statuses.statuses.into_iter().map(convert_status));
+        let summary = summarize_checks("abc".into(), true, true, items);
+        assert_eq!(
+            (
+                summary.total,
+                summary.passed,
+                summary.failed,
+                summary.pending,
+                summary.not_run
+            ),
+            (8, 1, 2, 2, 3)
+        );
+    }
+
+    #[test]
+    fn pagination_and_access_and_job_urls() {
+        assert!(has_next_page(Some("<https://api.github.com/x?page=2>; rel=\"next\", <https://api.github.com/x?page=3>; rel=\"last\"")));
+        assert!(!has_next_page(Some(
+            "<https://api.github.com/x?page=1>; rel=\"prev\""
+        )));
+        assert!(!has_next_page(None));
+        let denied = summarize_checks("abc".into(), true, false, Vec::new());
+        assert!(!denied.access);
+        assert_eq!(denied.failed, 0);
+        assert_eq!(
+            actions_job_id("https://github.com/org/repo/actions/runs/123/job/456"),
+            Some(456)
+        );
+        assert_eq!(
+            actions_job_id("https://evil.example/org/repo/actions/runs/123/job/456"),
+            None
+        );
+        assert_eq!(
+            actions_job_id("http://github.com/org/repo/actions/runs/123/job/456"),
+            None
+        );
     }
 }

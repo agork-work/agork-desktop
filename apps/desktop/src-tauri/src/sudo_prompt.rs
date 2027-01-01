@@ -28,6 +28,18 @@ fn sessao() -> &'static Sessao {
     S.get_or_init(Default::default)
 }
 
+fn comando_para_exibicao(command: &str, password: Option<&str>) -> String {
+    let mut sanitized = command.to_string();
+    if let Some(password) = password.filter(|value| !value.is_empty()) {
+        sanitized = sanitized.replace(password, "***");
+    }
+    agork_adapters::tool_sanitize::redact_common_secrets(&sanitized)
+}
+
+fn evento_autorizado(command: &str, password: &str, cached: bool) -> serde_json::Value {
+    serde_json::json!({ "command": comando_para_exibicao(command, Some(password)), "cached": cached })
+}
+
 /// Resposta do usuário ao pedido (`None` = negado). Chamado pelo comando Tauri.
 pub fn responder(request_id: &str, password: Option<String>) -> bool {
     let tx = pendentes()
@@ -56,10 +68,9 @@ impl SudoApprover for TauriSudoApprover {
         if let Ok(mut s) = sessao().lock() {
             match s.as_ref() {
                 Some((pw, t)) if t.elapsed() < VALIDADE_SESSAO => {
-                    let _ = self.app.emit(
-                        "sudo-executed",
-                        serde_json::json!({ "command": command, "cached": true }),
-                    );
+                    let _ = self
+                        .app
+                        .emit("sudo-executed", evento_autorizado(command, pw, true));
                     return Some(pw.to_string());
                 }
                 _ => *s = None,
@@ -71,9 +82,18 @@ impl SudoApprover for TauriSudoApprover {
         pendentes().lock().ok()?.insert(id.clone(), tx);
         let _ = self.app.emit(
             EVENTO_SUDO,
-            serde_json::json!({ "requestId": id, "command": command }),
+            serde_json::json!({ "requestId": id, "command": comando_para_exibicao(command, None) }),
         );
-        let resposta = rx.recv_timeout(TEMPO_RESPOSTA).ok().flatten();
+        let resposta = match rx.recv_timeout(TEMPO_RESPOSTA) {
+            Ok(answer) => answer,
+            Err(_) => {
+                let _ = self.app.emit(
+                    "sudo-request-expired",
+                    serde_json::json!({ "requestId": id }),
+                );
+                None
+            }
+        };
         if let Ok(mut m) = pendentes().lock() {
             m.remove(&id);
         }
@@ -81,10 +101,9 @@ impl SudoApprover for TauriSudoApprover {
         if let Ok(mut s) = sessao().lock() {
             *s = Some((Zeroizing::new(pw.clone()), Instant::now()));
         }
-        let _ = self.app.emit(
-            "sudo-executed",
-            serde_json::json!({ "command": command, "cached": false }),
-        );
+        let _ = self
+            .app
+            .emit("sudo-executed", evento_autorizado(command, &pw, false));
         Some(pw)
     }
 
@@ -92,5 +111,21 @@ impl SudoApprover for TauriSudoApprover {
         if let Ok(mut s) = sessao().lock() {
             *s = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eventos_de_sudo_mostram_comando_sem_senha() {
+        for cached in [true, false] {
+            let event = evento_autorizado("sudo echo senha-sintetica", "senha-sintetica", cached);
+            assert_eq!(event["command"], "sudo echo ***");
+            assert_eq!(event["cached"], cached);
+            assert!(!event.to_string().contains("senha-sintetica"));
+        }
+        assert_eq!(comando_para_exibicao("sudo echo ok", None), "sudo echo ok");
     }
 }

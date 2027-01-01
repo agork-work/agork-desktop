@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   ActionIcon,
   Badge,
+  Box,
   Button,
   Group,
   Loader,
@@ -16,6 +17,7 @@ import {
 import { IconCpu, IconPlayerStop, IconTrash } from "@tabler/icons-react";
 import { cancelarExecucao, cancelarSubagente } from "../api/run";
 import type { WorkflowTask } from "../api/types";
+import { alvoDaFerramenta, categoriaDaFerramenta, iconeDaCategoria, verboDaFerramenta } from "./ferramentas";
 import { useT } from "./i18n";
 
 export interface TrackedAgentRun {
@@ -30,6 +32,8 @@ export interface TrackedAgentRun {
   task: string;
   status: "running" | "completed" | "failed" | "cancelled";
   lastTool?: string;
+  lastToolName?: string;
+  lastToolSummary?: string;
   startedAt: number;
   finishedAt?: number;
 }
@@ -116,6 +120,16 @@ export function PainelAgentes({ runs, tasks = [], onClearFinished }: Props) {
 
   const runningCount = runs.filter((r) => r.status === "running").length;
   const finishedCount = runs.length - runningCount;
+  const pararTodos = () => {
+    const ids = new Set(runs.filter((item) => item.status === "running" && item.kind === "coordinator")
+      .flatMap((item) => item.runId ? [item.runId] : []));
+    for (const id of ids) void cancelarExecucao(id).catch(() => {});
+    for (const item of runs) {
+      if (item.status === "running" && item.kind === "subagent") {
+        void cancelarSubagente(item.id).catch(() => {});
+      }
+    }
+  };
 
   return (
     <Stack gap="sm" h="100%" p="sm" style={{ minHeight: 0 }}>
@@ -234,10 +248,11 @@ export function PainelAgentes({ runs, tasks = [], onClearFinished }: Props) {
                               color="red"
                               variant="subtle"
                               aria-label={item.kind === "subagent" ? t("Parar subagente") : t("Parar execução")}
+                              disabled={item.kind === "coordinator" && !item.runId}
                               onClick={() => {
                                 if (item.kind === "subagent") {
                                   void cancelarSubagente(item.id).catch(() => {});
-                                } else {
+                                } else if (item.runId) {
                                   void cancelarExecucao(item.runId).catch(() => {});
                                 }
                               }}
@@ -253,11 +268,24 @@ export function PainelAgentes({ runs, tasks = [], onClearFinished }: Props) {
                       {item.task}
                     </Text>
 
-                    {item.lastTool && item.status === "running" && (
-                      <Text size="xs" c="blue" truncate>
-                        {item.lastTool}
-                      </Text>
-                    )}
+                    {item.lastTool && item.status === "running" && (() => {
+                      const toolName = item.lastToolName ?? item.lastTool.split(":")[0]?.trim() ?? item.lastTool;
+                      const cat = categoriaDaFerramenta(toolName);
+                      const ToolIcon = iconeDaCategoria(cat);
+                      const alvo = item.lastToolName
+                        ? alvoDaFerramenta({ callId: item.id, name: item.lastToolName, summary: item.lastToolSummary ?? "" })
+                        : item.lastTool;
+                      return (
+                        <Group gap={5} wrap="nowrap" style={{ minWidth: 0 }}>
+                          <Box component="span" aria-hidden="true" style={{ display: "inline-flex", color: "var(--mantine-color-blue-6)", flexShrink: 0 }}>
+                            <ToolIcon size={13} aria-hidden="true" />
+                          </Box>
+                          <Text size="xs" c="blue" truncate>
+                            {item.lastToolName ? `${verboDaFerramenta(cat, true, t)} ${alvo}`.trim() : item.lastTool}
+                          </Text>
+                        </Group>
+                      );
+                    })()}
                   </Stack>
                 </Paper>
               );
@@ -272,7 +300,7 @@ export function PainelAgentes({ runs, tasks = [], onClearFinished }: Props) {
           color="red"
           variant="light"
           leftSection={<IconPlayerStop size={14} />}
-          onClick={() => void cancelarExecucao().catch(() => {})}
+          onClick={pararTodos}
         >
           {t("Parar todos")}
         </Button>
