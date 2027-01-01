@@ -7,6 +7,8 @@ export const listarFontesDoSistema = () => invoke<string[]>("list_system_fonts")
 
 export const setupInicialPendente = () => invoke<boolean>("initial_setup_pending");
 
+export const avisoBanco = () => invoke<string | null>("database_warning");
+
 export const salvarPerfil = (profile: Profile) => invoke<void>("set_profile", { profile });
 
 export const lerPadroesAgente = () => invoke<AgentDefaults>("get_agent_defaults");

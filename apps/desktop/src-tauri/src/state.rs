@@ -137,3 +137,16 @@ pub fn bloquear<T>(trava: &Mutex<T>) -> Result<MutexGuard<'_, T>, ErroApp> {
 pub fn erro_interno(erro: impl Display) -> ErroApp {
     ErroApp::interno(erro)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_em_memoria_preserva_o_aviso_para_a_interface() {
+        let (_store, aviso) = banco_em_memoria("falha simulada".into()).expect("abre em memória");
+        let aviso = aviso.expect("fallback informa a interface");
+        assert!(aviso.contains("falha simulada"));
+        assert!(aviso.contains("nada será salvo"));
+    }
+}
