@@ -345,3 +345,22 @@
 .chat-diff-line--adicionada .chat-diff-sign { color: light-dark(#18733a, #79d997); }
 .chat-diff-fold { display: block; width: 100%; color: var(--mantine-color-dimmed); background: var(--mantine-color-default); border: 0; cursor: pointer; text-align: center; font: inherit; }
 .chat-diff-word { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+
+/* Lista de PRs de uma conversa, aberta pelo botão de resumo. */
+.agork-pr-linha {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: var(--mantine-radius-sm);
+  color: var(--mantine-color-text);
+  text-decoration: none;
+}
+.agork-pr-linha:hover { background: var(--agork-ink-2); }
+.agork-pr-encerrados {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--mantine-color-default-border);
+}

@@ -26,7 +26,8 @@ export function LinkExterno({ url, children, ariaLabel, className }: {
         onClick={(e) => { e.preventDefault(); e.stopPropagation(); open(); }}
         onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); open(); } }}
       >{children ?? url}</a></Menu.Target>
-      <Menu.Dropdown><Menu.Item onClick={open}>{t("Abrir")}</Menu.Item>
+      {/* O menu fica num portal: sem isto, o clique nele fecharia o popover que contém o link. */}
+      <Menu.Dropdown onMouseDown={(e) => e.stopPropagation()} onTouchStart={(e) => e.stopPropagation()}><Menu.Item onClick={open}>{t("Abrir")}</Menu.Item>
         <Menu.Item onClick={copy}>{t("Copiar link")}</Menu.Item></Menu.Dropdown>
     </Menu>
     {error && <span role="alert" style={{ display: "inline-block", marginInlineStart: 6 }}>
