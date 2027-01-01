@@ -65,6 +65,7 @@ interface Props {
   settingsAtivo?: boolean;
   appVersion?: string | null;
   updateVersion?: string | null;
+  updateCheckError?: string | null;
   onOpenUpdate?: () => void;
   /** No Linux, com a coluna à direita, os botões da janela ficam no cabeçalho dela. */
   controlesJanela?: boolean;
@@ -125,6 +126,7 @@ export function BarraLateral({
   settingsAtivo = false,
   appVersion = null,
   updateVersion = null,
+  updateCheckError = null,
   onOpenUpdate,
   controlesJanela = false,
   ladoDireito = false,
@@ -185,9 +187,11 @@ export function BarraLateral({
     { label: t("Workflow"), icone: IconRoute, ativo: !settingsAtivo && workflowAtivo, abrir: onAbrirWorkflow, contador: 0 },
     { label: t("Modules"), icone: IconPuzzle, ativo: !settingsAtivo && modulesAtivo, abrir: onAbrirSkills, contador: 0 },
   ];
-  const rotuloVersao = updateVersion
-    ? t("Atualização disponível: v{version}", { version: updateVersion })
-    : t("Agork v{version} · Verificar atualizações", { version: appVersion ?? "" });
+  const rotuloVersao = updateCheckError
+    ? t("Falha ao verificar atualizações")
+    : updateVersion
+      ? t("Atualização disponível: v{version}", { version: updateVersion })
+      : t("Agork v{version} · Verificar atualizações", { version: appVersion ?? "" });
 
   // Algo pendente ou rodando em cada projeto, para o seletor avisar sobre os que não estão na tela.
   const avisos: Record<string, AvisoDoProjeto> = {};
@@ -704,7 +708,7 @@ export function BarraLateral({
         />
         {appVersion ? (
           <Tooltip label={rotuloVersao} position="top" withArrow>
-            <Indicator inline size={8} offset={2} color="blue" processing disabled={!updateVersion}>
+            <Indicator inline size={8} offset={2} color={updateCheckError ? "orange" : "blue"} processing={!!updateVersion} disabled={!updateVersion && !updateCheckError}>
               <UnstyledButton
                 onClick={onOpenUpdate}
                 aria-label={rotuloVersao}
@@ -714,10 +718,11 @@ export function BarraLateral({
                   fontSize: "calc(var(--agork-font-size, 13px) * 0.78)",
                   whiteSpace: "nowrap",
                   fontWeight: updateVersion ? 600 : 500,
-                  color: updateVersion ? "var(--mantine-color-blue-filled)" : "var(--mantine-color-dimmed)",
+                  color: updateCheckError ? "var(--mantine-color-orange-filled)" : updateVersion ? "var(--mantine-color-blue-filled)" : "var(--mantine-color-dimmed)",
                   background: updateVersion ? "var(--mantine-color-blue-light)" : "transparent",
                 }}
               >
+                {updateCheckError && <IconAlertCircle size={13} style={{ verticalAlign: "middle", marginRight: 3 }} />}
                 v{appVersion}
               </UnstyledButton>
             </Indicator>
