@@ -9,6 +9,7 @@ export interface AppPreferences {
   sidebarSide: PanelSide;
   sidebarWidth: number;
   panelWidth: number;
+  reviewPanelWidth: number;
   panelSides: Record<PanelSideKey, PanelSide>;
   theme: AppTheme;
   appFont: string;
@@ -24,6 +25,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   sidebarSide: "left",
   sidebarWidth: 260,
   panelWidth: 420,
+  reviewPanelWidth: 640,
   panelSides: { terminal: "right", workflow: "right", git: "right" },
   theme: "default",
   appFont: "Fira Sans",

@@ -53,6 +53,16 @@
   box-sizing: border-box;
 }
 
+/* Com um painel ao lado, o cabeçalho fica estreito: sobram os ícones. */
+.chat-central { container-type: inline-size; }
+@container (max-width: 680px) {
+  .painel-rotulo, .cabecalho-contexto { display: none; }
+  .painel-botoes .mantine-Button-section:has(+ .mantine-Button-label > .painel-rotulo) { margin-inline-end: 0; }
+}
+
+/* A thread ocupa a janela toda, mas o texto mantém uma largura de leitura. */
+.chat-central--thread :is(.chat-central__messages, .chat-central__activity, .chat-central__composer-wrap) { max-width: 860px; }
+
 .chat-formatted { min-width: 0; font-size: var(--agork-font-size, 14px); line-height: 1.5; overflow-wrap: break-word; word-break: normal; }
 .chat-formatted > :first-child { margin-top: 0; }
 .chat-formatted > :last-child { margin-bottom: 0; }

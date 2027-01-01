@@ -40,7 +40,10 @@ import { reposDaConversa, useRepositorios } from "./ui/repositorios";
 import { lerFixados, ordenarProjetos } from "./ui/projetos-fixados";
 import { getProjectLocalSettings, hasProjectLocalSettings, loadProfiles } from "./ui/project-settings-store";
 import { saveProjectWorkProfile } from "./api/work-profiles";
-import { SplitWorkspaceView } from "./ui/SplitWorkspaceView";
+import { BotoesDoPainel } from "./ui/BotoesDoPainel";
+import { PainelAmbiente } from "./ui/PainelAmbiente";
+import { PainelRevisar } from "./ui/PainelRevisar";
+import { obterWorktreeThread } from "./ui/thread-worktrees";
 import { PainelLateral } from "./ui/PainelLateral";
 import type { SkillSelection } from "./ui/SkillEditorWorkspace";
 import { carregarMensagensProjeto, gerarTituloThread, salvarMensagensProjeto, semImagensEmbutidas, type ChatMessage, type ChatSession } from "./ui/chat-types";
@@ -434,6 +437,7 @@ export default function App() {
 
   const aplicarNavEntry = (entry: { mode: "chat" | "project" | "workflow" | "skills" | "report"; projectRoot?: string | null }) => {
     navegandoHistorico.current = true;
+    setThreadSelecionadaId(null);
     setWorkflowAtivo(entry.mode === "workflow");
     setSkillsAtivo(entry.mode === "skills");
     setReportArtifactProject(null);
@@ -498,7 +502,8 @@ export default function App() {
     }
   });
   const { setColorScheme } = useMantineColorScheme();
-  const [painelAberto, setPainelAberto] = useState<PainelId | null>(null);
+  const [skillEditor, setSkillEditor] = useState<SkillSelection | null>(null);
+  const [painelPedido, setPainelAberto] = useState<PainelId | null>(null);
   const [gitInitialRepo, setGitInitialRepo] = useState<string | null>(null);
   useEffect(() => {
     const open = (event: Event) => {
@@ -512,6 +517,14 @@ export default function App() {
   }, []);
   const [maximizado, setMaximizado] = useState(false);
   const [threadSelecionadaId, setThreadSelecionadaId] = useState<string | null>(null);
+  // A thread ocupa a área do chat; outra tela aberta fica na frente dela.
+  const threadNaTela = threadSelecionadaId && !reportArtifactProject && !inboxAtivo && !workflowAtivo && !skillsAtivo && !skillEditor
+    ? threadSelecionadaId : null;
+  const painelAberto = painelPedido === "revisar" && !threadNaTela ? null : painelPedido;
+  // O chat principal marca qual thread está aberta; avisa quando ela sai por qualquer caminho.
+  useEffect(() => {
+    if (!threadSelecionadaId) window.dispatchEvent(new Event("agork:thread-close"));
+  }, [threadSelecionadaId]);
   const jira = useJira();
   // Repositório que o painel Git deve abrir; `seq` repete o pedido ao clicar de novo.
   const [repoDoPainel, setRepoDoPainel] = useState<{ path: string; seq: number } | null>(null);
@@ -520,7 +533,6 @@ export default function App() {
   threadsPorProjetoRef.current = threadsPorProjeto;
   const [mensagensPorProjeto, setMensagensPorProjeto] = useState<Record<string, ChatMessage[]>>({});
   const [threadStatusPorId, setThreadStatusPorId] = useState<Record<string, "running" | "completed" | "queued">>({});
-  const [skillEditor, setSkillEditor] = useState<SkillSelection | null>(null);
   const [skillsLista, setSkillsLista] = useState<SkillInfo[]>([]);
   const [novaSkillAberto, setNovaSkillAberto] = useState(false);
   const [agenteWorkflowParaEditar, setAgenteWorkflowParaEditar] = useState<string | null>(null);
@@ -891,30 +903,23 @@ export default function App() {
   const alternarMaximizado = () => setMaximizado((atual) => !atual);
 
   const fecharPainel = () => {
-    window.dispatchEvent(new Event("agork:thread-close"));
     setPainelAberto(null);
     setMaximizado(false);
-    setThreadSelecionadaId(null);
   };
+  const alternarPainelRef = useRef(alternarPainel);
+  alternarPainelRef.current = alternarPainel;
+  const alternarPainelEstavel = useCallback((painel: PainelId) => alternarPainelRef.current(painel), []);
+  const voltarAoChat = useCallback(() => setThreadSelecionadaId(null), []);
+  const abrirRevisao = useCallback(() => setPainelAberto("revisar"), []);
 
   useEffect(() => {
     const abrirThread = (event: Event) => {
       const threadId = (event as CustomEvent<string>).detail;
       if (!threadId) return;
       setThreadSelecionadaId(threadId);
-      setPainelAberto("thread");
       setMaximizado(false);
     };
-    const fecharThread = () => {
-      setThreadSelecionadaId(null);
-      setPainelAberto((atual) => {
-        if (atual === "thread") {
-          setMaximizado(false);
-          return null;
-        }
-        return atual;
-      });
-    };
+    const fecharThread = () => setThreadSelecionadaId(null);
     const atualizarStatusThread = (event: Event) => {
       const { threadId, status } = (event as CustomEvent<{ threadId?: string; status?: "running" | "completed" | "queued" | "idle" }>).detail ?? {};
       if (!threadId || !status) return;
@@ -955,137 +960,11 @@ export default function App() {
     workflow: "Workflow",
     tasks: "Task list",
     git: "Git",
-    thread: "Thread",
-    split: "Painel dividido",
+    revisar: "Revisar",
+    ambiente: "Ambiente",
     agents: "Agentes e subagentes",
     tickets: "Tickets",
   };
-  const ladoPainel = painelAberto && painelAberto !== "thread" && painelAberto !== "tasks" && painelAberto !== "split" && painelAberto !== "agents" && painelAberto !== "tickets" ? preferencias.panelSides[painelAberto] : "right";
-
-  const painel = !skillEditor && painelAberto && (
-    <Box className={`workspace-side-panel${maximizado ? " workspace-side-panel--maximized" : ""}${painelAberto === "split" ? " workspace-side-panel--split-tabs" : ""}`} style={{ width: maximizado ? undefined : `min(${preferencias.panelWidth}px, 100%)` }}>
-      <PainelLateral
-        key={`${painelAberto}:${projetoAtual?.root ?? "sem-projeto"}`}
-        titulo={titulosPainel[painelAberto]}
-        ocultarCabecalho={painelAberto === "terminal" || painelAberto === "git" || painelAberto === "split" || painelAberto === "thread"}
-        onFechar={fecharPainel}
-        maximizado={maximizado}
-        onAlternarMaximizado={alternarMaximizado}
-      >
-        {painelAberto === "split" && (
-          <SplitWorkspaceView
-            renderComponent={(kind) => {
-              if (kind === "terminal") {
-                return <PainelTerminal ocultarBarra commandRequest={terminalCommandRequest} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} onCommandSent={(id) => setTerminalCommandRequest((current) => current?.id === id ? null : current)} />;
-              }
-              if (kind === "workflow") {
-                return <PainelWorkflow
-                  versao={versaoConfiguracoes}
-                  onEditAgent={editarAgenteWorkflow}
-                  activeRuns={execucoesAgentes}
-                  onOpenThread={(threadId) => {
-                    setWorkflowAtivo(false);
-                    setPainelAberto((atual) => (atual === "workflow" ? null : atual));
-                    const projetoDaThread = projetos.find((p) => (threadsPorProjeto[p.root] ?? []).some((t) => t.id === threadId)) ?? projetoAtual;
-                    if (projetoDaThread) void abrirThreadDoProjeto(projetoDaThread, threadId);
-                  }}
-                />;
-              }
-              if (kind === "tasks") {
-                  return (
-                  <PainelTarefas
-                    tasks={quadroTarefas.tasks}
-                    aguardandoLiberacao={tarefasAguardandoLiberacao}
-                    onDeleteTasks={(ids) => {
-                      const remover = new Set(ids);
-                      excluirTarefas(ids);
-                      setTarefaSelecionadaId((atual) => (atual && remover.has(atual) ? null : atual));
-                    }}
-                    onSelectTask={(task) => {
-                      setTarefaSelecionadaId(task.id);
-                    }}
-                    onLiberar={async () => {
-                      if (!liberacaoTarefas) return;
-                      await decidirPlano(true, "", liberacaoTarefas.approvalId, liberacaoTarefas.runId);
-                      concluirAprovacao(liberacaoTarefas.approvalId);
-                    }}
-                  />
-                );
-              }
-              if (kind === "agents") {
-                return (
-                  <PainelAgentes
-                    runs={execucoesAgentes}
-                    tasks={quadroTarefas.tasks}
-                    onClearFinished={() => setExecucoesAgentes((atual) => atual.filter((item) => item.status === "running"))}
-                  />
-                );
-              }
-              if (kind === "git") {
-                return <PainelGit repoAlvo={repoDoPainel} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} initialRepo={gitInitialRepo} projectRoot={projetoAtual?.root ?? null} />;
-              }
-              return null;
-            }}
-          />
-        )}
-        {painelAberto === "terminal" && <PainelTerminal commandRequest={terminalCommandRequest} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} onCommandSent={(id) => setTerminalCommandRequest((current) => current?.id === id ? null : current)} />}
-        {painelAberto === "workflow" && <PainelWorkflow
-                  versao={versaoConfiguracoes}
-                  onEditAgent={editarAgenteWorkflow}
-                  activeRuns={execucoesAgentes}
-                  onOpenThread={(threadId) => {
-                    setWorkflowAtivo(false);
-                    setPainelAberto((atual) => (atual === "workflow" ? null : atual));
-                    const projetoDaThread = projetos.find((p) => (threadsPorProjeto[p.root] ?? []).some((t) => t.id === threadId)) ?? projetoAtual;
-                    if (projetoDaThread) void abrirThreadDoProjeto(projetoDaThread, threadId);
-                  }}
-                />}
-        {painelAberto === "tasks" && <PainelTarefas tasks={quadroTarefas.tasks} aguardandoLiberacao={tarefasAguardandoLiberacao} onDeleteTasks={(ids) => {
-          const remover = new Set(ids);
-          excluirTarefas(ids);
-          setTarefaSelecionadaId((atual) => (atual && remover.has(atual) ? null : atual));
-        }} onSelectTask={(task) => {
-          setTarefaSelecionadaId(task.id);
-        }} onLiberar={async () => {
-          if (!liberacaoTarefas) return;
-          await decidirPlano(true, "", liberacaoTarefas.approvalId, liberacaoTarefas.runId);
-          concluirAprovacao(liberacaoTarefas.approvalId);
-        }} />}
-        {painelAberto === "tickets" && <PainelTickets jira={jira} onComecar={projetoAtual ? (ticket) => {
-          setChatOnly(false);
-          setThreadSelecionadaId(null);
-          // Depois do render: o chat do projeto precisa estar montado para receber o texto.
-          window.setTimeout(() => window.dispatchEvent(new CustomEvent("agork:chat-prefill", {
-            detail: { prompt: `Vamos trabalhar no ticket ${ticket.key} do Jira: ${ticket.summary}\n${ticket.url}` },
-          })), 0);
-        } : undefined} />}
-        {painelAberto === "git" && <PainelGit repoAlvo={repoDoPainel} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} initialRepo={gitInitialRepo} projectRoot={projetoAtual?.root ?? null} />}
-        {painelAberto === "agents" && (
-          <PainelAgentes
-            runs={execucoesAgentes}
-            tasks={quadroTarefas.tasks}
-            onClearFinished={() => setExecucoesAgentes((atual) => atual.filter((item) => item.status === "running"))}
-          />
-        )}
-        {painelAberto === "thread" && threadSelecionadaId && (
-          <Suspense fallback={null}><ChatCentralConectado key={`thread:${threadSelecionadaId}`} compact threadViewId={threadSelecionadaId}
-            messageKey={chatOnly ? chaveChat(chatAtualId) : chaveProjeto(projetoAtual?.root)}
-            externalRunning={threadStatusPorId[threadSelecionadaId] === "running"}
-            projetoAtual={chatOnly ? null : projetoAtual} chatOnly={chatOnly}
-            keepToolActivityInChat={preferencias.keepToolActivityInChat !== false} maximizado={maximizado}
-            onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} /></Suspense>
-        )}
-      </PainelLateral>
-      {!maximizado && (
-        <PanelResizeHandle
-          side={ladoPainel}
-          width={preferencias.panelWidth}
-          onResize={(width) => setPreferencias((atual) => ({ ...atual, panelWidth: width }))}
-        />
-      )}
-    </Box>
-  );
-
   // Arrastar o divisor muda a largura a cada pixel: a gravação fica agendada para não
   // disparar IPC e escrita em localStorage em cada movimento do mouse.
   useEffect(() => {
@@ -1115,7 +994,7 @@ export default function App() {
   }, [preferencias.theme, preferencias.appFont, preferencias.appFontSize, preferencias.terminalFont, preferencias.terminalFontSize, setColorScheme]);
 
   useEffect(() => {
-    if (!chatOnly || !painelAberto || painelAberto === "thread") return;
+    if (!chatOnly || !painelAberto) return;
     setPainelAberto(null);
     setMaximizado(false);
   }, [chatOnly, painelAberto]);
@@ -1428,6 +1307,7 @@ export default function App() {
   };
 
   const abrir = async (projeto: ProjectInfo) => {
+    if (projetoAtualRef.current?.root !== projeto.root) setThreadSelecionadaId(null);
     if (projeto.kind === "google-drive") {
       await ativarProjeto(projeto);
       setPainelAberto(null);
@@ -1528,6 +1408,7 @@ export default function App() {
 
   const mudarModoChat = (ativo: boolean) => {
     setSkillEditor(null);
+    setThreadSelecionadaId(null);
     setChatOnly(ativo);
     if (!ativo) return;
     if (chatAtualId && chats.some((chat) => chat.id === chatAtualId)) return;
@@ -1547,10 +1428,11 @@ export default function App() {
       setChatOnly(false);
     }
     setThreadSelecionadaId(threadId);
-    setPainelAberto("thread");
+    setMaximizado(false);
   };
 
   const abrirChat = (chat: ChatSession) => {
+    setThreadSelecionadaId(null);
     setChatAtualId(chat.id);
     if (!mensagensStore.has(chaveChat(chat.id))) mensagensStore.set(chaveChat(chat.id), chat.messages);
     setChatOnly(true);
@@ -1654,7 +1536,6 @@ export default function App() {
   const spotlightHandlersRef = useRef({
     abrirProjeto: (projeto: ProjectInfo) => {
       setSkillEditor(null);
-      if (painelAberto === "thread") setPainelAberto(null);
       setThreadSelecionadaId(null);
       void abrir(projeto);
     },
@@ -1673,7 +1554,6 @@ export default function App() {
   spotlightHandlersRef.current = {
     abrirProjeto: (projeto: ProjectInfo) => {
       setSkillEditor(null);
-      if (painelAberto === "thread") setPainelAberto(null);
       setThreadSelecionadaId(null);
       void abrir(projeto);
     },
@@ -1807,6 +1687,128 @@ export default function App() {
     setMaximizado(false);
   };
 
+  const ladoPainel = painelAberto === "terminal" || painelAberto === "workflow" || painelAberto === "git" ? preferencias.panelSides[painelAberto] : "right";
+
+  // Cada pasta tem seus terminais, que continuam rodando com o painel escondido.
+  const raizDoTerminal = projetoAtual?.root ?? null;
+  const worktreeDoTerminal = raizDoTerminal && threadNaTela ? obterWorktreeThread(raizDoTerminal, threadNaTela)?.path ?? null : null;
+  const chaveDoTerminal = JSON.stringify([raizDoTerminal, worktreeDoTerminal]);
+  const terminalVisivel = painelAberto === "terminal" && !skillEditor;
+  const [terminais, setTerminais] = useState<{ chave: string; worktree: string | null }[]>([]);
+  useEffect(() => {
+    if (!terminalVisivel) return;
+    setTerminais((atual) => atual.some((item) => item.chave === chaveDoTerminal) ? atual : [...atual, { chave: chaveDoTerminal, worktree: worktreeDoTerminal }]);
+  }, [terminalVisivel, chaveDoTerminal, worktreeDoTerminal]);
+
+  const larguraDoPainel = painelAberto === "revisar" ? preferencias.reviewPanelWidth : preferencias.panelWidth;
+  const alcaDoPainel = !maximizado && (
+    <PanelResizeHandle
+      side={ladoPainel}
+      width={larguraDoPainel}
+      onResize={(width) => setPreferencias((atual) => ({ ...atual, [painelAberto === "revisar" ? "reviewPanelWidth" : "panelWidth"]: width }))}
+    />
+  );
+  const classeDoPainel = `workspace-side-panel${maximizado ? " workspace-side-panel--maximized" : ""}`;
+  const estiloDoPainel = { width: maximizado ? undefined : `min(${larguraDoPainel}px, 100%)` };
+
+  const painelDoTerminal = terminais.length > 0 && (
+    <Box className={classeDoPainel} style={{ ...estiloDoPainel, display: terminalVisivel ? undefined : "none" }}>
+      {terminais.map(({ chave, worktree }) => {
+        const visivel = terminalVisivel && chave === chaveDoTerminal;
+        return (
+          <Box key={chave} h="100%" style={{ display: visivel ? undefined : "none" }}>
+            <PainelTerminal
+              visivel={visivel}
+              worktreePath={worktree}
+              commandRequest={visivel ? terminalCommandRequest : null}
+              maximizado={maximizado}
+              onAlternarMaximizado={alternarMaximizado}
+              onFechar={fecharPainel}
+              onEncerrar={() => { fecharPainel(); setTerminais((atual) => atual.filter((item) => item.chave !== chave)); }}
+              onCommandSent={(id) => setTerminalCommandRequest((current) => current?.id === id ? null : current)}
+            />
+          </Box>
+        );
+      })}
+      {alcaDoPainel}
+    </Box>
+  );
+
+  const painel = !skillEditor && painelAberto && painelAberto !== "terminal" && (
+    <Box className={classeDoPainel} style={estiloDoPainel}>
+      <PainelLateral
+        key={`${painelAberto}:${projetoAtual?.root ?? "sem-projeto"}`}
+        titulo={titulosPainel[painelAberto]}
+        ocultarCabecalho={painelAberto === "git"}
+        onFechar={fecharPainel}
+        maximizado={maximizado}
+        onAlternarMaximizado={alternarMaximizado}
+      >
+        {painelAberto === "revisar" && projetoAtual && threadNaTela && (
+          <PainelRevisar key={threadNaTela} projectRoot={projetoAtual.root} messageKey={chaveProjeto(projetoAtual.root)} threadId={threadNaTela} />
+        )}
+        {painelAberto === "ambiente" && projetoAtual && (
+          <PainelAmbiente
+            projectRoot={projetoAtual.root}
+            repositorios={repositorios}
+            reposDaConversa={reposUsados}
+            onAbrirRepositorio={abrirRepositorio}
+            jira={jira}
+            onAbrirTickets={() => alternarPainel("tickets")}
+            onAbrirModulos={() => { setInboxAtivo(false); if (!skillsAtivo) void abrirSkills(); }}
+          />
+        )}
+        {painelAberto === "workflow" && <PainelWorkflow
+                  versao={versaoConfiguracoes}
+                  onEditAgent={editarAgenteWorkflow}
+                  activeRuns={execucoesAgentes}
+                  onOpenThread={(threadId) => {
+                    setWorkflowAtivo(false);
+                    setPainelAberto((atual) => (atual === "workflow" ? null : atual));
+                    const projetoDaThread = projetos.find((p) => (threadsPorProjeto[p.root] ?? []).some((t) => t.id === threadId)) ?? projetoAtual;
+                    if (projetoDaThread) void abrirThreadDoProjeto(projetoDaThread, threadId);
+                  }}
+                />}
+        {painelAberto === "tasks" && <PainelTarefas tasks={quadroTarefas.tasks} aguardandoLiberacao={tarefasAguardandoLiberacao} onDeleteTasks={(ids) => {
+          const remover = new Set(ids);
+          excluirTarefas(ids);
+          setTarefaSelecionadaId((atual) => (atual && remover.has(atual) ? null : atual));
+        }} onSelectTask={(task) => {
+          setTarefaSelecionadaId(task.id);
+        }} onLiberar={async () => {
+          if (!liberacaoTarefas) return;
+          await decidirPlano(true, "", liberacaoTarefas.approvalId, liberacaoTarefas.runId);
+          concluirAprovacao(liberacaoTarefas.approvalId);
+        }} />}
+        {painelAberto === "tickets" && <PainelTickets jira={jira} onComecar={projetoAtual ? (ticket) => {
+          setChatOnly(false);
+          setThreadSelecionadaId(null);
+          // Depois do render: o chat do projeto precisa estar montado para receber o texto.
+          window.setTimeout(() => window.dispatchEvent(new CustomEvent("agork:chat-prefill", {
+            detail: { prompt: `Vamos trabalhar no ticket ${ticket.key} do Jira: ${ticket.summary}\n${ticket.url}` },
+          })), 0);
+        } : undefined} />}
+        {painelAberto === "git" && <PainelGit repoAlvo={repoDoPainel} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} initialRepo={gitInitialRepo} projectRoot={projetoAtual?.root ?? null} />}
+        {painelAberto === "agents" && (
+          <PainelAgentes
+            runs={execucoesAgentes}
+            tasks={quadroTarefas.tasks}
+            onClearFinished={() => setExecucoesAgentes((atual) => atual.filter((item) => item.status === "running"))}
+          />
+        )}
+      </PainelLateral>
+      {alcaDoPainel}
+    </Box>
+  );
+
+  const raizDosBotoes = !chatOnly && projetoAtual && projetoAtual.kind !== "google-drive" ? projetoAtual.root : null;
+  const botoesDoChat = useMemo(() => raizDosBotoes && (
+    <BotoesDoPainel projectRoot={raizDosBotoes} messageKey={chaveProjeto(raizDosBotoes)} threadId={null} aberto={painelAberto} onAlternar={alternarPainelEstavel} />
+  ), [raizDosBotoes, painelAberto, alternarPainelEstavel]);
+  const botoesDaThread = useMemo(() => raizDosBotoes && threadNaTela && (
+    <BotoesDoPainel projectRoot={raizDosBotoes} messageKey={chaveProjeto(raizDosBotoes)} threadId={threadNaTela} aberto={painelAberto} onAlternar={alternarPainelEstavel} />
+  ), [raizDosBotoes, threadNaTela, painelAberto, alternarPainelEstavel]);
+
   const propsSidebar = {
     projetos,
     qualityResults: quality.results,
@@ -1824,7 +1826,7 @@ export default function App() {
     },
     showCompletedThreads: preferencias.showCompletedThreadsInSidebar,
     threadStatusPorId,
-    threadSelecionadaId: painelAberto === "thread" ? threadSelecionadaId : null,
+    threadSelecionadaId: threadNaTela,
     busca: "",
     onMudarModo: (chat: boolean) => {
       sairDasTelas();
@@ -1888,10 +1890,6 @@ export default function App() {
     onAbrirProjeto: (projeto: ProjectInfo) => {
       sairDasTelas();
       if (chatOnly) mudarModoChat(false);
-      if (painelAberto === "thread") {
-        setPainelAberto(null);
-        setMaximizado(false);
-      }
       setThreadSelecionadaId(null);
       void abrir(projeto);
     },
@@ -2046,7 +2044,7 @@ export default function App() {
 
       <AppShell.Main pt="var(--agork-titlebar-height)" pb={0} style={{ position: "relative", height: "100dvh", boxSizing: "border-box", minHeight: 0, overflow: "hidden" }}>
         <Suspense fallback={null}>
-        <Box className={`app-content-frame${painelAberto && !skillEditor ? ` app-content-frame--panel-${ladoPainel}${maximizado ? " app-content-frame--maximized" : ""}${painelAberto === "terminal" || painelAberto === "thread" || painelAberto === "git" || painelAberto === "tasks" || painelAberto === "split" ? " app-content-frame--terminal" : ""}` : ""}`} style={{ position: "relative", width: "100%", height: "100%", minWidth: 0, minHeight: 0 }}>
+        <Box className={`app-content-frame${painelAberto && !skillEditor ? ` app-content-frame--panel-${ladoPainel}${maximizado ? " app-content-frame--maximized" : ""}${painelAberto === "terminal" || painelAberto === "revisar" || painelAberto === "git" || painelAberto === "tasks" ? " app-content-frame--terminal" : ""}` : ""}`} style={{ position: "relative", width: "100%", height: "100%", minWidth: 0, minHeight: 0 }}>
           <Box className={`workspace-main${painelAberto && !skillEditor && !maximizado ? " workspace-main--split" : ""}`} style={{
             minWidth: 0,
             height: "100%",
@@ -2146,7 +2144,7 @@ export default function App() {
                   </Box>
                 </Suspense>
               )}
-              <Box style={{ flex: 1, minHeight: 0, display: !reportArtifactProject && !inboxAtivo && !workflowAtivo && !skillsAtivo && !skillEditor ? "flex" : "none", flexDirection: "column" }}>
+              <Box style={{ flex: 1, minHeight: 0, display: !threadNaTela && !reportArtifactProject && !inboxAtivo && !workflowAtivo && !skillsAtivo && !skillEditor ? "flex" : "none", flexDirection: "column" }}>
                 <ChatCentralConectado
                   key="main-chat"
                   projetoAtual={chatOnly ? null : projetoAtual}
@@ -2156,12 +2154,28 @@ export default function App() {
                   messageKey={chatOnly ? chaveChat(chatAtualId) : chaveProjeto(projetoAtual?.root)}
                   tasks={chatOnly ? undefined : quadroTarefas.tasks}
                   keepToolActivityInChat={preferencias.keepToolActivityInChat !== false}
-                  splitAberto={painelAberto === "split"}
-                  onAlternarSplit={() => alternarPainel("split")}
+                  acoesCabecalho={botoesDoChat}
                   branchAtual={chatOnly ? null : branchAtual}
                   onAbrirGit={chatOnly ? undefined : () => alternarPainel("git")}
                 />
               </Box>
+              {threadNaTela && (
+                <Box style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+                  <ChatCentralConectado
+                    key={`thread:${threadNaTela}`}
+                    compact
+                    threadViewId={threadNaTela}
+                    messageKey={chatOnly ? chaveChat(chatAtualId) : chaveProjeto(projetoAtual?.root)}
+                    externalRunning={threadStatusPorId[threadNaTela] === "running"}
+                    projetoAtual={chatOnly ? null : projetoAtual}
+                    chatOnly={chatOnly}
+                    keepToolActivityInChat={preferencias.keepToolActivityInChat !== false}
+                    acoesCabecalho={botoesDaThread}
+                    onVoltarAoChat={voltarAoChat}
+                    onRevisar={abrirRevisao}
+                  />
+                </Box>
+              )}
               {inboxAtivo || workflowAtivo ? null : skillsAtivo ? (
                 <SkillsMarketplaceWorkspace
                   installedSkills={skillsLista}
@@ -2178,6 +2192,7 @@ export default function App() {
               ) : null}
           </Box>
           {painel}
+          {painelDoTerminal}
         </Box>
         </Suspense>
       </AppShell.Main>

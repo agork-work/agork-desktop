@@ -44,7 +44,7 @@ function useGates(ids: string[], refresh: boolean, element?: RefObject<HTMLDivEl
     window.addEventListener("agork:quality-code-changed", onFocus);
     return () => { live = false; stop?.(); observer?.disconnect(); window.removeEventListener("focus", onFocus); window.removeEventListener("agork:quality-code-changed", onFocus); };
   }, [key, refresh, element]);
-  return key ? key.split(",").flatMap((id) => gates[id] ? [gates[id]] : []) : [];
+  return useMemo(() => key ? key.split(",").flatMap((id) => gates[id] ? [gates[id]] : []) : [], [key, gates]);
 }
 
 function statusInfo(gate: QualityGateRecord): { color: string; icon: React.ReactNode; label: string; vars?: Record<string, string | number> } {
@@ -86,35 +86,60 @@ function useFixCycles(gates: QualityGateRecord[]) {
   return cycles;
 }
 
-export function ThreadQualityStatus({ ids }: { ids: string[] }) {
+export type StatusDaQualidade = "fixing" | "running" | "failed" | "passed" | "incomplete" | null;
+
+/** Última verificação de cada repositório da thread, já contando as da correção automática. */
+export function useQualidadeDaThread(ids: string[], element?: RefObject<HTMLDivElement | null>) {
+  const base = useGates(ids, true, element);
+  const cycles = useFixCycles(base);
+  const extras = useGates(Object.values(cycles).flatMap((c) => c.gateId && !ids.includes(c.gateId) ? [c.gateId] : []), false);
+  return useMemo(() => {
+    const recentes = (gates: QualityGateRecord[]) => {
+      const porRepo = new Map<string, QualityGateRecord>();
+      for (const gate of gates) {
+        if (!porRepo.has(gate.repoPath) || porRepo.get(gate.repoPath)!.startedAt <= gate.startedAt) porRepo.set(gate.repoPath, gate);
+      }
+      return [...porRepo.values()];
+    };
+    const daThread = recentes(base);
+    const atuais = recentes([...base, ...extras]);
+    const fixes = daThread.flatMap((g) => {
+      const cycle = cycles[JSON.stringify([g.originRunId, g.repoPath])];
+      return cycle ? [cycle] : [];
+    });
+    const status: StatusDaQualidade = !atuais.length ? null
+      : fixes.some((c) => c.state === "fixing") ? "fixing"
+      : fixes.some((c) => c.state === "verifying") ? "running"
+      : fixes.some((c) => ["review", "exhausted", "interrupted"].includes(c.state)) ? "failed"
+      : atuais.some((g) => g.status === "running") ? "running"
+      : atuais.some((g) => g.status === "failed" && !g.stale) ? "failed"
+      : atuais.every((g) => g.status === "passed" && !g.stale) ? "passed" : "incomplete";
+    const falhas = atuais.filter((g) => !g.stale).flatMap((g) => g.checks)
+      .filter((c) => ["failed", "timed_out"].includes(c.status)).length;
+    return { atuais, ids: daThread.map((g) => g.id), status, falhas };
+  }, [base, extras, cycles]);
+}
+
+export function ThreadQualityStatus({ ids, onOpen }: { ids: string[]; onOpen?: () => void }) {
   const t = useT();
   const badgeRef = useRef<HTMLDivElement>(null);
-  const gates = useGates(ids, true, badgeRef);
-  const cycles = useFixCycles(gates);
+  const { status } = useQualidadeDaThread(ids, badgeRef);
   if (!ids.length) return null;
-  if (!gates.length) return <div ref={badgeRef} />;
-  const latest = new Map<string, QualityGateRecord>();
-  for (const gate of gates) {
-    if (!latest.has(gate.repoPath) || latest.get(gate.repoPath)!.startedAt <= gate.startedAt) latest.set(gate.repoPath, gate);
-  }
-  const current = [...latest.values()];
-  const fixes = current.flatMap((g) => {
-    const cycle = cycles[JSON.stringify([g.originRunId, g.repoPath])];
-    return cycle ? [cycle] : [];
-  });
-  const status = fixes.some((c) => c.state === "fixing") ? "fixing"
-    : fixes.some((c) => c.state === "verifying") ? "running"
-    : fixes.some((c) => ["review", "exhausted", "interrupted"].includes(c.state)) ? "failed"
-    : current.some((g) => g.status === "running") ? "running"
-    : current.some((g) => g.status === "failed" && !g.stale) ? "failed"
-    : current.every((g) => g.status === "passed" && !g.stale) ? "passed" : "incomplete";
+  if (!status) return <div ref={badgeRef} />;
   const label = status === "fixing" ? "Corrigindo" : status === "running" ? "Verificando o código" : status === "failed" ? "Precisa de você"
     : status === "passed" ? "Sua vez · Código verificado" : "Sua vez";
+  if (onOpen) {
+    const resultado = { fixing: "Corrigindo", running: "Verificando", failed: "Com falha", passed: "Passou", incomplete: "Incompleto" }[status];
+    return <div ref={badgeRef} aria-live="polite"><Button size="compact-xs" variant="subtle" color={status === "failed" ? "red" : "gray"}
+      leftSection={status === "running" || status === "fixing" ? <Loader size={13} /> : <IconShieldCheck size={15} />} onClick={onOpen}>
+      Quality Gate · {t(resultado)}
+    </Button></div>;
+  }
   return <div ref={badgeRef} aria-live="polite"><Badge size="sm" variant="light" color={status === "running" || status === "fixing" ? "blue" : status === "failed" ? "red" : "gray"}>{t(label)}</Badge></div>;
 }
 
-export function CartaoQualityGate({ ids, onOpen, onFix, onAddGate, showOpen = true }: {
-  ids: string[]; onOpen: () => void; showOpen?: boolean; onFix: (prompt: string, label: string, gate: QualityGateRecord) => void; onAddGate: (id: string, previousId: string) => void;
+export function CartaoQualityGate({ ids, onOpen, onFix, onAddGate, showOpen = true, recolhido = false }: {
+  ids: string[]; onOpen: () => void; showOpen?: boolean; recolhido?: boolean; onFix: (prompt: string, label: string, gate: QualityGateRecord) => void; onAddGate: (id: string, previousId: string) => void;
 }) {
   const t = useT();
   const confirmar = useConfirmar();
@@ -169,7 +194,7 @@ export function CartaoQualityGate({ ids, onOpen, onFix, onAddGate, showOpen = tr
     catch (e) { setError(String(e)); }
   };
   if (!grouped.length) return <div ref={cardRef} />;
-  return <Paper ref={cardRef} withBorder p="sm" radius="md" mt="sm">
+  return <Paper ref={cardRef} withBorder={!recolhido} p={recolhido ? 0 : "sm"} radius="md" mt={recolhido ? 0 : "sm"} bg={recolhido ? "transparent" : undefined}>
     <Stack gap="xs">
       {showOpen && <Group justify="space-between">
         <Button size="compact-xs" variant="subtle" leftSection={<IconShieldCheck size={15} />} onClick={onOpen}>Quality Gate</Button>
@@ -183,12 +208,18 @@ export function CartaoQualityGate({ ids, onOpen, onFix, onAddGate, showOpen = tr
         const review = cycle && ["review", "exhausted", "interrupted", "stopped"].includes(cycle.state);
         const running = gate.status === "running";
         const name = gate.repoPath.split(/[\\/]/).filter(Boolean).at(-1);
+        const podeCorrigir = failed.length > 0 && !fixing && !review && !running && !shown.stale;
+        const corrigir = () => {
+          const prompt = failed.map((c) => `${c.label}\n${c.output}`).join("\n\n");
+          onFix(prompt, failed.map((c) => t(qualityCheckName(c.kind))).join(", "), gate);
+        };
         return <Stack key={gate.id} gap={5}>
           {grouped.length > 1 && <Text size="xs" c="dimmed">{name}</Text>}
           <Group gap="xs" justify="space-between">
             <div aria-live="polite"><Group gap={6} wrap="nowrap"><Text component="span" c={info.color} style={{ display: "inline-flex" }}>{info.icon}</Text>
               <Text size="sm" fw={500}>{fixing ? t(cycle.state === "fixing" ? "Corrigindo · tentativa {attempt} de {limit}" : "Verificando o código", { attempt: cycle.attempt, limit: limits[gate.projectRoot] ?? 2 }) : review ? t("Precisa de você") : t(info.label, info.vars)}</Text></Group></div>
             <Group gap={4}>
+              {recolhido && podeCorrigir && <Button size="compact-xs" variant="light" onClick={corrigir}>{t("Corrigir tudo")}</Button>}
               {fixing && cycle ? <Button size="compact-xs" variant="subtle" onClick={() => void stopQualityFix(cycle.originRunId).catch((e) => setError(String(e)))}>{t("Parar")}</Button>
                 : running ? <Button size="compact-xs" variant="subtle" leftSection={<IconPlayerStop size={13} />}
                 onClick={() => void cancelQualityGate(gate.id).catch((e) => setError(String(e)))}>{t("Cancelar")}</Button>
@@ -196,15 +227,15 @@ export function CartaoQualityGate({ ids, onOpen, onFix, onAddGate, showOpen = tr
                   onClick={() => void rerun(gate)}>{t(gate.stale || gate.status === "cancelled" ? "Verificar agora" : "Rodar de novo")}</Button>}
             </Group>
           </Group>
-          {!running && <Text size="xs" c="dimmed">{(gate.checks.reduce((sum, check) => sum + check.durationMs, 0) / 1000).toFixed(1)}s</Text>}
+          {!running && !recolhido && <Text size="xs" c="dimmed">{(gate.checks.reduce((sum, check) => sum + check.durationMs, 0) / 1000).toFixed(1)}s</Text>}
           {cycle && <Text size="xs" c="dimmed">{t("Correções")}: {cycle.attempt} · {t("Tokens")}: {cycle.tokensInput + cycle.tokensOutput}
             {cycle.state === "accepted" && cycle.acceptedBy ? ` · ${cycle.acceptedBy}` : ""}</Text>}
           {cycle && cycle.attempt > 0 && <Button size="compact-xs" variant="subtle" onClick={() =>
             void getQualityFixFiles(cycle.originRunId).then(setFixFiles).catch((e) => setError(String(e)))
           }>{t("Ver alterações da correção")}</Button>}
           {(review || cycle?.state === "passed") && cycle?.detail && <Text size="xs" c={review ? "orange" : "dimmed"}>{t(cycle.detail)}</Text>}
-          <details open={gate.status === "failed" && !gate.stale ? true : undefined}>
-            <summary style={{ cursor: "pointer" }}><IconChevronDown size={13} /> {t("Ver verificações")}</summary>
+          <details open={!recolhido && gate.status === "failed" && !gate.stale ? true : undefined}>
+            <summary style={{ cursor: "pointer", display: "flex", alignItems: "center", gap: 4, fontSize: "var(--mantine-font-size-sm)" }}><IconChevronDown size={13} /> {t("Ver verificações")}</summary>
             <Stack gap="xs" mt="xs">
               {shown.checks.map((check) => {
                 const parsed = parseQualityOutput(check.output);
@@ -230,10 +261,7 @@ export function CartaoQualityGate({ ids, onOpen, onFix, onAddGate, showOpen = tr
             {cycle.state !== "stopped" && <Button size="compact-xs" variant="light" onClick={() => void continueQualityFix(shown.id).catch((e) => setError(String(e)))}>{t(cycle.state === "interrupted" ? "Continuar correção" : "Tentar mais uma vez")}</Button>}
             {["review", "exhausted"].includes(cycle.state) && <Button size="compact-xs" variant="subtle" onClick={() => void lerPerfil().then((p) => acceptQualityFix(cycle.originRunId, cycle.root, p.name)).catch((e) => setError(String(e)))}>{t("Seguir assim mesmo")}</Button>}
           </Group>}
-          {failed.length > 0 && !fixing && !review && !running && !shown.stale && <Button size="compact-xs" variant="light" onClick={() => {
-            const prompt = failed.map((c) => `${c.label}\n${c.output}`).join("\n\n");
-            onFix(prompt, failed.map((c) => t(qualityCheckName(c.kind))).join(", "), gate);
-          }}>{t("Corrigir")}</Button>}
+          {podeCorrigir && !recolhido && <Button size="compact-xs" variant="light" onClick={corrigir}>{t("Corrigir")}</Button>}
         </Stack>;
       })}
       {error && <Text size="xs" c="red" role="alert">{error}</Text>}

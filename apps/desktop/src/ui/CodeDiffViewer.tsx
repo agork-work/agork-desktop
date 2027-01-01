@@ -51,6 +51,8 @@ export function CodeDiffViewer({
   updated,
   patch,
   embedded = false,
+  inteiro = false,
+  notas,
   onCommentLine,
 }: {
   path: string;
@@ -58,6 +60,10 @@ export function CodeDiffViewer({
   updated?: string | null;
   patch?: string | null;
   embedded?: boolean;
+  /** Sem altura máxima: quem contém o diff cuida da rolagem. */
+  inteiro?: boolean;
+  /** Conteúdo mostrado abaixo de uma linha do arquivo atual. */
+  notas?: Map<number, ReactNode>;
   onCommentLine?: (payload: DiffLineComment) => void;
 }) {
   const t = useT();
@@ -115,7 +121,16 @@ export function CodeDiffViewer({
     }
     return groups;
   }, [lines]);
+  // Nota numa linha que o diff não tem aparece no fim, para não sumir.
+  const notasSoltas = useMemo(() => {
+    if (!notas?.size) return [];
+    const numeros = new Set(lines.map(line => line.newNum));
+    return [...notas].filter(([numero]) => !numeros.has(numero));
+  }, [notas, lines]);
   const splitRows = useMemo(() => buildSideBySide(lines), [lines]);
+
+  const comNota = (start: number, count: number) => Boolean(notas?.size)
+    && lines.slice(start, start + count).some(line => line.newNum !== undefined && notas!.has(line.newNum));
 
   function submitComment(line: DiffLine) {
     const trimmed = commentText.trim();
@@ -153,10 +168,10 @@ export function CodeDiffViewer({
       </Group>}
 
       {mode === "unified" ? (
-        <Box component="pre" className="chat-diff-code" style={embedded ? { height: "auto", maxHeight: 320 } : undefined}>
+        <Box component="pre" className="chat-diff-code" style={embedded ? { height: "auto", maxHeight: inteiro ? "none" : 320 } : undefined}>
           {lines.map((line, index) => {
             for (const [start, count] of folded) {
-              if (!expandedContext.has(start) && index >= start && index < start + count) {
+              if (!expandedContext.has(start) && index >= start && index < start + count && !comNota(start, count)) {
                 return index === start ? <button key={index} type="button" className="chat-diff-fold"
                   onClick={() => setExpandedContext(current => new Set(current).add(start))}>
                   {t("Mostrar {count} linhas", { count })}
@@ -190,6 +205,7 @@ export function CodeDiffViewer({
                 </span>
                 <span className="chat-diff-text">{highlight(line)}</span>
               </div>
+              {line.newNum !== undefined && notas?.get(line.newNum)}
               {onCommentLine && commentLineIdx === index && (
                 <Box
                   p="xs"
@@ -230,6 +246,10 @@ export function CodeDiffViewer({
               )}
             </Fragment>;
           })}
+          {notasSoltas.map(([numero, nota]) => <Fragment key={`nota-${numero}`}>
+            <div className="chat-diff-line"><span className="chat-diff-gutter" /><span className="chat-diff-gutter">{numero}</span></div>
+            {nota}
+          </Fragment>)}
         </Box>
       ) : (
         <Box className="chat-diff-split">

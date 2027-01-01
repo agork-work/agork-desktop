@@ -15,8 +15,6 @@ import {
   IconKey,
   IconLayoutSidebarLeftCollapse,
   IconLayoutSidebarLeftExpand,
-  IconLayoutSidebarRightCollapse,
-  IconLayoutSidebarRightExpand,
   IconLock,
   IconSearch,
   IconServer,
@@ -41,7 +39,7 @@ import { useT } from "./i18n";
 import { rotuloPolitica } from "./politica-ambiente";
 
 /** Painéis que abrem pela barra superior. Só um fica aberto por vez. */
-export type PainelId = "terminal" | "workflow" | "tasks" | "git" | "thread" | "split" | "agents" | "tickets";
+export type PainelId = "terminal" | "workflow" | "tasks" | "git" | "revisar" | "ambiente" | "agents" | "tickets";
 
 interface Props {
   sidebarAberta: boolean;
@@ -456,19 +454,6 @@ export function Cabecalho({
           <LinkExterno url={updateUrl}>
             {t("Update available: {version}", { version: updateVersion })}
           </LinkExterno>
-        )}
-        {!modoChatAtivo && (
-          <Tooltip label={painelAberto === "split" ? t("Fechar painel dividido") : t("Abrir painel dividido")}>
-            <ActionIcon
-              variant={painelAberto === "split" ? "light" : "subtle"}
-              color={painelAberto === "split" ? "blue" : "gray"}
-              onClick={() => onAlternarPainel("split")}
-              aria-label={painelAberto === "split" ? t("Fechar painel dividido") : t("Abrir painel dividido")}
-              aria-pressed={painelAberto === "split"}
-            >
-              {painelAberto === "split" ? <IconLayoutSidebarRightCollapse size={18} stroke={1.6} /> : <IconLayoutSidebarRightExpand size={18} stroke={1.6} />}
-            </ActionIcon>
-          </Tooltip>
         )}
       </Group>
     </Group>

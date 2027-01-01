@@ -34,6 +34,10 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 - Os comandos de branch, commit e push aceitam o repositório escolhido e usam a configuração de Git do projeto.
 
 ### Adicionado
+- A thread criada no chat do projeto abre em tela cheia, com **Chat principal** no topo para voltar. Ao lado dela abre um painel por vez, no lugar do painel dividido (#175):
+  - **Revisar** junta as alterações da thread por arquivo e mostra a falha do Quality Gate na linha do código, com "Corrigir" e comentário por linha.
+  - **Ambiente** reúne ambiente ativo, contas de nuvem, variáveis (segredos mascarados), repositórios e integrações.
+  - **Terminal** abre na worktree da thread, quando há uma, e continua rodando com o painel escondido.
 - Plugin do **Jira Cloud** em Módulos: login pelo navegador, linha **Tickets** na coluna lateral com os abertos atribuídos a você, "Começar conversa" a partir de um ticket, e o servidor MCP do Jira entregue aos agentes.
 - Agentes via API passam a usar servidores MCP por HTTP, além dos `stdio`.
 - A coluna lateral lista os repositórios do projeto com a branch, o PR aberto e o pipeline quebrado de cada um; os alterados na conversa atual aparecem primeiro, destacados, e o clique abre o painel Git no repositório.
