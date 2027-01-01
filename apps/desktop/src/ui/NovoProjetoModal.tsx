@@ -27,6 +27,7 @@ import { listen } from "@tauri-apps/api/event";
 import {
   cancelarClonagem,
   escolherPasta,
+  inspecionarProjeto,
   pastaPadraoDosProjetos,
   PROJETO_RASCUNHO,
   salvarProjeto,
@@ -49,6 +50,8 @@ import { useT, useTextoDoErro } from "./i18n";
 import { useConfirmar } from "./Confirmacao";
 import "./project-modal.css";
 import { CORES_PROJETO, corDoProjeto, ICONES_PROJETO, iconeDoProjeto } from "./project-appearance";
+import { getProjectLocalSettings, saveProjectLocalSettings, type ProjectFocus } from "./project-settings-store";
+import { getProjectWorkProfile, saveProjectWorkProfile } from "../api/work-profiles";
 
 interface Props {
   aberto: boolean;
@@ -81,6 +84,10 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
   const [passo, setPasso] = useState(0);
   const [nome, setNome] = useState("");
   const [descricao, setDescricao] = useState("");
+  const [foco, setFoco] = useState<ProjectFocus>("general");
+  const [modo, setModo] = useState<"create" | "import">("create");
+  const [pastaImportada, setPastaImportada] = useState<string | null>(null);
+  const [erroPasta, setErroPasta] = useState(false);
   const [icone, setIcone] = useState("folder");
   const [cor, setCor] = useState("blue");
   const [gitConfig, setGitConfig] = useState<ProjectGitConfig>(GIT_PADRAO);
@@ -98,6 +105,7 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
   const [cancelando, setCancelando] = useState(false);
   const [progresso, setProgresso] = useState<{ done: number; total: number } | null>(null);
   const [resultado, setResultado] = useState<ProjectSetupResult | null>(null);
+  const conexaoGithub = !editando && modo === "import" && pastaImportada ? pastaImportada : conexao;
 
   useEffect(() => {
     if (!aberto) return;
@@ -105,6 +113,18 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
     setPasso(0);
     setNome(projetoParaEditar?.appearance?.displayName || projetoParaEditar?.name || "");
     setDescricao(projetoParaEditar?.description ?? "");
+    setFoco(projetoParaEditar ? getProjectLocalSettings(projetoParaEditar.root).focus : "general");
+    if (projetoParaEditar) {
+      const initialFocus = getProjectLocalSettings(projetoParaEditar.root).focus;
+      void getProjectWorkProfile(projetoParaEditar.root)
+        .then((focus) => {
+          if (ativo && focus) setFoco((current) => current === initialFocus ? focus : current);
+        })
+        .catch((e) => { if (ativo) setErro(textoDoErro(e)); });
+    }
+    setModo("create");
+    setPastaImportada(null);
+    setErroPasta(false);
     setIcone(projetoParaEditar?.appearance?.icon ?? "folder");
     setCor(projetoParaEditar?.appearance?.color ?? "blue");
     setGitConfig(projetoParaEditar?.gitConfig ?? GIT_PADRAO);
@@ -114,9 +134,6 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
     setErroNome(null);
     setResultado(null);
     setGithub(null);
-    void statusGitHubApp(conexao)
-      .then((status) => { if (ativo) setGithub(status); })
-      .catch(() => {});
     void pastaPadraoDosProjetos()
       .then((pasta) => { if (ativo) setPastaBase(pasta); })
       .catch((e) => { if (ativo) setErro(textoDoErro(e)); });
@@ -141,6 +158,16 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
   }, [aberto, conexao, projetoParaEditar, textoDoErro]);
 
   useEffect(() => {
+    if (!aberto) return;
+    let ativo = true;
+    setGithub(null);
+    void statusGitHubApp(conexaoGithub)
+      .then((status) => { if (ativo) setGithub(status); })
+      .catch(() => {});
+    return () => { ativo = false; };
+  }, [aberto, conexaoGithub]);
+
+  useEffect(() => {
     if (!ocupado) return;
     let parar: (() => void) | undefined;
     let encerrado = false;
@@ -155,13 +182,16 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
 
   const fechar = () => {
     if (ocupado) return;
-    // A conexão feita aqui só vale se o projeto for criado.
-    if (!editando && !resultado && github?.connected) void desconectarGitHubApp(PROJETO_RASCUNHO).catch(() => {});
     onFechar();
   };
 
   const irPara = (proximo: number) => {
     if (ocupado) return;
+    if (!editando && proximo > 0 && modo === "import" && !pastaImportada) {
+      setErroPasta(true);
+      setPasso(0);
+      return;
+    }
     if (proximo > passo && !nome.trim()) {
       setErroNome(t("Informe o nome do projeto."));
       setPasso(0);
@@ -186,6 +216,24 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
       if (pasta && pasta !== projetoParaEditar?.root) setPastas((atuais) => (atuais.includes(pasta) ? atuais : [...atuais, pasta]));
     });
 
+  const importarPasta = () => tentar(async () => {
+    const pasta = await escolherPasta();
+    if (!pasta) return;
+    const existente = await inspecionarProjeto(pasta);
+    setPastaImportada(pasta);
+    setErroPasta(false);
+    setNome(existente.appearance?.displayName || existente.name || nomeDaPasta(pasta));
+    setDescricao(existente.description ?? "");
+    setIcone(existente.appearance?.icon ?? "folder");
+    setCor(existente.appearance?.color ?? "blue");
+    setGitConfig(existente.gitConfig ?? GIT_PADRAO);
+    setPastas(existente.directories ?? []);
+    const initialFocus = getProjectLocalSettings(existente.root).focus;
+    setFoco(initialFocus);
+    const focus = await getProjectWorkProfile(existente.root);
+    if (focus) setFoco((current) => current === initialFocus ? focus : current);
+  });
+
   const mudarLocal = () =>
     tentar(async () => {
       const pasta = await escolherPasta();
@@ -207,7 +255,14 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
     setErro(null);
     try {
       const salvo = await salvarProjeto(input);
+      saveProjectLocalSettings(salvo.project.root, { focus: foco });
       onCriado(salvo.project);
+      try {
+        await saveProjectWorkProfile(salvo.project.root, foco);
+      } catch (error) {
+        setErro(`Projeto salvo. Não foi possível persistir o perfil de trabalho. ${textoDoErro(error)}`);
+        return;
+      }
       if (salvo.failures.length > 0) setResultado(salvo);
       else onFechar();
     } catch (e) {
@@ -234,7 +289,9 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
     void enviar({
       ...dadosDoProjeto,
       root: projetoParaEditar?.root ?? null,
-      directories: pastas,
+      directories: !editando && modo === "import" && pastaImportada
+        ? [pastaImportada, ...pastas.filter((pasta) => pasta !== pastaImportada)]
+        : pastas,
       repositories: repositorios.map((repo) => repo.fullName),
     });
   };
@@ -256,6 +313,27 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
 
   const conteudoProjeto = (
     <Stack gap="md">
+      {!editando && (
+        <>
+          <SegmentedControl
+            fullWidth
+            aria-label={t("Tipo de projeto")}
+            value={modo}
+            onChange={(valor) => { setModo(valor as "create" | "import"); setErroPasta(false); }}
+            data={[
+              { value: "create", label: t("Criar novo projeto") },
+              { value: "import", label: t("Importar projeto existente") },
+            ]}
+          />
+          {modo === "import" && (
+            <Group>
+              <Button variant="default" onClick={() => void importarPasta()}>{t("Escolher pasta")}</Button>
+              {pastaImportada && <Text size="sm" style={{ overflowWrap: "anywhere" }}>{pastaImportada}</Text>}
+              {erroPasta && <Input.Error role="alert">{t("Escolha a pasta do projeto existente.")}</Input.Error>}
+            </Group>
+          )}
+        </>
+      )}
       <Group align="flex-end" gap="sm" wrap="nowrap">
         <ThemeIcon size={36} radius="md" variant="light" color={hex}>
           <Icone size={20} />
@@ -285,6 +363,20 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
         minRows={2}
         maxRows={5}
       />
+      <Input.Wrapper label={t("Foco do projeto")} labelElement="div">
+        <SegmentedControl
+          mt={4}
+          fullWidth
+          aria-label={t("Foco do projeto")}
+          value={foco}
+          onChange={(valor) => setFoco(valor as ProjectFocus)}
+          data={[
+            { value: "general", label: "General" },
+            { value: "devops", label: "DevOps" },
+            { value: "developer", label: "Developer" },
+          ]}
+        />
+      </Input.Wrapper>
       <Input.Wrapper label={t("Ícone")} labelElement="div">
           <Group gap={2} mt={4} role="group" aria-label={t("Ícone")}>
             {ICONES_PROJETO.map(([id, Opcao]) => (
@@ -341,6 +433,13 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
           <Text size="xs" c="dimmed">
             {github?.connected ? `@${github.login}${github.name ? ` · ${github.name}` : ""}` : texto}
           </Text>
+          {github?.errorKind && (
+            <Text size="xs" c="orange" role="status">{t(github.errorKind === "offline"
+              ? "Sem conexão com o GitHub."
+              : github.errorKind === "invalid_token"
+                ? "Token do GitHub inválido ou expirado."
+                : "GitHub temporariamente indisponível.")}</Text>
+          )}
         </Stack>
         <Group gap="xs" wrap="nowrap">
           {github?.connected && (
@@ -350,7 +449,7 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
               color="red"
               onClick={() => void tentar(async () => {
                 if (editando && !(await confirmar({ titulo: t("Desconectar GitHub?"), texto: t("O Agork deixa de ver pull requests, issues e pipelines até você conectar de novo."), acao: t("Desconectar") }))) return;
-                await desconectarGitHubApp(conexao);
+                await desconectarGitHubApp(conexaoGithub);
                 setGithub(null);
                 setRepositorios([]);
               })}
@@ -450,7 +549,7 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
     </Paper>
   );
 
-  const usaPastaDoAgork = repositorios.length > 0 || (!editando && pastas.length === 0);
+  const usaPastaDoAgork = repositorios.length > 0 || (!editando && pastas.length === 0 && !(modo === "import" && pastaImportada));
   const separador = pastaBase.includes("\\") ? "\\" : "/";
 
   const conteudoContexto = (
@@ -499,8 +598,8 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
         <Text size="sm" fw={500}>{t("Repositórios do GitHub")}</Text>
         {github?.connected ? (
           <SeletorRepositorios
-            key={`${conexao}:${github.login}`}
-            projectPath={conexao}
+            key={`${conexaoGithub}:${github.login}`}
+            projectPath={conexaoGithub}
             selecionados={repositorios}
             onChange={setRepositorios}
           />
@@ -637,7 +736,7 @@ export function NovoProjetoModal({ aberto, onFechar, onCriado, projetoParaEditar
       <GitHubConnectModal
         opened={githubModalAberto}
         onClose={() => setGithubModalAberto(false)}
-        projectPath={conexao}
+        projectPath={conexaoGithub}
         projectName={nome.trim() || null}
         onConnected={(status) => {
           setRepositorios([]);

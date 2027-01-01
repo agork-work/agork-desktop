@@ -8,3 +8,4 @@ pub mod mcp_client;
 pub mod openai_compatible;
 pub mod opencode;
 pub mod process;
+pub mod tool_sanitize;

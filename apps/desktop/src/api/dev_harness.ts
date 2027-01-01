@@ -16,6 +16,7 @@ export interface DevStackDetection {
 }
 
 export interface DevCheckResult {
+  status?: string;
   id: string;
   label: string;
   kind: string;
@@ -36,6 +37,10 @@ export function executarDevChecks(
   return invoke<DevCheckResult[]>("run_project_dev_checks", { projectRoot, checks });
 }
 
+export function cancelarDevChecks(projectRoot: string): Promise<void> {
+  return invoke<void>("cancel_project_dev_checks", { projectRoot });
+}
+
 export interface TaskWorktreeInfo {
   path: string;
   branch: string;
@@ -49,6 +54,15 @@ export interface WorktreeDiffSummary {
   diffStat: string;
 }
 
+export interface WorktreeRemovalPreview {
+  statusLines: string[];
+  snapshot: string;
+}
+
+export function revisarRemocaoWorktree(projectRoot: string, worktreePath: string): Promise<WorktreeRemovalPreview> {
+  return invoke<WorktreeRemovalPreview>("task_worktree_removal_preview", { projectRoot, worktreePath });
+}
+
 export function listarWorktreesTarefa(projectRoot: string): Promise<TaskWorktreeInfo[]> {
   return invoke<TaskWorktreeInfo[]>("list_task_worktrees", { projectRoot });
 }
@@ -60,8 +74,13 @@ export function criarWorktreeTarefa(
   return invoke<TaskWorktreeInfo>("create_task_worktree", { projectRoot, branchName });
 }
 
-export function removerWorktreeTarefa(projectRoot: string, worktreePath: string): Promise<void> {
-  return invoke<void>("remove_task_worktree", { projectRoot, worktreePath });
+export function removerWorktreeTarefa(
+  projectRoot: string,
+  worktreePath: string,
+  force = false,
+  confirmationSnapshot?: string,
+): Promise<void> {
+  return invoke<void>("remove_task_worktree", { projectRoot, worktreePath, force, confirmationSnapshot });
 }
 
 export function resumoDiffWorktree(worktreePath: string): Promise<WorktreeDiffSummary> {

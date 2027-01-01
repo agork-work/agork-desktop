@@ -35,7 +35,7 @@ Núcleo em **Rust**, interface desktop em **Tauri 2 + React + Mantine + React Fl
 4. **Workflows, Skills, MCP e Segurança:**
    - Fluxos visuais com múltiplos agentes, delegação e aprovação humana.
    - Skills globais (`~/.agork/skills/`) e por projeto (`<projeto>/.agork/skills/`).
-   - Servidores MCP (`stdio` e `http`) e cofre de credenciais integrado ao Keychain/Secret Service do sistema operacional.
+   - Servidores MCP (`stdio` e `http`) e armazenamento local criptografado de credenciais. As chaves de provedores ficam em `~/.agork/secrets.enc`, com chave derivada do usuário e do diretório pessoal. Os segredos do ambiente ficam em `~/.agork/vault.enc`, protegido por senha mestra.
 
 ---
 

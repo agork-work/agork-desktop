@@ -157,6 +157,7 @@ function emptyAccount(provider: CloudProvider = "aws", isFirst = true): CloudAcc
 }
 
 interface Props {
+  environmentId: string;
   accounts: CloudAccount[];
   onChange: (accounts: CloudAccount[]) => void;
   awsProfiles: AwsProfileInfo[];
@@ -167,6 +168,7 @@ interface Props {
 }
 
 export function CloudAccountsEditor({
+  environmentId,
   accounts,
   onChange,
   awsProfiles,
@@ -233,7 +235,7 @@ export function CloudAccountsEditor({
     setBusyId(acc.id);
     setFeedback(null);
     try {
-      const msg = await awsEksUpdateKubeconfig(acc.profile, acc.cluster, acc.region);
+      const msg = await awsEksUpdateKubeconfig(environmentId, acc.profile, acc.cluster, acc.region);
       setFeedback({ kind: "ok", text: msg || t("Kubeconfig atualizado para {cluster}", { cluster: acc.cluster }) });
       onKubeContextsRefresh?.();
     } catch (err) {

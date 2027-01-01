@@ -100,6 +100,7 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
       "cerebras",
       "muse-spark",
       "aws-bedrock",
+      "agork-cloud",
     ];
     for (const id of known) {
       if (trimmed.startsWith(`${id}/`)) return id;
@@ -449,7 +450,7 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
                     <PasswordInput flex={1} label={openRouterReady ? t("Replace API key") : t("OpenRouter API key")} value={openRouterKey} onChange={(event) => setOpenRouterKey(event.currentTarget.value)} placeholder={openRouterReady ? t("Saved in system keychain") : "sk-or-v1-…"} />
                     <Button onClick={() => void saveOpenRouterKey()} loading={savingOpenRouterKey} disabled={!openRouterKey.trim()}>{t("Save key")}</Button>
                   </Group>
-                  <Text size="xs" c="dimmed">{t("Create a key at")}{" "}<a href="https://openrouter.ai/settings/keys" target="_blank" rel="noreferrer">openrouter.ai</a>.</Text>
+                  <Text size="xs" c="dimmed">{t("Create a key at")}{" "}<LinkExterno url="https://openrouter.ai/settings/keys">openrouter.ai</LinkExterno>.</Text>
                 </Stack>
               </Paper>
             )}
@@ -481,6 +482,7 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
                       { value: "cerebras", label: "Cerebras" },
                       { value: "muse-spark", label: "Muse Spark (Meta)" },
                       { value: "aws-bedrock", label: "AWS Bedrock (Amazon Nova)" },
+                      { value: "agork-cloud", label: "Gateway Agork (conta)" },
                     ]}
                   />
                   <Text size="xs" c="dimmed" ff="monospace">
@@ -572,3 +574,4 @@ export function AgentsSettings({ agents, onAgentsChange, skills, roles, roleName
     </Stack>
   );
 }
+import { LinkExterno } from "./LinkExterno";

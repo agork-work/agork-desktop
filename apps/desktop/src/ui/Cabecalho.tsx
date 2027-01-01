@@ -1,5 +1,6 @@
+import { LinkExterno } from "./LinkExterno";
 import { useEffect, useState } from "react";
-import { ActionIcon, Anchor, Badge, Box, Button, Group, Menu, Text, Tooltip } from "@mantine/core";
+import { ActionIcon, Badge, Box, Button, Group, Menu, Text, Tooltip } from "@mantine/core";
 import { spotlight } from "@mantine/spotlight";
 import {
   IconArrowLeft,
@@ -52,7 +53,6 @@ interface Props {
   projetos: ProjectInfo[];
   modoChatAtivo: boolean;
   onAbrirProjeto: (projeto: ProjectInfo) => void;
-  onEditarProjeto: (projeto: ProjectInfo) => void;
   painelAberto: PainelId | null;
   onAlternarPainel: (painel: PainelId) => void;
   onAbrirAtividade: () => void;
@@ -78,7 +78,6 @@ export function Cabecalho({
   projetos: _projetos,
   modoChatAtivo,
   onAbrirProjeto: _onAbrirProjeto,
-  onEditarProjeto: _onEditarProjeto,
   painelAberto,
   onAlternarPainel,
   onAbrirAtividade: _onAbrirAtividade,
@@ -90,6 +89,7 @@ export function Cabecalho({
   const t = useT();
   const [envConfig, setEnvConfig] = useState<ProjectEnvironments>({ activeId: null, environments: [] });
   const [vStatus, setVStatus] = useState<VaultStatus>("uninitialized");
+  const [legacyVaultStatus, setLegacyVaultStatus] = useState<VaultStatus>("uninitialized");
   const [ssoStatus, setSsoStatus] = useState<AwsSsoStatus | null>(null);
   const [ssoLoggingIn, setSsoLoggingIn] = useState(false);
   const [ssoError, setSsoError] = useState<string | null>(null);
@@ -98,7 +98,12 @@ export function Cabecalho({
 
   useEffect(() => {
     const carregar = () => {
-      void vaultStatus().then(setVStatus).catch(() => {});
+      void vaultStatus().then(setLegacyVaultStatus).catch(() => setLegacyVaultStatus("locked"));
+      if (projetoAtual) {
+        void vaultStatus(projetoAtual.root).then(setVStatus).catch(() => setVStatus("locked"));
+      } else {
+        setVStatus("uninitialized");
+      }
       if (!projetoAtual) {
         setEnvConfig({ activeId: null, environments: [] });
         return;
@@ -185,8 +190,14 @@ export function Cabecalho({
       setSsoLoggingIn(false);
     }
   };
-  const needsVaultUnlock = Boolean(
-    activeEnv && Object.keys(activeEnv.secretBindings).length > 0 && vStatus !== "unlocked",
+  const vaultReferences = activeEnv
+    ? [
+        ...Object.values(activeEnv.secretBindings),
+        ...(activeEnv.cloudAccounts ?? []).flatMap((account) => Object.values(account.secretBindings ?? {})),
+      ]
+    : [];
+  const needsVaultUnlock = vaultReferences.some((reference) =>
+    reference.startsWith("project:") ? vStatus !== "unlocked" : legacyVaultStatus !== "unlocked",
   );
 
   const trocarAmbiente = async (id: string | null) => {
@@ -379,9 +390,9 @@ export function Cabecalho({
 
       <Group gap={4} wrap="nowrap" data-tauri-drag-region>
         {updateVersion && updateUrl && (
-          <Anchor href={updateUrl} target="_blank" rel="noreferrer" size="xs" fw={600} c="blue">
+          <LinkExterno url={updateUrl}>
             {t("Update available: {version}", { version: updateVersion })}
-          </Anchor>
+          </LinkExterno>
         )}
         {!modoChatAtivo && (
           <Tooltip label={painelAberto === "split" ? t("Fechar painel dividido") : t("Abrir painel dividido")}>

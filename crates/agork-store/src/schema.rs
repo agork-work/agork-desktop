@@ -60,6 +60,82 @@ const MIGRACOES: &[&str] = &[
     );
     CREATE INDEX idx_runs_project_started ON runs(project_root, started_at DESC);
     ",
+    // Versão 5: conversas, mensagens individuais paginadas e diffs deduplicados por hash (#99, #100).
+    "
+    CREATE TABLE conversations (
+        id           TEXT PRIMARY KEY NOT NULL,
+        kind         TEXT NOT NULL,
+        title        TEXT NOT NULL DEFAULT '',
+        project_root TEXT,
+        updated_at   INTEGER NOT NULL DEFAULT (CAST(strftime('%s', 'now') AS INTEGER))
+    );
+    CREATE INDEX idx_conversations_kind_updated ON conversations(kind, updated_at DESC);
+
+    CREATE TABLE messages (
+        id              TEXT PRIMARY KEY NOT NULL,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        seq             INTEGER NOT NULL,
+        role            TEXT NOT NULL,
+        payload         TEXT NOT NULL,
+        created_at      INTEGER NOT NULL DEFAULT (CAST(strftime('%s', 'now') AS INTEGER))
+    );
+    CREATE INDEX idx_messages_conv_seq ON messages(conversation_id, seq DESC);
+
+    CREATE TABLE content_blobs (
+        hash    TEXT PRIMARY KEY NOT NULL,
+        content TEXT NOT NULL
+    );
+
+    CREATE TABLE message_diffs (
+        message_id    TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        file_path     TEXT NOT NULL,
+        added_lines   INTEGER NOT NULL DEFAULT 0,
+        removed_lines INTEGER NOT NULL DEFAULT 0,
+        before_hash   TEXT REFERENCES content_blobs(hash),
+        after_hash    TEXT REFERENCES content_blobs(hash),
+        PRIMARY KEY (message_id, file_path)
+    );
+    ",
+    // Versão 6: marcadores sobrevivem à exclusão de conversas migradas.
+    "
+    CREATE TABLE history_migrations (
+        source_id TEXT PRIMARY KEY NOT NULL
+    );
+    ",
+    // Versão 7: resultados do Quality Gate e verificações individuais.
+    "
+    CREATE TABLE quality_gates (
+        id TEXT PRIMARY KEY NOT NULL, project_root TEXT NOT NULL, repo_path TEXT NOT NULL,
+        branch TEXT, thread_id TEXT, run_id TEXT, trigger TEXT NOT NULL, status TEXT NOT NULL,
+        fingerprint TEXT, stale INTEGER NOT NULL DEFAULT 0, changed_during TEXT NOT NULL DEFAULT '[]', request_json TEXT,
+        started_at INTEGER NOT NULL, finished_at INTEGER
+    );
+    CREATE INDEX idx_quality_gates_project ON quality_gates(project_root, started_at DESC);
+    CREATE TABLE quality_checks (
+        gate_id TEXT NOT NULL REFERENCES quality_gates(id) ON DELETE CASCADE,
+        check_id TEXT NOT NULL, label TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL,
+        exit_code INTEGER, duration_ms INTEGER NOT NULL, output TEXT NOT NULL,
+        PRIMARY KEY(gate_id, check_id)
+    );
+    ",
+    // Versão 8: ciclos de correção do Quality Gate.
+    "
+    ALTER TABLE quality_gates ADD COLUMN origin_run_id TEXT;
+    ALTER TABLE quality_gates ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE quality_gates ADD COLUMN fix_run_id TEXT;
+    CREATE TABLE quality_fix_cycles (
+        origin_run_id TEXT NOT NULL, project_root TEXT NOT NULL, root TEXT NOT NULL,
+        attempt INTEGER NOT NULL, state TEXT NOT NULL, agent_id TEXT NOT NULL, fix_run_id TEXT, gate_id TEXT,
+        fingerprint TEXT, error_signature TEXT, tokens_input INTEGER NOT NULL DEFAULT 0,
+        tokens_output INTEGER NOT NULL DEFAULT 0, accepted_by TEXT, detail TEXT, updated_at INTEGER NOT NULL,
+        PRIMARY KEY(origin_run_id, root)
+    );
+    CREATE TABLE quality_fix_files (
+        origin_run_id TEXT NOT NULL, attempt INTEGER NOT NULL, path TEXT NOT NULL,
+        before_hash TEXT REFERENCES content_blobs(hash), after_hash TEXT REFERENCES content_blobs(hash),
+        PRIMARY KEY(origin_run_id, attempt, path)
+    );
+    ",
 ];
 
 /// Aplica as migrações que ainda não foram aplicadas neste banco.
@@ -105,6 +181,31 @@ mod tests {
         let mut conexao = Connection::open_in_memory().expect("abre o banco");
         migrar(&mut conexao).expect("primeira migração");
         migrar(&mut conexao).expect("segunda migração não deve falhar");
+    }
+
+    #[test]
+    fn migra_banco_existente_preservando_configuracoes() {
+        let mut conexao = Connection::open_in_memory().unwrap();
+        for sql in &MIGRACOES[..6] {
+            conexao.execute_batch(sql).unwrap();
+        }
+        conexao.pragma_update(None, "user_version", 6).unwrap();
+        conexao
+            .execute(
+                "INSERT INTO settings (key, value) VALUES ('existing', 'value')",
+                [],
+            )
+            .unwrap();
+        migrar(&mut conexao).unwrap();
+        let value: String = conexao
+            .query_row("SELECT value FROM settings WHERE key='existing'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(value, "value");
+        conexao
+            .execute("SELECT id FROM quality_gates LIMIT 0", [])
+            .unwrap();
     }
 
     #[test]

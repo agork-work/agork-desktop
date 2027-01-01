@@ -447,13 +447,6 @@ impl McpSessionPool {
             if server.transport != "stdio" && server.transport != "http" {
                 continue;
             }
-            if server.transport == "http" {
-                on_status(format!(
-                    "MCP '{}' não é suportado pelo provedor de API (transporte HTTP)",
-                    server.name
-                ));
-                continue;
-            }
             let cache_key = server_cache_key(server, working_dir);
             let cached = tools_cache()
                 .lock()
@@ -642,6 +635,9 @@ mod tests {
             args: Vec::new(),
             env: BTreeMap::new(),
             headers: BTreeMap::new(),
+            env_secret_bindings: BTreeMap::new(),
+            header_secret_bindings: BTreeMap::new(),
+            project_secret_bindings: BTreeMap::new(),
             url: Some("https://example.com/mcp".to_string()),
             enabled_globally: true,
             project_roots: Vec::new(),

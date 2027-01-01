@@ -15,17 +15,20 @@ import {
   IconCheck,
   IconDatabaseX,
   IconDownload,
+  IconUpload,
   IconLock,
   IconTrash,
 } from "@tabler/icons-react";
 import {
   exportarBackupConfiguracoes,
+  restaurarBackupConfiguracoes,
   limparDadosAgork,
   limparModuloAgork,
   type ClearDataModule,
 } from "../api/settings";
 import { vaultStatus as fetchVaultStatus, type VaultStatus } from "../api/vault";
 import { useTextoDoErro, useT } from "./i18n";
+import { useConfirmar } from "./Confirmacao";
 
 interface ModuleItem {
   id: ClearDataModule;
@@ -86,6 +89,7 @@ type PendingTarget = { kind: "module"; item: ModuleItem } | { kind: "all" };
 export function ClearDataSection({ onAllCleared }: { onAllCleared: () => void }) {
   const t = useT();
   const textoDoErro = useTextoDoErro();
+  const confirmar = useConfirmar();
   const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
   const [pending, setPending] = useState<PendingTarget | null>(null);
   const [vaultPassword, setVaultPassword] = useState("");
@@ -93,6 +97,11 @@ export function ClearDataSection({ onAllCleared }: { onAllCleared: () => void })
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [backingUp, setBackingUp] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [backupAction, setBackupAction] = useState<"export" | "restore" | null>(null);
+  const [backupPassword, setBackupPassword] = useState("");
+  const [backupPasswordConfirm, setBackupPasswordConfirm] = useState("");
+  const [restoreResult, setRestoreResult] = useState<string | null>(null);
 
   const refreshVaultStatus = async () => {
     try {
@@ -113,12 +122,12 @@ export function ClearDataSection({ onAllCleared }: { onAllCleared: () => void })
     return target.kind === "all" || Boolean(target.item.requiresVaultPassword);
   };
 
-  const handleBackup = async () => {
+  const handleBackup = async (password?: string) => {
     setBackingUp(true);
     setError(null);
     setFeedback(null);
     try {
-      const savedPath = await exportarBackupConfiguracoes();
+      const savedPath = await exportarBackupConfiguracoes(password);
       if (savedPath) {
         setFeedback(t("Backup salvo com sucesso em: {savedPath}", { savedPath }));
       }
@@ -126,6 +135,25 @@ export function ClearDataSection({ onAllCleared }: { onAllCleared: () => void })
       setError(textoDoErro(err));
     } finally {
       setBackingUp(false);
+    }
+  };
+
+  const handleRestore = async (password?: string) => {
+    if (!(await confirmar({
+      titulo: t("Restaurar backup?"),
+      texto: t("Os dados do backup serão mesclados aos atuais. Itens com o mesmo identificador podem ser substituídos. O aplicativo será recarregado após a restauração."),
+      acao: t("Restaurar backup"),
+    }))) return;
+    setRestoring(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const result = await restaurarBackupConfiguracoes(password);
+      if (result) setRestoreResult(result);
+    } catch (err) {
+      setError(textoDoErro(err));
+    } finally {
+      setRestoring(false);
     }
   };
 
@@ -159,6 +187,39 @@ export function ClearDataSection({ onAllCleared }: { onAllCleared: () => void })
 
   return (
     <Stack gap="lg" className="settings-section">
+      <Modal opened={restoreResult !== null} onClose={() => window.location.reload()}
+        title={t("Backup restaurado")} centered closeOnEscape={false} closeOnClickOutside={false}>
+        <Stack gap="sm">
+          <Text size="sm">{restoreResult}</Text>
+          <Button onClick={() => window.location.reload()}>{t("Recarregar aplicativo")}</Button>
+        </Stack>
+      </Modal>
+      <Modal opened={backupAction !== null} onClose={() => { setBackupAction(null); setBackupPassword(""); setBackupPasswordConfirm(""); }}
+        title={t(backupAction === "export" ? "Exportar backup" : "Restaurar backup")} centered>
+        <Stack gap="sm">
+          <Text size="sm">{t(backupAction === "export"
+            ? "Para incluir chaves de provedores, informe uma senha para criptografá-las. Sem senha, as chaves não serão incluídas."
+            : "Se o backup contém credenciais criptografadas, informe a senha usada na exportação.")}</Text>
+          <PasswordInput label={t("Senha do backup")} value={backupPassword}
+            onChange={event => setBackupPassword(event.currentTarget.value)} autoComplete="off" />
+          {backupAction === "export" && backupPassword && <PasswordInput
+            label={t("Confirmar senha do backup")} value={backupPasswordConfirm} autoComplete="off"
+            error={backupPasswordConfirm && backupPasswordConfirm !== backupPassword ? t("As senhas não coincidem.") : undefined}
+            onChange={event => setBackupPasswordConfirm(event.currentTarget.value)} />}
+          <Group justify="flex-end">
+            <Button variant="default" onClick={() => { setBackupAction(null); setBackupPassword(""); setBackupPasswordConfirm(""); }}>{t("Cancelar")}</Button>
+            <Button disabled={backupAction === "export" && Boolean(backupPassword) && backupPassword !== backupPasswordConfirm} onClick={() => {
+              const action = backupAction;
+              const password = backupPassword;
+              setBackupAction(null);
+              setBackupPassword("");
+              setBackupPasswordConfirm("");
+              if (action === "export") void handleBackup(password);
+              if (action === "restore") void handleRestore(password);
+            }}>{t("Continuar")}</Button>
+          </Group>
+        </Stack>
+      </Modal>
       {feedback && (
         <Alert color="green" variant="light" icon={<IconCheck size={16} />} withCloseButton onClose={() => setFeedback(null)}>
           {feedback}
@@ -178,16 +239,22 @@ export function ClearDataSection({ onAllCleared }: { onAllCleared: () => void })
               {t("Exporta um arquivo ZIP contendo um JSON para cada módulo (agentes, projetos, funções, provedores, Vault, MCP e skills).")}
             </Text>
           </Stack>
+          <Group gap="xs" wrap="wrap" justify="flex-end">
           <Button
             size="xs"
             variant="light"
             style={{ flexShrink: 0 }}
             leftSection={<IconDownload size={14} />}
             loading={backingUp}
-            onClick={() => void handleBackup()}
+            onClick={() => { setBackupPassword(""); setBackupPasswordConfirm(""); setBackupAction("export"); }}
           >
             {t("Exportar backup")}
           </Button>
+            <Button size="xs" variant="light" leftSection={<IconUpload size={14} />}
+              loading={restoring} disabled={backingUp} onClick={() => { setBackupPassword(""); setBackupPasswordConfirm(""); setBackupAction("restore"); }}>
+              {t("Restaurar backup")}
+            </Button>
+          </Group>
         </Group>
       </Paper>
 

@@ -3,12 +3,20 @@
 //! Executa `claude -p` com `--output-format stream-json`, traduz cada linha da saída em
 //! `AgentEvent` e monta o `RunOutcome` a partir do evento final `result`.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use agork_core::diff_patch::{build_file_edit, build_snippet_edit};
 use agork_core::{
-    AgentEvent, AgentRunner, PermissionMode, RunError, RunOutcome, RunRequest, Tool, Usage,
+    AgentEvent, AgentRunner, FileEdit, PermissionMode, RunError, RunOutcome, RunRequest, Tool,
+    ToolCallStatus, Usage,
 };
 use serde_json::Value;
 
 use crate::process::{check_status, command_for_agent, run_streaming_with_env};
+use crate::tool_sanitize::{
+    format_sanitized_input, relativize_path, sanitize_tool_output, summarize_tool_args,
+};
 
 /// Tamanho máximo, em caracteres, do resumo de uma chamada de ferramenta.
 const LIMITE_RESUMO: usize = 120;
@@ -55,7 +63,7 @@ impl AgentRunner for ClaudeCodeRunner {
         let mut args = build_args(request);
         let _mcp_config = McpConfigFile::mover_para_arquivo(request, &mut args)?;
         let (programa, args) = command_for_agent("claude", &args, Tool::ClaudeCode)?;
-        let mut acumulador = Acumulador::default();
+        let mut acumulador = Acumulador::with_working_dir(request.working_dir.clone());
         let env_pairs: Vec<(&str, &str)> = request
             .env_vars
             .iter()
@@ -220,14 +228,35 @@ fn texto_de_sistema(request: &RunRequest) -> String {
     agork_core::harness::system_instructions(request)
 }
 
+/// Dados lembrados de uma chamada `tool_use` em andamento para casar com o `tool_result` (#139).
+#[derive(Debug, Clone)]
+struct PendingClaudeTool {
+    name: String,
+    summary: String,
+    input: Option<String>,
+    raw_input: Option<Value>,
+}
+
 /// Acumula o estado da execução enquanto as linhas chegam: id da sessão, último texto do
-/// assistente, se o texto já foi entregue em partes e o evento final.
+/// assistente, se o texto já foi entregue em partes, ferramentas em andamento e o evento final.
 #[derive(Debug, Default)]
 pub struct Acumulador {
+    modelo_principal: Option<String>,
     sessao: Option<String>,
     ultimo_texto: String,
     transmitiu_texto: bool,
     final_: Option<Final>,
+    working_dir: Option<PathBuf>,
+    pending_tools: HashMap<String, PendingClaudeTool>,
+}
+
+impl Acumulador {
+    pub fn with_working_dir(working_dir: PathBuf) -> Self {
+        Self {
+            working_dir: Some(working_dir),
+            ..Self::default()
+        }
+    }
 }
 
 /// Evento `result` recebido, já interpretado.
@@ -246,7 +275,28 @@ enum Final {
 impl Acumulador {
     /// Interpreta uma linha da saída, guarda o estado necessário e devolve os eventos dela.
     pub fn receber(&mut self, linha: &str) -> Vec<AgentEvent> {
-        let analise = analisar(linha);
+        if let Ok(valor) = serde_json::from_str::<Value>(linha) {
+            if valor.get("type").and_then(Value::as_str) == Some("assistant")
+                && valor.get("parent_tool_use_id").is_none_or(Value::is_null)
+            {
+                if let Some(modelo) = valor.pointer("/message/model").and_then(Value::as_str) {
+                    self.modelo_principal = Some(modelo.to_owned());
+                }
+            } else if self.modelo_principal.is_none()
+                && valor.get("type").and_then(Value::as_str) == Some("system")
+            {
+                self.modelo_principal = valor
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+            }
+        }
+        let analise = analisar_com_estado(
+            linha,
+            self.working_dir.as_deref(),
+            Some(&mut self.pending_tools),
+            self.modelo_principal.as_deref(),
+        );
         let mut eventos = Vec::with_capacity(analise.eventos.len() + 1);
         // Um bloco de texto novo depois de outro texto entra com quebra de linha, como os logs.
         if analise.novo_bloco_texto && self.transmitiu_texto {
@@ -318,6 +368,15 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
 }
 
 fn analisar(linha: &str) -> Analise {
+    analisar_com_estado(linha, None, None, None)
+}
+
+fn analisar_com_estado(
+    linha: &str,
+    working_dir: Option<&std::path::Path>,
+    mut pending_tools: Option<&mut HashMap<String, PendingClaudeTool>>,
+    modelo_principal: Option<&str>,
+) -> Analise {
     let mut analise = Analise::default();
     let Ok(valor) = serde_json::from_str::<Value>(linha) else {
         return analise;
@@ -331,8 +390,14 @@ fn analisar(linha: &str) -> Analise {
             }
         }
         Some("stream_event") => analisar_evento_parcial(&valor, &mut analise),
-        Some("assistant") => analisar_assistente(&valor, &mut analise.eventos),
-        Some("result") => analisar_resultado(&valor, &mut analise),
+        Some("assistant") => analisar_assistente(
+            &valor,
+            working_dir,
+            pending_tools.as_deref_mut(),
+            &mut analise.eventos,
+        ),
+        Some("user") => analisar_usuario(&valor, working_dir, pending_tools, &mut analise.eventos),
+        Some("result") => analisar_resultado(&valor, &mut analise, modelo_principal),
         _ => {}
     }
     analise
@@ -374,10 +439,20 @@ fn analisar_evento_parcial(valor: &Value, analise: &mut Analise) {
     }
 }
 
-fn analisar_assistente(valor: &Value, eventos: &mut Vec<AgentEvent>) {
+fn analisar_assistente(
+    valor: &Value,
+    working_dir: Option<&std::path::Path>,
+    mut pending_tools: Option<&mut HashMap<String, PendingClaudeTool>>,
+    eventos: &mut Vec<AgentEvent>,
+) {
     let Some(mensagem) = valor.get("message") else {
         return;
     };
+    // Ignora ferramentas internas de subagentes (`parent_tool_use_id`) para não misturar com o agente principal (#139).
+    let eh_subagente = valor
+        .get("parent_tool_use_id")
+        .is_some_and(|v| !v.is_null());
+
     if let Some(blocos) = mensagem.get("content").and_then(Value::as_array) {
         for bloco in blocos {
             match bloco.get("type").and_then(Value::as_str) {
@@ -392,26 +467,257 @@ fn analisar_assistente(valor: &Value, eventos: &mut Vec<AgentEvent>) {
                     }
                 }
                 Some("tool_use") => {
+                    if eh_subagente {
+                        continue;
+                    }
                     let name = texto_campo(bloco, "name").unwrap_or("ferramenta");
-                    eventos.push(AgentEvent::ToolUse {
-                        name: name.to_string(),
-                        summary: resumir_entrada(bloco.get("input")),
-                    });
+                    let raw_input = bloco.get("input");
+                    let summary = resumir_entrada(raw_input);
+                    if let Some(call_id) = texto_campo(bloco, "id") {
+                        let formatted_input = format_sanitized_input(raw_input);
+                        if let Some(map) = pending_tools.as_deref_mut() {
+                            map.insert(
+                                call_id.to_string(),
+                                PendingClaudeTool {
+                                    name: name.to_string(),
+                                    summary: summary.clone(),
+                                    input: formatted_input.clone(),
+                                    raw_input: raw_input.cloned(),
+                                },
+                            );
+                        }
+                        eventos.push(AgentEvent::ToolActivity {
+                            call_id: call_id.to_string(),
+                            name: name.to_string(),
+                            summary: if summary.is_empty() {
+                                summarize_tool_args(raw_input, working_dir)
+                            } else {
+                                summary
+                            },
+                            status: ToolCallStatus::Running,
+                            input: formatted_input,
+                            output: None,
+                            edits: Vec::new(),
+                        });
+                    } else {
+                        eventos.push(AgentEvent::ToolUse {
+                            name: name.to_string(),
+                            summary,
+                        });
+                    }
                 }
                 _ => {}
             }
         }
     }
-    if let Some(uso) = mensagem.get("usage").and_then(ler_uso) {
-        eventos.push(AgentEvent::Usage(uso));
+    // Ocupação da janela na chamada atual (#140): ignora mensagens de subagentes (`parent_tool_use_id`)
+    // e não usa `output_tokens` parcial (provisório); o consumo total sai apenas no `result`.
+    if !eh_subagente {
+        if let Some(uso) = mensagem.get("usage").and_then(ler_uso) {
+            if uso.input_tokens > 0 {
+                eventos.push(AgentEvent::ContextWindow {
+                    used_tokens: uso.input_tokens,
+                    limit_tokens: None,
+                });
+            }
+        }
     }
 }
 
-fn analisar_resultado(valor: &Value, analise: &mut Analise) {
+fn extrair_texto_tool_result(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(items)) => {
+            let mut parts = Vec::new();
+            for item in items {
+                match item.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        if let Some(t) = item.get("text").and_then(Value::as_str) {
+                            parts.push(t.to_string());
+                        }
+                    }
+                    Some("image") => parts.push("[imagem]".to_string()),
+                    _ => {
+                        if let Some(t) = item.get("text").and_then(Value::as_str) {
+                            parts.push(t.to_string());
+                        }
+                    }
+                }
+            }
+            parts.join("\n")
+        }
+        _ => String::new(),
+    }
+}
+
+fn extrair_edicoes_claude(
+    name: &str,
+    raw_input: Option<&Value>,
+    working_dir: Option<&std::path::Path>,
+) -> Vec<FileEdit> {
+    let Some(obj) = raw_input.and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let lower = name.trim().to_ascii_lowercase();
+    let Some(raw_path) = obj
+        .get("file_path")
+        .or_else(|| obj.get("path"))
+        .and_then(Value::as_str)
+    else {
+        return Vec::new();
+    };
+    let rel_path = relativize_path(raw_path, working_dir);
+    let file_after = working_dir
+        .map(|wd| {
+            let p = std::path::Path::new(raw_path);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                wd.join(p)
+            }
+        })
+        .and_then(|p| std::fs::read_to_string(p).ok());
+
+    match lower.as_str() {
+        "edit" => {
+            let old_s = obj.get("old_string").and_then(Value::as_str).unwrap_or("");
+            let new_s = obj.get("new_string").and_then(Value::as_str).unwrap_or("");
+            vec![build_snippet_edit(
+                &rel_path,
+                old_s,
+                new_s,
+                file_after.as_deref(),
+            )]
+        }
+        "multiedit" => {
+            let Some(edits) = obj.get("edits").and_then(Value::as_array) else {
+                return Vec::new();
+            };
+            edits
+                .iter()
+                .map(|item| {
+                    let old_s = item.get("old_string").and_then(Value::as_str).unwrap_or("");
+                    let new_s = item.get("new_string").and_then(Value::as_str).unwrap_or("");
+                    build_snippet_edit(&rel_path, old_s, new_s, file_after.as_deref())
+                })
+                .collect()
+        }
+        "write" => {
+            let content = obj.get("content").and_then(Value::as_str).unwrap_or("");
+            build_file_edit(&rel_path, None, Some(content))
+                .into_iter()
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn analisar_usuario(
+    valor: &Value,
+    working_dir: Option<&std::path::Path>,
+    mut pending_tools: Option<&mut HashMap<String, PendingClaudeTool>>,
+    eventos: &mut Vec<AgentEvent>,
+) {
+    if valor
+        .get("parent_tool_use_id")
+        .is_some_and(|v| !v.is_null())
+    {
+        return;
+    }
+    let Some(blocos) = valor
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    for bloco in blocos {
+        if bloco.get("type").and_then(Value::as_str) != Some("tool_result") {
+            continue;
+        }
+        let Some(call_id) = texto_campo(bloco, "tool_use_id") else {
+            continue;
+        };
+        let is_error = bloco
+            .get("is_error")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let raw_output = extrair_texto_tool_result(bloco.get("content"));
+        let raw_output = if pending_tools
+            .as_deref()
+            .and_then(|m| m.get(call_id))
+            .is_some_and(|p| crate::tool_sanitize::input_is_env(p.raw_input.as_ref()))
+        {
+            crate::tool_sanitize::mask_env_output(&raw_output)
+        } else {
+            raw_output
+        };
+        let sanitized_output = if raw_output.is_empty() {
+            None
+        } else {
+            Some(sanitize_tool_output(&raw_output))
+        };
+        let prev = pending_tools.as_deref_mut().and_then(|m| m.remove(call_id));
+        let (name, summary, input, edits) = if let Some(p) = prev {
+            let edits = if is_error {
+                Vec::new()
+            } else {
+                extrair_edicoes_claude(&p.name, p.raw_input.as_ref(), working_dir)
+            };
+            (
+                p.name,
+                p.summary,
+                p.input,
+                edits
+                    .into_iter()
+                    .map(crate::tool_sanitize::sanitize_file_edit)
+                    .collect(),
+            )
+        } else {
+            (String::new(), String::new(), None, Vec::new())
+        };
+        eventos.push(AgentEvent::ToolActivity {
+            call_id: call_id.to_string(),
+            name,
+            summary,
+            status: if is_error {
+                ToolCallStatus::Failed
+            } else {
+                ToolCallStatus::Completed
+            },
+            input,
+            output: sanitized_output,
+            edits,
+        });
+    }
+}
+
+fn extrair_context_window(valor: &Value, modelo: Option<&str>) -> Option<u64> {
+    let mapa = valor.get("modelUsage")?.as_object()?;
+    let info = modelo
+        .and_then(|modelo| {
+            mapa.get(modelo).or_else(|| {
+                mapa.values()
+                    .find(|info| info.get("canonicalModel").and_then(Value::as_str) == Some(modelo))
+            })
+        })
+        .or_else(|| (mapa.len() == 1).then(|| mapa.values().next()).flatten())?;
+    info.get("contextWindow")
+        .and_then(Value::as_u64)
+        .filter(|&cw| cw > 0)
+}
+
+fn analisar_resultado(valor: &Value, analise: &mut Analise, modelo_principal: Option<&str>) {
     let session_id = texto_campo(valor, "session_id").map(str::to_string);
     let uso = valor.get("usage").and_then(ler_uso);
     if let Some(uso) = uso {
         analise.eventos.push(AgentEvent::Usage(uso));
+    }
+    if let Some(limit) = extrair_context_window(valor, modelo_principal) {
+        analise.eventos.push(AgentEvent::ContextWindow {
+            used_tokens: 0,
+            limit_tokens: Some(limit),
+        });
     }
 
     let subtipo = valor.get("subtype").and_then(Value::as_str).unwrap_or("");
@@ -522,6 +828,7 @@ mod tests {
             mcp_servers: Vec::new(),
             env_vars: std::collections::BTreeMap::new(),
             environment_context: None,
+            allow_local_disk_search: false,
             cancel: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -542,28 +849,44 @@ mod tests {
     }
 
     #[test]
-    fn texto_do_assistente_vira_text_e_usage() {
+    fn texto_do_assistente_vira_text_e_context_window() {
         assert_eq!(
             parse_line(LINHA_TEXTO),
             vec![
                 AgentEvent::Text("Vou rodar os testes.".into()),
-                AgentEvent::Usage(Usage {
-                    input_tokens: 120,
-                    output_tokens: 14
-                }),
+                AgentEvent::ContextWindow {
+                    used_tokens: 120,
+                    limit_tokens: None,
+                },
             ]
         );
     }
 
     #[test]
-    fn tool_use_vira_tool_use_com_resumo_do_comando() {
+    fn tool_use_vira_atividade_com_resumo_do_comando() {
         assert_eq!(
             parse_line(LINHA_TOOL_USE),
-            vec![AgentEvent::ToolUse {
+            vec![AgentEvent::ToolActivity {
+                call_id: "toolu_1".into(),
                 name: "Bash".into(),
                 summary: "cargo test".into(),
+                status: ToolCallStatus::Running,
+                input: Some("cargo test".into()),
+                output: None,
+                edits: Vec::new(),
             }]
         );
+    }
+
+    #[test]
+    fn resultados_concorrentes_sao_correlacionados_por_id() {
+        let mut acumulador = Acumulador::default();
+        acumulador.receber(r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Bash","input":{"command":"ls"}},{"type":"tool_use","id":"b","name":"Read","input":{"file_path":"a.rs"}}]}}"#);
+        let eventos = acumulador.receber(r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","is_error":true,"content":"falha"},{"type":"tool_result","tool_use_id":"a","content":[{"type":"text","text":"ok"}]}]}}"#);
+        assert!(matches!(&eventos[..], [
+            AgentEvent::ToolActivity { call_id: b, name: read, status: ToolCallStatus::Failed, .. },
+            AgentEvent::ToolActivity { call_id: a, name: bash, status: ToolCallStatus::Completed, output: Some(output), .. }
+        ] if b == "b" && read == "Read" && a == "a" && bash == "Bash" && output == "ok"));
     }
 
     #[test]
@@ -614,9 +937,13 @@ mod tests {
             1
         );
         assert_eq!(outcome.final_text, "Pronto, os testes passaram.");
-        assert!(exibidos
-            .iter()
-            .any(|evento| matches!(evento, AgentEvent::ToolUse { .. })));
+        assert!(exibidos.iter().any(|evento| matches!(
+            evento,
+            AgentEvent::ToolActivity {
+                status: ToolCallStatus::Running,
+                ..
+            }
+        )));
     }
 
     #[test]
@@ -751,17 +1078,61 @@ mod tests {
             acumulador.receber(LINHA_TEXTO),
             vec![
                 AgentEvent::Text("Vou rodar os testes.".into()),
-                AgentEvent::Usage(Usage {
-                    input_tokens: 120,
-                    output_tokens: 14
-                }),
+                AgentEvent::ContextWindow {
+                    used_tokens: 120,
+                    limit_tokens: None,
+                },
             ]
         );
     }
 
     #[test]
+    fn subagente_nao_altera_context_window_e_result_traz_limite() {
+        let sub_line = r#"{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"content":[{"type":"text","text":"sub"}],"usage":{"input_tokens":9999,"output_tokens":5}}}"#;
+        let sub_events = parse_line(sub_line);
+        assert!(
+            !sub_events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::ContextWindow { .. })),
+            "subagente não deve emitir ContextWindow"
+        );
+
+        let res_line = r#"{"type":"result","subtype":"success","result":"ok","session_id":"s1","usage":{"input_tokens":210000,"output_tokens":500},"modelUsage":{"claude-opus-5-5":{"contextWindow":1000000}}}"#;
+        let mut acc = Acumulador::default();
+        let res_events = acc.receber(res_line);
+        assert!(res_events.contains(&AgentEvent::Usage(Usage {
+            input_tokens: 210000,
+            output_tokens: 500,
+        })));
+        assert!(res_events.contains(&AgentEvent::ContextWindow {
+            used_tokens: 0,
+            limit_tokens: Some(1_000_000),
+        }));
+    }
+
+    #[test]
+    fn janela_resultado_usa_modelo_principal_entre_varios_modelos() {
+        let mut acc = Acumulador::default();
+        let principal = r#"{"type":"assistant","message":{"model":"principal","usage":{"input_tokens":20,"cache_read_input_tokens":80}}}"#;
+        let subagente = r#"{"type":"assistant","parent_tool_use_id":"sub","message":{"model":"secundario","usage":{"input_tokens":900}}}"#;
+        let eventos = acc.receber(principal);
+        assert!(eventos.contains(&AgentEvent::ContextWindow {
+            used_tokens: 100,
+            limit_tokens: None,
+        }));
+        assert!(acc.receber(subagente).is_empty());
+        let resultado = r#"{"type":"result","result":"ok","usage":{"input_tokens":200},"modelUsage":{"secundario":{"contextWindow":200000},"principal":{"contextWindow":1000000}}}"#;
+        assert!(acc.receber(resultado).contains(&AgentEvent::ContextWindow {
+            used_tokens: 0,
+            limit_tokens: Some(1_000_000),
+        }));
+    }
+
+    #[test]
     fn argumentos_sem_sessao_nem_papel() {
-        let args = build_args(&pedido(PermissionMode::Plan));
+        let request = pedido(PermissionMode::Plan);
+        let args = build_args(&request);
+        let sistema = agork_core::harness::system_instructions(&request);
         assert_eq!(
             args,
             vec![
@@ -778,7 +1149,7 @@ mod tests {
                 "--effort",
                 "medium",
                 "--append-system-prompt",
-                agork_core::harness::BASE_HARNESS_PROMPT,
+                sistema.as_str(),
                 "--permission-mode",
                 "plan",
             ]
@@ -793,10 +1164,7 @@ mod tests {
         request.skills = vec![String::from("rust-code-review")];
 
         let args = build_args(&request);
-        let sistema = format!(
-            "{}\n\nVocê é o revisor.\n\nSkills: rust-code-review",
-            agork_core::harness::BASE_HARNESS_PROMPT
-        );
+        let sistema = agork_core::harness::system_instructions(&request);
         assert_eq!(
             args,
             vec![

@@ -97,6 +97,14 @@ impl Store {
         self.valor_de(chave)
     }
 
+    pub fn settings_with_prefix(&self, prefixo: &str) -> StoreResult<Vec<(String, String)>> {
+        let mut consulta = self.conexao().prepare(
+            "SELECT key, value FROM settings WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key",
+        )?;
+        let linhas = consulta.query_map([prefixo], |linha| Ok((linha.get(0)?, linha.get(1)?)))?;
+        Ok(linhas.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     pub fn set_setting(&self, chave: &str, valor: &str) -> StoreResult<()> {
         self.gravar_valor(chave, valor)
     }

@@ -1,6 +1,6 @@
-import type { PlannedStep } from "./step-plan";
+import type { PlannedStep, StepPlanExecution } from "./step-plan";
 
-export type InboxItemKind = "step-plan" | "workflow-approval" | "delivery" | "release-notes";
+export type InboxItemKind = "step-plan" | "workflow-approval" | "delivery" | "release-notes" | "quality-gate" | "ci-check" | "question";
 export type InboxItemStatus = "pending" | "approved" | "rejected" | "completed";
 
 export interface InboxItem {
@@ -17,7 +17,10 @@ export interface InboxItem {
   threadId: string;
   agentName?: string;
   approvalId?: string;
+  runId?: string;
+  gateId?: string;
   steps?: PlannedStep[];
+  stepPlan?: StepPlanExecution;
   changedFiles?: string[];
   feedback?: string;
   createdAt: number;
@@ -70,6 +73,7 @@ export function formatarInboxItemParaAgente(item: InboxItem): string {
     `- Projeto: ${item.projectName}`,
   ];
   if (item.summary) linhas.push("", "## Resumo", item.summary);
+  if (item.kind === "quality-gate") linhas.push("", "## Falha de verificação", item.body.slice(0, 3000));
   if (item.steps && item.steps.length > 0) {
     linhas.push(
       "",

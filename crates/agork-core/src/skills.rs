@@ -279,20 +279,26 @@ pub fn sync_default_skills(
             Err(err) => last_error = Some(err),
         }
     }
+    let mut online_error = None;
     if online {
         match install_skills_from_repo(repo_url, dest_dir, true) {
             Ok(list) => names.extend(list),
-            Err(err) => last_error = Some(err),
+            Err(err) => online_error = Some(err),
         }
     }
     if names.is_empty() {
-        return Err(last_error.unwrap_or(SkillError::NoSkillsFound));
+        return Err(online_error
+            .or(last_error)
+            .unwrap_or(SkillError::NoSkillsFound));
     }
     names.sort();
     names.dedup();
     if let Some(parent) = dest_dir.parent() {
         let json = serde_json::to_vec_pretty(&names).map_err(io::Error::other)?;
         fs::write(parent.join(DEFAULT_SKILLS_MANIFEST), json)?;
+    }
+    if let Some(error) = online_error.or(last_error) {
+        return Err(error);
     }
     Ok(names)
 }
@@ -678,6 +684,23 @@ mod tests {
     fn sync_default_skills_sem_fonte_falha() {
         let t = Teste::novo("defaults-vazio");
         assert!(sync_default_skills(&t.raiz.join("s"), None, "", false).is_err());
+    }
+
+    #[test]
+    fn falha_online_e_informada_mesmo_com_bundle_preservado() {
+        let t = Teste::novo("defaults-falha-online");
+        t.escrever("bundle/teste/SKILL.md", &skill_md("teste", "Descrição"));
+        let dest = t.raiz.join("home/skills");
+        let missing = t.raiz.join("repo-inexistente");
+        assert!(sync_default_skills(
+            &dest,
+            Some(&t.raiz.join("bundle")),
+            missing.to_str().unwrap(),
+            true,
+        )
+        .is_err());
+        assert!(dest.join("teste/SKILL.md").is_file());
+        assert_eq!(list_default_skills(&dest).len(), 1);
     }
 
     #[test]

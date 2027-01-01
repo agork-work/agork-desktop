@@ -11,7 +11,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::commands::{pasta_skills_global_pub, resolver_skill_global_pub};
+use crate::commands::pasta_skills_global_pub;
 use crate::erro::ErroApp;
 
 const MAX_FILE_BYTES: u64 = 512 * 1024;
@@ -361,31 +361,22 @@ fn scan_text(rel_file: &str, content: &str, findings: &mut Vec<SkillSecurityFind
 }
 
 #[tauri::command]
-pub fn scan_installed_skills() -> Result<Vec<SkillSecurityReportDto>, ErroApp> {
-    let global = pasta_skills_global_pub()?;
-    let skills = agork_core::skills::discover_skills(&global, None);
-    let mut reports = Vec::with_capacity(skills.len());
-    for skill in skills {
-        let Ok(relative) = skill.path.strip_prefix(&global) else {
-            continue;
-        };
-        let path_label = format!("@skills/{}/SKILL.md", relative.to_string_lossy());
-        reports.push(scan_skill_directory(&skill.path, &path_label, &skill.name));
-    }
-    Ok(reports)
-}
-
-#[tauri::command]
-pub fn scan_skill(path: String) -> Result<SkillSecurityReportDto, ErroApp> {
-    let resolved = resolver_skill_global_pub(&path)?;
-    let skill_dir = resolved
-        .parent()
-        .ok_or_else(|| ErroApp::new("skill.invalid_path", "caminho de skill inválido"))?;
-    let name = skill_dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("skill");
-    Ok(scan_skill_directory(skill_dir, &path, name))
+pub async fn scan_installed_skills() -> Result<Vec<SkillSecurityReportDto>, ErroApp> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let global = pasta_skills_global_pub()?;
+        let skills = agork_core::skills::discover_skills(&global, None);
+        let mut reports = Vec::with_capacity(skills.len());
+        for skill in skills {
+            let Ok(relative) = skill.path.strip_prefix(&global) else {
+                continue;
+            };
+            let path_label = format!("@skills/{}/SKILL.md", relative.to_string_lossy());
+            reports.push(scan_skill_directory(&skill.path, &path_label, &skill.name));
+        }
+        Ok(reports)
+    })
+    .await
+    .map_err(|e| ErroApp::new("skill.scan_failed", e.to_string()))?
 }
 
 #[cfg(test)]

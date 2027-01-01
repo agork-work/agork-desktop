@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ActionIcon, Badge, Box, Button, Divider, Group, Indicator, Loader, Menu, NavLink, ScrollArea, SegmentedControl, Stack, Text, Tooltip, UnstyledButton } from "@mantine/core";
 import { spotlight } from "@mantine/spotlight";
 import {
@@ -13,11 +13,15 @@ import {
   IconTicket,
   IconLayoutSidebarLeftCollapse,
   IconPlus,
+  IconReportAnalytics,
   IconRocket,
   IconRoute,
   IconSearch,
-  IconSettings,
   IconPuzzle,
+  IconSettings,
+  IconShield,
+  IconShieldCheck,
+  IconShieldX,
   IconTrash,
 } from "@tabler/icons-react";
 import type { ProjectInfo } from "../api/types";
@@ -25,6 +29,8 @@ import type { SkillInfo } from "../api/skills";
 import { useT } from "./i18n";
 import { useConfirmar } from "./Confirmacao";
 import type { ChatSession } from "./chat-types";
+import type { EstadoThread } from "./estado-thread";
+import { IconeEstadoThread, rotuloEstadoThread } from "./EstadoThreadBarra";
 import type { InboxItem } from "./inbox-types";
 import { ControlesJanela } from "./BarraJanela";
 import { plataforma } from "./plataforma";
@@ -32,11 +38,23 @@ import { BlocoRepositorios } from "./BlocoRepositorios";
 import type { Repositorio } from "./repositorios";
 import { SeletorProjeto, type AvisoDoProjeto } from "./SeletorProjeto";
 import { gravarFixados, lerFixados } from "./projetos-fixados";
+import { estadoDoGate, seloDaThread, type ResumoGate } from "./estado-quality-gate";
+import { qualityCheckName } from "./quality-output";
 
 export interface ProjectThreadItem {
   id: string;
   title: string;
   status?: "running" | "in_progress" | "done" | "completed";
+  estado?: EstadoThread;
+  motivo?: string;
+}
+
+function UnstyledRepository({ name, branch, label, icon, onClick }: {
+  name: string; branch: string | null; label: string; icon: React.ReactNode; onClick: () => void;
+}) {
+  return <UnstyledButton onClick={onClick} aria-label={`${name} · ${branch ?? "—"} · ${label}`}>
+    <Group gap={6} wrap="nowrap">{icon}<Text size="xs" truncate>{name}{branch ? ` · ${branch}` : ""}</Text></Group>
+  </UnstyledButton>;
 }
 
 interface Props {
@@ -45,7 +63,9 @@ interface Props {
   chatAtualId: string | null;
   projetoAtual: ProjectInfo | null;
   threadsPorProjeto: Record<string, ProjectThreadItem[]>;
-  threadStatusPorId: Record<string, "running" | "completed">;
+  threadStatusPorId: Record<string, "running" | "completed" | "queued">;
+  qualityResults: ResumoGate[];
+  onOpenQuality: (gateId: string) => void;
   threadSelecionadaId: string | null;
   showCompletedThreads?: boolean;
   busca: string;
@@ -65,6 +85,7 @@ interface Props {
   settingsAtivo?: boolean;
   appVersion?: string | null;
   updateVersion?: string | null;
+  updateCheckError?: string | null;
   onOpenUpdate?: () => void;
   /** No Linux, com a coluna à direita, os botões da janela ficam no cabeçalho dela. */
   controlesJanela?: boolean;
@@ -77,6 +98,8 @@ interface Props {
   webAtivo?: boolean;
   onAbrirWeb?: () => void;
   onAbrirProjeto: (projeto: ProjectInfo) => void;
+  reportArtifactProjectRoot?: string | null;
+  onAbrirReportArtifact?: (projeto: ProjectInfo) => void;
   onAbrirThread: (projeto: ProjectInfo, threadId: string) => void;
   onRenomearThread?: (projeto: ProjectInfo, threadId: string, novoTitulo: string) => void;
   onAbrirChat: (chat: ChatSession) => void;
@@ -97,8 +120,9 @@ interface Props {
   onAvancar?: () => void;
 }
 
-// Coluna lateral única: destinos, seletor Chat/Código, lista de projetos com suas threads como
-// subitens e, no rodapé, configurações e versão.
+// Coluna lateral única (#135): zona global no topo (destinos, seletor Chat/Código e pendências),
+// separada por divisor do seletor de projeto e seus itens (Report Artifact, Chat e Conversas),
+// e no rodapé configurações e versão.
 export function BarraLateral({
   projetos,
   chats,
@@ -106,6 +130,8 @@ export function BarraLateral({
   projetoAtual,
   threadsPorProjeto,
   threadStatusPorId,
+  qualityResults,
+  onOpenQuality,
   threadSelecionadaId,
   showCompletedThreads = false,
   busca,
@@ -125,6 +151,7 @@ export function BarraLateral({
   settingsAtivo = false,
   appVersion = null,
   updateVersion = null,
+  updateCheckError = null,
   onOpenUpdate,
   controlesJanela = false,
   ladoDireito = false,
@@ -136,6 +163,8 @@ export function BarraLateral({
   webAtivo: _webAtivo = false,
   onAbrirWeb: _onAbrirWeb,
   onAbrirProjeto,
+  reportArtifactProjectRoot = null,
+  onAbrirReportArtifact,
   onAbrirThread,
   onRenomearThread,
   onAbrirChat,
@@ -185,14 +214,18 @@ export function BarraLateral({
     { label: t("Workflow"), icone: IconRoute, ativo: !settingsAtivo && workflowAtivo, abrir: onAbrirWorkflow, contador: 0 },
     { label: t("Modules"), icone: IconPuzzle, ativo: !settingsAtivo && modulesAtivo, abrir: onAbrirSkills, contador: 0 },
   ];
-  const rotuloVersao = updateVersion
+  const rotuloVersao = updateCheckError
+    ? t("Falha ao verificar atualizações")
+    : updateVersion
     ? t("Atualização disponível: v{version}", { version: updateVersion })
     : t("Agork v{version} · Verificar atualizações", { version: appVersion ?? "" });
 
   // Algo pendente ou rodando em cada projeto, para o seletor avisar sobre os que não estão na tela.
   const avisos: Record<string, AvisoDoProjeto> = {};
   for (const projeto of projetos) {
-    if ((threadsPorProjeto[projeto.root] ?? []).some((thread) => threadStatusPorId[thread.id] === "running")) avisos[projeto.root] = "rodando";
+    const threads = threadsPorProjeto[projeto.root] ?? [];
+    if (threads.some(thread => thread.estado === "falhou" || thread.estado === "precisa_de_voce")) avisos[projeto.root] = "atencao";
+    else if (threads.some((thread) => threadStatusPorId[thread.id] === "running")) avisos[projeto.root] = "rodando";
   }
   for (const item of inboxItems) {
     if (item.status === "pending" && item.projectRoot) avisos[item.projectRoot] = "atencao";
@@ -202,6 +235,27 @@ export function BarraLateral({
   const threadsDoProjeto = (projetoAtual ? threadsPorProjeto[projetoAtual.root] ?? [] : [])
     .filter((thread) => showCompletedThreads || thread.status !== "done")
     .filter((thread) => !termo || thread.title.toLowerCase().includes(termo));
+  const qualityByThread = useMemo(() => {
+    const groups = new Map<string, ResumoGate[]>();
+    for (const g of qualityResults) if (g.threadId) groups.set(g.threadId, [...(groups.get(g.threadId) ?? []), g]);
+    return new Map([...groups].map(([id, gates]) => {
+      const state = seloDaThread(gates, id);
+      const check = gates.flatMap((g) => g.checks).find((c) => ["failed", "timed_out"].includes(c.status));
+      return [id, { state, check: check ? qualityCheckName(check.kind) : null }];
+    }));
+  }, [qualityResults]);
+  const qualityRepos = useMemo(() => {
+    if (!projetoAtual) return [];
+    const repos = new Map<string, ResumoGate>();
+    for (const g of [...qualityResults].filter((g) => g.trigger !== "fix").sort((a, b) => b.startedAt - a.startedAt)) {
+      const inside = g.repoPath === projetoAtual.root || g.repoPath.startsWith(projetoAtual.root.replace(/[\\/]$/, "") + "/")
+        || g.repoPath.startsWith(projetoAtual.root.replace(/[\\/]$/, "") + "\\");
+      const existing = repos.get(g.repoPath);
+      if (g.projectRoot === projetoAtual.root && inside && !/[\\/]\.agork[\\/]/.test(g.repoPath)
+        && (!existing || (existing.branch !== existing.currentBranch && g.branch === g.currentBranch))) repos.set(g.repoPath, g);
+    }
+    return [...repos.values()];
+  }, [qualityResults, projetoAtual]);
 
   return (
     <Stack h="100%" gap="sm">
@@ -248,21 +302,7 @@ export function BarraLateral({
         )}
       </Group>
 
-      {comSeletor && (
-        <SeletorProjeto
-          projetos={projetos}
-          projetoAtual={projetoAtual}
-          fixados={pinnedRoots}
-          avisos={avisos}
-          onSelecionar={onAbrirProjeto}
-          onNovo={onAdicionar}
-          onAlternarPin={alternarPin}
-          onEditar={onEditarProjeto}
-          onExcluir={onExcluirProjeto}
-        />
-      )}
-
-      <Stack component="nav" aria-label={t("Modo de trabalho")} gap={1} style={{ flexShrink: 0 }}>
+      <Stack component="nav" aria-label={t("Navegação")} gap={1} style={{ flexShrink: 0 }}>
         {destinos.map((destino) => (
           <NavLink
             key={destino.label}
@@ -291,6 +331,82 @@ export function BarraLateral({
           { value: "code", label: <Group gap={6} justify="center" wrap="nowrap"><IconCode size={14} />{t("Código")}</Group> },
         ]}
       />
+
+      {comSeletor && !inboxAtivo && (() => {
+        const pendentes = inboxItems.filter((item) => item.status === "pending");
+        const visiveis = pendentes.slice(0, 3);
+        return (
+          <>
+            {pendentes.length > 0 && (
+              <Stack gap={1} style={{ flexShrink: 0 }}>
+                <Group justify="space-between" px={8} py={2}>
+                  <Group gap={6}>
+                    <IconAlertCircle size={13} color="var(--mantine-color-orange-6)" />
+                    <Text size="xs" fw={600} c="orange">
+                      {t("Precisa de atenção")}
+                    </Text>
+                  </Group>
+                  <Badge size="xs" color="orange" variant="light" circle>
+                    {pendentes.length}
+                  </Badge>
+                </Group>
+                {visiveis.map((item) => {
+                  const projetoAlvo = projetos.find((p) => p.root === item.projectRoot);
+                  return (
+                    <NavLink
+                      key={`attention-${item.id}`}
+                      className="sidebar-list-item"
+                      leftSection={<IconAlertCircle size={14} color="var(--mantine-color-orange-6)" />}
+                      label={
+                        <Text size="xs" fw={600} truncate="end" title={item.title}>
+                          {item.title}
+                        </Text>
+                      }
+                      description={
+                        <Text size="xs" c="dimmed" truncate="end">
+                          {item.projectName} · {item.kind === "workflow-approval" ? t("Aprovação") : t("Plano")}
+                        </Text>
+                      }
+                      onClick={() => {
+                        if (onSelecionarInboxItem) {
+                          onSelecionarInboxItem(item);
+                        } else if (projetoAlvo && item.threadId) {
+                          onAbrirThread(projetoAlvo, item.threadId);
+                        }
+                      }}
+                    />
+                  );
+                })}
+                {pendentes.length > 3 && onAbrirInbox && (
+                  <NavLink
+                    component="button"
+                    type="button"
+                    className="sidebar-list-item"
+                    label={
+                      <Text size="xs" c="orange" fw={500}>
+                        {t("Ver todas ({count})", { count: pendentes.length })}
+                      </Text>
+                    }
+                    onClick={() => onAbrirInbox()}
+                  />
+                )}
+              </Stack>
+            )}
+            <Divider my={2} opacity={0.4} />
+            <SeletorProjeto
+              projetos={projetos}
+              projetoAtual={projetoAtual}
+              fixados={pinnedRoots}
+              avisos={avisos}
+              onSelecionar={onAbrirProjeto}
+              onNovo={onAdicionar}
+              onAlternarPin={alternarPin}
+          onEditar={onEditarProjeto}
+              onExcluir={onExcluirProjeto}
+            />
+          </>
+        );
+      })()}
 
       <ScrollArea flex={1} mih={0} type="auto">
         <Stack gap={1}>
@@ -509,64 +625,41 @@ export function BarraLateral({
               })
             : (
               <>
-                {(() => {
-                  const pendentes = inboxItems.filter((item) => item.status === "pending");
-                  if (pendentes.length === 0) return null;
-                  return (
-                    <Stack gap={2} mb={6}>
-                      <Group justify="space-between" px={8} py={2}>
-                        <Group gap={6}>
-                          <IconAlertCircle size={13} color="var(--mantine-color-orange-6)" />
-                          <Text size="xs" fw={600} c="orange">
-                            {t("Precisa de atenção")}
-                          </Text>
-                        </Group>
-                        <Badge size="xs" color="orange" variant="light" circle>
-                          {pendentes.length}
-                        </Badge>
-                      </Group>
-                      {pendentes.map((item) => {
-                        const projetoAlvo = projetos.find((p) => p.root === item.projectRoot);
-                        return (
-                          <NavLink
-                            key={`attention-${item.id}`}
-                            className="sidebar-list-item"
-                            leftSection={<IconAlertCircle size={14} color="var(--mantine-color-orange-6)" />}
-                            label={
-                              <Text size="xs" fw={600} truncate="end" title={item.title}>
-                                {item.title}
-                              </Text>
-                            }
-                            description={
-                              <Text size="xs" c="dimmed" truncate="end">
-                                {item.projectName} · {item.kind === "workflow-approval" ? t("Aprovação") : t("Plano")}
-                              </Text>
-                            }
-                            onClick={() => {
-                              if (onSelecionarInboxItem) {
-                                onSelecionarInboxItem(item);
-                              } else if (projetoAlvo && item.threadId) {
-                                onAbrirThread(projetoAlvo, item.threadId);
-                              }
-                            }}
-                          />
-                        );
-                      })}
-                      <Divider my={4} opacity={0.4} />
-                    </Stack>
-                  );
-                })()}
                 {projetoAtual && (
                   <>
+                    {onAbrirReportArtifact && projetoAtual.kind !== "google-drive" && (
+                      <NavLink
+                        className="sidebar-list-item"
+                        component="button"
+                        type="button"
+                        leftSection={<IconReportAnalytics size={16} stroke={1.6} />}
+                        label={t("Report Artifact")}
+                        active={reportArtifactProjectRoot === projetoAtual.root}
+                        onClick={() => onAbrirReportArtifact(projetoAtual)}
+                      />
+                    )}
                     <NavLink
                       className="sidebar-list-item"
                       component="button"
                       type="button"
                       leftSection={<IconMessage size={16} stroke={1.6} />}
                       label={t("Chat do projeto")}
-                      active={!emOutraTela && !threadSelecionadaId}
+                      active={!emOutraTela && !threadSelecionadaId && reportArtifactProjectRoot !== projetoAtual.root}
                       onClick={() => onAbrirProjeto(projetoAtual)}
                     />
+                    {qualityRepos.length > 0 && <Stack gap={2} px={8}>
+                      <Text size="xs" fw={600} c="dimmed">{t("Repositórios")}</Text>
+                      {qualityRepos.map((repo) => {
+                        const state = repo.branch === repo.currentBranch ? estadoDoGate(repo) : "nao_verificado";
+                        const label = state === "passou" ? t("Verificação passou") : state === "falhou" ? t("Falhou na verificação")
+                          : state === "desatualizado" ? t("Desatualizado") : state === "verificando" ? t("Verificando o código") : t("Não verificado");
+                        const Icon = state === "passou" ? IconShieldCheck : state === "falhou" ? IconShieldX : IconShield;
+                        return <Tooltip key={repo.repoPath} label={label}><UnstyledRepository
+                          name={repo.repoPath.split(/[\\/]/).filter(Boolean).at(-1) ?? repo.repoPath}
+                          branch={repo.currentBranch} label={label} icon={<Icon size={15} color={state === "falhou" ? "var(--mantine-color-red-6)" : state === "passou" ? "var(--mantine-color-green-6)" : "var(--mantine-color-dimmed)"} />}
+                          onClick={() => onOpenQuality(repo.id)} /></Tooltip>;
+                      })}
+                    </Stack>}
                     <Text size="xs" fw={600} c="dimmed" px={8} pt={8}>{t("Conversas")}</Text>
                     {threadsDoProjeto.length === 0 && (
                       <Text size="xs" c="dimmed" px={8}>{t("Nenhuma conversa ainda")}</Text>
@@ -574,7 +667,10 @@ export function BarraLateral({
                     {threadsDoProjeto.map((thread) => {
                       const runtimeStatus = threadStatusPorId[thread.id];
                       const isRunning = runtimeStatus === "running";
-                      const isDone = thread.status === "done";
+                      const pending = inboxItems.some(item => item.threadId === thread.id && item.status === "pending"
+                        && (item.kind === "question" || item.kind === "workflow-approval" || item.kind === "step-plan"));
+                      const estado: EstadoThread = pending && (isRunning || thread.estado === "precisa_de_voce") ? "precisa_de_voce" : isRunning ? "trabalhando"
+                        : runtimeStatus === "queued" ? "na_fila" : thread.status === "done" ? "concluida" : thread.estado ?? "sua_vez";
                       const editandoThread = threadEmEdicao?.root === projetoAtual.root && threadEmEdicao?.id === thread.id;
                       return (
                       <NavLink
@@ -640,25 +736,17 @@ export function BarraLateral({
                         }
                         active={!emOutraTela && threadSelecionadaId === thread.id}
                         rightSection={
-                          isRunning ? (
-                            <Loader size={12} />
-                          ) : isDone ? (
-                            <Tooltip label={t("Concluída")} withinPortal>
-                              <IconCircleCheck size={14} color="var(--mantine-color-green-6)" />
+                          estado === "falhou" || estado === "precisa_de_voce" ? (
+                            <Tooltip label={thread.motivo && estado === "falhou" ? thread.motivo : t(rotuloEstadoThread(estado))} withinPortal>
+                              <span><IconeEstadoThread estado={estado} /></span>
                             </Tooltip>
+                          ) : qualityByThread.get(thread.id)?.state === "falhou" ? (
+                            <Tooltip label={`${t("Falhou na verificação")}${qualityByThread.get(thread.id)?.check ? ` · ${t(qualityByThread.get(thread.id)!.check!)}` : ""}`} withinPortal><IconShieldX size={15} color="var(--mantine-color-red-6)" aria-label={t("Falhou na verificação")} /></Tooltip>
+                          ) : qualityByThread.get(thread.id)?.state === "verificando" ? (
+                            <Tooltip label={t("Verificando o código")} withinPortal><Loader size={12} aria-label={t("Verificando o código")} /></Tooltip>
                           ) : (
-                            <Tooltip label={t("Em progresso")} withinPortal>
-                              <span
-                                role="img"
-                                aria-label={t("Em progresso")}
-                                style={{
-                                  display: "inline-block",
-                                  width: 8,
-                                  height: 8,
-                                  borderRadius: "50%",
-                                  background: "var(--mantine-color-yellow-6)",
-                                }}
-                              />
+                            <Tooltip label={t(rotuloEstadoThread(estado))} withinPortal>
+                              <span><IconeEstadoThread estado={estado} /></span>
                             </Tooltip>
                           )
                         }
@@ -704,7 +792,7 @@ export function BarraLateral({
         />
         {appVersion ? (
           <Tooltip label={rotuloVersao} position="top" withArrow>
-            <Indicator inline size={8} offset={2} color="blue" processing disabled={!updateVersion}>
+            <Indicator inline size={8} offset={2} color={updateCheckError ? "orange" : "blue"} processing={!!updateVersion} disabled={!updateVersion && !updateCheckError}>
               <UnstyledButton
                 onClick={onOpenUpdate}
                 aria-label={rotuloVersao}
@@ -714,10 +802,11 @@ export function BarraLateral({
                   fontSize: "calc(var(--agork-font-size, 13px) * 0.78)",
                   whiteSpace: "nowrap",
                   fontWeight: updateVersion ? 600 : 500,
-                  color: updateVersion ? "var(--mantine-color-blue-filled)" : "var(--mantine-color-dimmed)",
+                  color: updateCheckError ? "var(--mantine-color-orange-filled)" : updateVersion ? "var(--mantine-color-blue-filled)" : "var(--mantine-color-dimmed)",
                   background: updateVersion ? "var(--mantine-color-blue-light)" : "transparent",
                 }}
               >
+                {updateCheckError && <IconAlertCircle size={13} style={{ verticalAlign: "middle", marginRight: 3 }} />}
                 v{appVersion}
               </UnstyledButton>
             </Indicator>

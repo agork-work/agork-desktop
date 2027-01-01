@@ -2,7 +2,7 @@
 //! checagem de sessão (`aws sts get-caller-identity`) e login (`aws sso login`).
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
@@ -264,10 +264,17 @@ pub async fn aws_sso_login(profile: String) -> Result<AwsSsoStatus, ErroApp> {
 
 #[tauri::command]
 pub async fn aws_eks_update_kubeconfig(
+    env_id: String,
     profile: String,
     cluster: String,
     region: Option<String>,
 ) -> Result<String, ErroApp> {
+    if env_id.trim().is_empty() {
+        return Err(ErroApp::new(
+            "aws.eks_missing_environment",
+            "informe o ambiente",
+        ));
+    }
     let profile_trimmed = profile.trim().to_string();
     let cluster_trimmed = cluster.trim().to_string();
     if cluster_trimmed.is_empty() {
@@ -283,14 +290,19 @@ pub async fn aws_eks_update_kubeconfig(
         .map(ToString::to_string);
 
     tauri::async_runtime::spawn_blocking(move || {
-        let mut cmd = cli_command("aws");
-        cmd.args(["eks", "update-kubeconfig", "--name", &cluster_trimmed]);
-        if !profile_trimmed.is_empty() {
-            cmd.args(["--profile", &profile_trimmed]);
+        let path = env_kubeconfig_path(&env_id).ok_or_else(|| {
+            ErroApp::new("aws.eks_path_missing", "diretório pessoal não definido")
+        })?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| ErroApp::new("aws.eks_path_failed", e.to_string()))?;
         }
-        if let Some(reg) = region_trimmed.as_deref() {
-            cmd.args(["--region", reg]);
-        }
+        let mut cmd = eks_update_command(
+            &path,
+            &cluster_trimmed,
+            Some(&profile_trimmed),
+            region_trimmed.as_deref(),
+        );
         let output = cmd.output().map_err(|e| {
             ErroApp::new(
                 "aws.cli_missing",
@@ -319,6 +331,31 @@ pub async fn aws_eks_update_kubeconfig(
     .map_err(|e| ErroApp::new("aws.eks_update_failed", e.to_string()))?
 }
 
+fn eks_update_command(
+    path: &Path,
+    cluster: &str,
+    profile: Option<&str>,
+    region: Option<&str>,
+) -> Command {
+    let mut cmd = cli_command("aws");
+    cmd.args([
+        "eks",
+        "update-kubeconfig",
+        "--name",
+        cluster,
+        "--alias",
+        cluster,
+    ]);
+    cmd.arg("--kubeconfig").arg(path);
+    if let Some(profile) = profile.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.args(["--profile", profile]);
+    }
+    if let Some(region) = region.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.args(["--region", region]);
+    }
+    cmd
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EksDetectResult {
@@ -331,9 +368,17 @@ pub struct EksDetectResult {
 
 /// Retorna o caminho do kubeconfig isolado por ambiente (`~/.agork/kubeconfigs/<env_id>.yaml`).
 pub fn env_kubeconfig_path(env_id: &str) -> Option<PathBuf> {
+    if env_id.trim().is_empty() {
+        return None;
+    }
     let home = std::env::var("HOME")
         .ok()
-        .or_else(|| std::env::var("USERPROFILE").ok())?;
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            std::env::var("USERPROFILE")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })?;
     let sanitized: String = env_id
         .trim()
         .chars()
@@ -345,16 +390,11 @@ pub fn env_kubeconfig_path(env_id: &str) -> Option<PathBuf> {
             }
         })
         .collect();
-    let slug = if sanitized.is_empty() {
-        "default".to_string()
-    } else {
-        sanitized
-    };
     Some(
         PathBuf::from(home)
             .join(".agork")
             .join("kubeconfigs")
-            .join(format!("{slug}.yaml")),
+            .join(format!("{sanitized}.yaml")),
     )
 }
 
@@ -444,100 +484,74 @@ pub fn detect_and_configure_eks_sync(
         .map(ToString::to_string)
         .unwrap_or_else(|| detected_clusters[0].clone());
 
-    let isolated_path = env_kubeconfig_path(env_id);
-    if let Some(path) = isolated_path.as_ref() {
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+    let Some(isolated_path) = env_kubeconfig_path(env_id) else {
+        return EksDetectResult {
+            detected_clusters,
+            configured_cluster: None,
+            kube_context: None,
+            kubeconfig_path: None,
+            message: "Diretório pessoal indisponível para o kubeconfig isolado.".into(),
+        };
+    };
+    if let Some(parent) = isolated_path.parent() {
+        if let Err(error) = fs::create_dir_all(parent) {
+            return EksDetectResult {
+                detected_clusters,
+                configured_cluster: None,
+                kube_context: None,
+                kubeconfig_path: None,
+                message: format!("Falha ao criar diretório do kubeconfig isolado: {error}"),
+            };
         }
     }
 
-    let mut configured_any = false;
-    let mut last_err: Option<String> = None;
-
-    // Configura todos os clusters detectados no kubeconfig isolado do ambiente,
-    // deixando `target_cluster` por último para que fique como current-context padrão.
-    let mut ordered_clusters: Vec<String> = detected_clusters
+    // O AWS CLI altera current-context no arquivo informado. O alvo fica por último.
+    let mut ordered_clusters: Vec<&str> = detected_clusters
         .iter()
         .filter(|c| c.as_str() != target_cluster.as_str())
-        .cloned()
+        .map(String::as_str)
         .collect();
-    ordered_clusters.push(target_cluster.clone());
-
-    for cluster_name in &ordered_clusters {
-        if let Some(path) = isolated_path.as_ref() {
-            let mut cmd = cli_command("aws");
-            cmd.args([
-                "eks",
-                "update-kubeconfig",
-                "--name",
-                cluster_name,
-                "--alias",
-                cluster_name,
-                "--kubeconfig",
-                &path.to_string_lossy(),
-            ]);
-            if let Some(p) = profile_trimmed {
-                cmd.args(["--profile", p]);
-            }
-            if let Some(r) = region_trimmed {
-                cmd.args(["--region", r]);
-            }
-            match cmd.output() {
-                Ok(out) if out.status.success() => {
-                    configured_any = true;
-                }
-                Ok(out) => {
-                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                    if !stderr.is_empty() {
-                        last_err = Some(stderr);
-                    }
-                }
-                Err(e) => {
-                    last_err = Some(e.to_string());
-                }
-            }
-        }
-
-        // Também atualiza o kubeconfig padrão do usuário com o mesmo alias para conveniência no terminal local.
-        let mut default_cmd = cli_command("aws");
-        default_cmd.args([
-            "eks",
-            "update-kubeconfig",
-            "--name",
+    ordered_clusters.push(&target_cluster);
+    let mut target_configured = false;
+    let mut last_err: Option<String> = None;
+    for cluster_name in ordered_clusters {
+        let mut cmd = eks_update_command(
+            &isolated_path,
             cluster_name,
-            "--alias",
-            cluster_name,
-        ]);
-        if let Some(p) = profile_trimmed {
-            default_cmd.args(["--profile", p]);
-        }
-        if let Some(r) = region_trimmed {
-            default_cmd.args(["--region", r]);
-        }
-        if let Ok(out) = default_cmd.output() {
-            if out.status.success() {
-                configured_any = true;
+            profile_trimmed,
+            region_trimmed,
+        );
+        match cmd.output() {
+            Ok(out) if out.status.success() => {
+                if cluster_name == target_cluster {
+                    target_configured = true;
+                }
             }
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                if !stderr.is_empty() {
+                    last_err = Some(stderr);
+                }
+            }
+            Err(error) => last_err = Some(error.to_string()),
         }
     }
-
-    if !configured_any {
+    if !target_configured {
         return EksDetectResult {
             detected_clusters,
             configured_cluster: None,
             kube_context: None,
             kubeconfig_path: None,
             message: format!(
-                "Cluster EKS '{}' detectado, mas não foi possível configurar o kubeconfig{}.",
+                "Cluster EKS '{}' detectado, mas não foi possível configurar o kubeconfig isolado{}.",
                 target_cluster,
                 last_err.map(|e| format!(": {e}")).unwrap_or_default()
             ),
         };
     }
-
     let kubeconfig_path_str = isolated_path
-        .filter(|p| p.is_file())
-        .map(|p| p.to_string_lossy().to_string());
+        .is_file()
+        .then(|| isolated_path.to_string_lossy().to_string());
 
     let message = if detected_clusters.len() > 1 {
         format!(
@@ -655,39 +669,6 @@ pub fn kube_list_contexts() -> Vec<String> {
         .filter(|l| !l.is_empty())
         .map(ToString::to_string)
         .collect()
-}
-
-/// Ativa um contexto do Kubernetes (`kubectl config use-context <context>`).
-#[tauri::command]
-pub fn kube_use_context(context: String) -> Result<String, ErroApp> {
-    let ctx = context.trim();
-    if ctx.is_empty() {
-        return Err(ErroApp::new(
-            "kube.empty_context",
-            "informe um contexto Kubernetes",
-        ));
-    }
-    let out = cli_command("kubectl")
-        .args(["config", "use-context", ctx])
-        .output()
-        .map_err(|e| {
-            ErroApp::new(
-                "kube.cli_missing",
-                format!("não foi possível executar `kubectl`: {e}"),
-            )
-        })?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(ErroApp::new(
-            "kube.use_context_failed",
-            if stderr.is_empty() {
-                format!("falha ao ativar contexto Kubernetes '{ctx}'")
-            } else {
-                stderr
-            },
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1038,6 +1019,19 @@ pub async fn cloud_sso_login(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eks_update_usa_exclusivamente_kubeconfig_isolado() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("ambiente.yaml");
+        let command = eks_update_command(&path, "cluster", Some("perfil"), Some("regiao"));
+        let args: Vec<_> = command.get_args().collect();
+        let index = args.iter().position(|arg| *arg == "--kubeconfig").unwrap();
+        assert_eq!(args[index + 1], path.as_os_str());
+        assert!(args.contains(&std::ffi::OsStr::new("--profile")));
+        assert!(args.contains(&std::ffi::OsStr::new("--region")));
+        assert!(env_kubeconfig_path(" ").is_none());
+    }
 
     #[test]
     fn parse_aws_config_le_perfis_sso_e_ignora_secoes_sso_session() {

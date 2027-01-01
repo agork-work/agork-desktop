@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActionIcon,
   Alert,
-  Avatar,
   Badge,
   Box,
   Button,
@@ -27,7 +26,6 @@ import {
   IconRefresh,
   IconRobot,
   IconRoute,
-  IconUser,
   IconX,
 } from "@tabler/icons-react";
 import { listarAgentes, salvarAgente } from "../api/agents";
@@ -35,7 +33,11 @@ import { cancelarExecucao, decidirPlano, iniciarExecucao, ouvirRunEvent } from "
 import { lerPadroesAgente, lerPerfil } from "../api/settings";
 import type { Agent, Profile, RunEvent } from "../api/types";
 import { getProjectEnvironments, type EnvironmentProfile } from "../api/vault";
+import { RunHistoryModal } from "./RunHistoryModal";
 import { VisualizadorMarkdown } from "./ChatCentral";
+import { WorkflowFlowCanvas } from "./WorkflowFlowCanvas";
+import { podeConectarWorkflow } from "./workflow-connections";
+import { SavedWorkflowModal } from "./SavedWorkflowModal";
 import { useT } from "./i18n";
 
 interface LiveWorkflowRun {
@@ -53,6 +55,8 @@ interface Props {
 }
 
 const USER_NODE_ID = "__user__";
+const EXAMPLE_PROMPT =
+  "Precisamos subir uma nova API em staging, validar o DNS na Cloudflare e revisar os testes antes do deploy. Como devemos dividir e executar isso?";
 
 interface AgentRunState {
   status: "running" | "done" | "error";
@@ -100,7 +104,6 @@ function SpeechBubble({
   onReject?: () => void;
   onOpenFull?: (title: string, text: string) => void;
 }) {
-  const t = useT();
   const border =
     pendingApproval
       ? "var(--mantine-color-orange-6)"
@@ -176,14 +179,14 @@ function SpeechBubble({
           )}
           {truncado && !pendingApproval && (
             <Text size="10px" c="dimmed" ta="right">
-              {t("Clique para ler tudo")}
+              Clique para ler tudo
             </Text>
           )}
           {pendingApproval && (
             <Stack gap={6} mt={4}>
               <Textarea
                 size="xs"
-                placeholder={t("Feedback opcional...")}
+                placeholder="Feedback opcional..."
                 autosize
                 minRows={1}
                 value={approvalFeedback ?? ""}
@@ -191,10 +194,10 @@ function SpeechBubble({
               />
               <Group justify="flex-end" gap={6}>
                 <Button size="compact-xs" color="red" variant="light" onClick={onReject}>
-                  {t("Rejeitar")}
+                  Rejeitar
                 </Button>
                 <Button size="compact-xs" color="green" onClick={onApprove}>
-                  {t("Aprovar")}
+                  Aprovar
                 </Button>
               </Group>
             </Stack>
@@ -257,15 +260,18 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
     targetId: string | null;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [testPrompt, setTestPrompt] = useState("");
+  const [testPrompt, setTestPrompt] = useState(EXAMPLE_PROMPT);
   const [sentPrompt, setSentPrompt] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [savedWorkflowsOpen, setSavedWorkflowsOpen] = useState(false);
   const [runStates, setRunStates] = useState<Record<string, AgentRunState>>({});
   const [pendingApproval, setPendingApproval] = useState<PendingInteraction | null>(null);
   const [approvalFeedback, setApprovalFeedback] = useState("");
   const [lastAgentId, setLastAgentId] = useState<string | null>(null);
   const [expandedBubble, setExpandedBubble] = useState<{ title: string; text: string } | null>(null);
   const testCancelledRef = useRef(false);
+  const activeTestRunIdRef = useRef<string | null>(null);
   const agentsRef = useRef<Agent[]>(agents);
   agentsRef.current = agents;
 
@@ -347,6 +353,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
 
   const alterarPai = useCallback(async (agent: Agent, nextParentId: string | null) => {
     if ((agent.parentId ?? null) === nextParentId) return;
+    if (nextParentId && !podeConectarWorkflow(agents, USER_NODE_ID, nextParentId, agent.id)) return;
     setSavingId(agent.id);
     setError(null);
     try {
@@ -361,7 +368,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
     } finally {
       setSavingId(null);
     }
-  }, []);
+  }, [agents]);
 
   const iniciarArraste = (e: React.PointerEvent, agent: Agent) => {
     const target = e.target as HTMLElement | null;
@@ -445,7 +452,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
               title={agent.name}
               text={agentPending ? agentPending.plan : runState?.output}
               status={runState?.status}
-              activity={agentPending ? t("Aguardando sua aprovação") : runState?.activity}
+              activity={agentPending ? "Aguardando sua aprovação" : runState?.activity}
               pendingApproval={agentPending}
               approvalFeedback={approvalFeedback}
               onFeedbackChange={setApprovalFeedback}
@@ -488,14 +495,13 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
               <Group gap={2} wrap="nowrap" data-no-drag="true">
                 {onEditAgent && (
                   <Tooltip label={t("Editar agente")}>
-                    <ActionIcon size="xs" variant="subtle" aria-label={`${t("Editar agente")}: ${agent.name}`} onClick={() => onEditAgent(agent.id)}>
+                    <ActionIcon size="xs" variant="subtle" onClick={() => onEditAgent(agent.id)}>
                       <IconEdit size={13} />
                     </ActionIcon>
                   </Tooltip>
                 )}
-                <Tooltip label={t("Remover do fluxo")}>
+                <Tooltip label="Remover do fluxo">
                   <ActionIcon
-                    aria-label={`${t("Remover do fluxo")}: ${agent.name}`}
                     size="xs"
                     variant="subtle"
                     color="gray"
@@ -563,7 +569,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
 
             {isDropTarget && (
               <Text size="xs" c="blue" fw={600}>
-                {t("Solte para conectar abaixo de")} {agent.name}
+                Solte para conectar abaixo de {agent.name}
               </Text>
             )}
           </Stack>
@@ -591,6 +597,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
   const runSingleAgent = (agent: Agent, promptText: string): Promise<{ ok: boolean; text: string }> =>
     new Promise((resolve) => {
       const runId = `wf-test-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      activeTestRunIdRef.current = runId;
       let deltaText = "";
       let logText = "";
       let settled = false;
@@ -601,14 +608,15 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
       const finish = (ok: boolean, text: string, errMsg?: string) => {
         if (settled) return;
         settled = true;
+        if (activeTestRunIdRef.current === runId) activeTestRunIdRef.current = null;
         unlisten?.();
         setPendingApproval((cur) => (cur?.agentId === agent.id ? null : cur));
-        const finalBody = text.trim() || errMsg || (ok ? t("Concluído.") : t("Erro na execução"));
+        const finalBody = text.trim() || errMsg || (ok ? "Concluído." : "Erro na execução");
         setRunStates((prev) => ({
           ...prev,
           [agent.id]: {
             status: ok ? "done" : "error",
-            activity: ok ? t("Concluído") : errMsg || t("Erro na execução"),
+            activity: ok ? "Concluído" : errMsg || "Erro na execução",
             output: finalBody,
           },
         }));
@@ -617,7 +625,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
 
       setRunStates((prev) => ({
         ...prev,
-        [agent.id]: { status: "running", activity: t("Analisando solicitação…") },
+        [agent.id]: { status: "running", activity: "Analisando solicitação…" },
       }));
 
       void ouvirRunEvent((payload: RunEvent) => {
@@ -666,7 +674,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
             ...prev,
             [agent.id]: {
               status: "running",
-              activity: t("Aguardando sua aprovação…"),
+              activity: "Aguardando sua aprovação…",
               output: payload.plan,
             },
           }));
@@ -674,11 +682,11 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
           // Prioriza a resposta real do agente (deltaText / logText) em vez do status genérico `payload.text`
           const finalText = deltaText.trim() || logText.trim() || payload.text?.trim() || "";
           if (payload.status === "completed") {
-            finish(true, finalText || t("Concluído."));
+            finish(true, finalText || "Concluído.");
           } else if (payload.status === "cancelled") {
             finish(false, finalText, "Cancelado");
           } else {
-            finish(false, finalText, payload.error?.message || payload.text || t("Erro na execução"));
+            finish(false, finalText, payload.error?.message || payload.text || "Erro na execução");
           }
         }
       }).then((fn) => {
@@ -706,9 +714,6 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
   const executarTesteFluxo = async (continuar = false) => {
     const prompt = testPrompt.trim();
     if (!prompt || testing) return;
-    if (!continuar) {
-      await cancelarExecucao().catch(() => {});
-    }
     const targetContinue = continuar && lastAgentId ? agents.find((a) => a.id === lastAgentId) : null;
     const startAgents = targetContinue
       ? [targetContinue]
@@ -718,7 +723,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
           ? [defaultAgent]
           : [];
     if (startAgents.length === 0) {
-      setError(t("Cadastre pelo menos um agente antes de testar o fluxo."));
+      setError("Cadastre pelo menos um agente antes de testar o fluxo.");
       return;
     }
     setError(null);
@@ -767,17 +772,18 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
 
   const pararTesteFluxo = async () => {
     testCancelledRef.current = true;
-    await cancelarExecucao().catch(() => {});
+    const activeRunId = activeTestRunIdRef.current;
+    if (activeRunId) {
+      await cancelarExecucao(activeRunId).catch(() => {});
+    }
     setTesting(false);
   };
 
-  const hasBubbles = Boolean(sentPrompt) || Object.keys(runStates).length > 0 || Boolean(pendingApproval);
   const draggedAgent = dragState ? agents.find((a) => a.id === dragState.agentId) : null;
-  const isUserDropTarget = dragState?.targetId === USER_NODE_ID;
   const isPoolDropTarget = dragState?.targetId === "__pool__";
 
   return (
-    <Stack className="workflow-painel" h="100%" gap={0} style={{ minHeight: 0, position: "relative" }}>
+    <Stack h="100%" gap={0} style={{ minHeight: 0, position: "relative" }}>
       <Group
         className="agork-top-header" data-tauri-drag-region
         justify="space-between"
@@ -788,20 +794,25 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
         <Group gap="xs">
           <IconRoute size={16} />
           <Text size="sm" fw={600}>
-            {t("Fluxo de Trabalho")}
+            Fluxo de Trabalho
           </Text>
           <Badge size="xs" variant="light" color="gray">
-            {inFlowIds.size}/{agents.length} {t("no fluxo")}
+            {inFlowIds.size}/{agents.length} no fluxo
           </Badge>
         </Group>
+        <Group gap="xs">
+        <Button size="compact-xs" variant="light" onClick={() => setSavedWorkflowsOpen(true)}>
+          {t("Workflows salvos")}
+        </Button>
         <Button
           size="compact-xs"
           variant="subtle"
           leftSection={<IconRefresh size={13} />}
           onClick={() => void carregar()}
         >
-          {t("Atualizar")}
+          Atualizar
         </Button>
+        </Group>
       </Group>
 
       {error && (
@@ -810,14 +821,15 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
         </Alert>
       )}
 
-      <Group className="workflow-corpo" flex={1} align="stretch" gap={0} wrap="nowrap" style={{ minHeight: 0 }}>
+      <Group flex={1} align="stretch" gap={0} wrap="nowrap" style={{ minHeight: 0 }}>
         {/* Lista de agentes disponíveis para organizar */}
         {availableAgents.length > 0 && (
         <Box
-          className="workflow-disponiveis"
+          w={248}
           p="sm"
           data-workflow-drop="__pool__"
           style={{
+            borderRight: "1px solid var(--mantine-color-default-border)",
             background: isPoolDropTarget ? "var(--mantine-color-blue-light)" : undefined,
             display: "flex",
             flexDirection: "column",
@@ -826,15 +838,15 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
           }}
         >
           <Text size="xs" fw={600} c="dimmed" mb="xs">
-            {t("Agentes disponíveis")} ({availableAgents.length})
+            AGENTES DISPONÍVEIS ({availableAgents.length})
           </Text>
           <ScrollArea flex={1} type="auto">
             <Stack gap="xs">
               {availableAgents.length === 0 ? (
                 <Text size="xs" c="dimmed">
                   {agents.length === 0
-                    ? t("Cadastre agentes em Settings → 6. Agentes.")
-                    : t("Todos os agentes já estão no fluxo.")}
+                    ? "Cadastre agentes em Settings → 6. Agentes."
+                    : "Todos os agentes já estão no fluxo."}
                 </Text>
               ) : (
                 availableAgents.map((agent) => (
@@ -864,9 +876,8 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
                           )}
                         </Stack>
                       </Group>
-                      <Tooltip label={t("Adicionar ao início do fluxo")}>
+                      <Tooltip label="Adicionar ao início do fluxo">
                         <ActionIcon
-                          aria-label={`${t("Adicionar ao início do fluxo")}: ${agent.name}`}
                           size="xs"
                           variant="light"
                           data-no-drag="true"
@@ -885,113 +896,29 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
           {roots.length === 0 && defaultAgent && (
             <Paper withBorder radius="sm" p="xs" mt="xs">
               <Text size="xs" c="dimmed">
-                {t("Fluxo não organizado: o agente padrão")}{" "}
+                Fluxo não organizado: o agente padrão{" "}
                 <Text span fw={600} c="var(--mantine-color-text)">
                   {defaultAgent.name}
                 </Text>{" "}
-                {t("assume automaticamente.")}
+                assume automaticamente.
               </Text>
             </Paper>
           )}
         </Box>
         )}
 
-        {/* Canvas horizontal do fluxo (esquerda -> direita) */}
-        <ScrollArea flex={1} type="auto" viewportProps={{ tabIndex: 0, role: "region", "aria-label": t("Fluxo de trabalho") }}>
-          <Group
-            align="center"
-            gap="md"
-            wrap="nowrap"
-            style={{
-              minHeight: "100%",
-              width: "max-content",
-              paddingTop: hasBubbles ? 220 : 24,
-              paddingBottom: 32,
-              paddingLeft: 44,
-              paddingRight: 44,
-              transition: "padding-top 180ms ease",
-            }}
-          >
-            {/* Card do Usuário (lado esquerdo) com balão flutuante acima */}
-            <Box style={{ position: "relative" }}>
-              {sentPrompt && (
-                <SpeechBubble
-                  title={profile.name || t("Usuário")}
-                  text={sentPrompt}
-                  activity={t("Solicitação enviada")}
-                  accentColor="var(--mantine-color-blue-6)"
-                  onOpenFull={(title, text) => setExpandedBubble({ title, text })}
-                />
-              )}
-              <Paper
-                withBorder
-                radius="md"
-                p="md"
-                data-workflow-drop={USER_NODE_ID}
-                style={{
-                  width: 210,
-                  borderColor: isUserDropTarget ? "var(--mantine-color-blue-5)" : "var(--mantine-color-blue-7)",
-                  boxShadow: isUserDropTarget ? "0 0 0 2px var(--mantine-color-blue-5)" : undefined,
-                  transition: "border-color 120ms ease, box-shadow 120ms ease",
-                }}
-              >
-                <Stack align="center" gap="xs">
-                  <Avatar src={profile.avatar || undefined} size={48} radius="xl" color="blue">
-                    <IconUser size={24} />
-                  </Avatar>
-                  <Text size="sm" fw={600} ta="center">
-                    {profile.name || t("Usuário")}
-                  </Text>
-                  <Badge size="xs" variant="light" color="blue">
-                    {t("Solicitação")}
-                  </Badge>
-                  {isUserDropTarget && (
-                    <Text size="xs" c="blue" fw={600} ta="center">
-                      {t("Solte aqui para conectar ao Usuário")}
-                    </Text>
-                  )}
-                </Stack>
-              </Paper>
-            </Box>
-
-            <IconArrowRight size={18} style={{ opacity: 0.45, flexShrink: 0 }} />
-
-            {roots.length === 0 ? (
-              <Paper
-                withBorder
-                radius="md"
-                p="md"
-                data-workflow-drop={USER_NODE_ID}
-                style={{
-                  width: 260,
-                  borderStyle: "dashed",
-                  borderColor: isUserDropTarget ? "var(--mantine-color-blue-5)" : undefined,
-                }}
-              >
-                <Stack gap={4} align="center">
-                  <Text size="xs" fw={600} ta="center">
-                    {t("Arraste um agente para cá")}
-                  </Text>
-                  <Text size="xs" c="dimmed" ta="center">
-                    {defaultAgent
-                      ? t("Sem fluxo definido, \"{name}\" (padrão) atende todas as solicitações.", { name: defaultAgent.name })
-                      : t("Arraste da lista ao lado ou clique em + para montar o fluxo.")}
-                  </Text>
-                </Stack>
-              </Paper>
-            ) : (
-              <Stack
-                gap="md"
-                style={{
-                  borderLeft: roots.length > 1 ? "2px solid var(--mantine-color-default-border)" : undefined,
-                  paddingLeft: roots.length > 1 ? 14 : 0,
-                }}
-              >
-                {roots.map((root) => renderFlowBranch(root))}
-              </Stack>
-            )}
-          </Group>
-        </ScrollArea>
+        {/* Canvas do fluxo com React Flow */}
+        <Box flex={1} style={{ minHeight: 0, height: "100%" }}>
+          <WorkflowFlowCanvas
+            agents={agents}
+            profile={profile}
+            activeRuns={activeRuns}
+            userNodeId={USER_NODE_ID}
+            onChangeParent={alterarPai}
+            onEditAgent={onEditAgent}
+            onOpenThread={onOpenThread}
+          />
+        </Box>
       </Group>
 
       {/* Barra de teste de fluxo */}
@@ -1008,8 +935,8 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
           <Textarea
             flex={1}
             size="xs"
-            label={t("Testar fluxo (simula uma requisição real pelos agentes da árvore)")}
-            placeholder={t("Digite um pedido de exemplo para testar o fluxo...")}
+            label="Testar fluxo (simula uma requisição real pelos agentes da árvore)"
+            placeholder="Digite um pedido de exemplo para testar o fluxo..."
             autosize
             minRows={1}
             maxRows={3}
@@ -1018,6 +945,14 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
             disabled={testing}
           />
           <Group gap={6} wrap="nowrap">
+            <Button
+              size="xs"
+              variant="subtle"
+              color="gray"
+              onClick={() => setHistoryOpen(true)}
+            >
+              Histórico
+            </Button>
             {(Object.keys(runStates).length > 0 || Boolean(sentPrompt)) && !testing && (
               <Button
                 size="xs"
@@ -1030,7 +965,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
                   setLastAgentId(null);
                 }}
               >
-                {t("Limpar")}
+                Limpar
               </Button>
             )}
             {testing ? (
@@ -1041,7 +976,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
                 leftSection={<IconPlayerStop size={14} />}
                 onClick={() => void pararTesteFluxo()}
               >
-                {t("Parar")}
+                Parar
               </Button>
             ) : (
               <>
@@ -1052,7 +987,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
                     disabled={!testPrompt.trim()}
                     onClick={() => void executarTesteFluxo(true)}
                   >
-                    {t("Responder")}
+                    Responder
                   </Button>
                 )}
                 <Button
@@ -1061,7 +996,7 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
                   disabled={!testPrompt.trim() || agents.length === 0}
                   onClick={() => void executarTesteFluxo(false)}
                 >
-                  {t("Testar fluxo")}
+                  Testar fluxo
                 </Button>
               </>
             )}
@@ -1108,6 +1043,8 @@ export function PainelWorkflow({ versao = 0, onEditAgent, activeRuns = [], onOpe
           </Group>
         </Paper>
       )}
+      <RunHistoryModal opened={historyOpen} onClose={() => setHistoryOpen(false)} />
+      <SavedWorkflowModal opened={savedWorkflowsOpen} onClose={() => setSavedWorkflowsOpen(false)} agents={agents} />
     </Stack>
   );
 }

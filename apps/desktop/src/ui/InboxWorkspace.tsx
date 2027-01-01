@@ -1,3 +1,4 @@
+import { LinkExterno } from "./LinkExterno";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   ActionIcon,
@@ -36,6 +37,7 @@ interface Props {
   onApprove: (item: InboxItem, editedSteps?: PlannedStep[]) => void;
   onReject: (item: InboxItem, feedback: string) => void;
   onOpenInChat: (item: InboxItem) => void;
+  onQualityAction: (item: InboxItem, action: "fix" | "accept") => void;
   onDelete: (id: string) => void;
 }
 
@@ -178,6 +180,7 @@ export function InboxWorkspace({
   onApprove,
   onReject,
   onOpenInChat,
+  onQualityAction,
   onDelete,
 }: Props) {
   const t = useT();
@@ -284,7 +287,7 @@ export function InboxWorkspace({
             </Badge>
           </Tooltip>
           <Badge size="sm" variant="light" color={badge.color} style={{ flexShrink: 0 }}>
-            {t(item.kind === "release-notes" ? "Notas da versão" : badge.label)}
+            {t(item.kind === "question" ? "Precisa de você" : item.kind === "release-notes" ? "Notas da versão" : badge.label)}
           </Badge>
           <Text size="sm" fw={600} truncate>
             {item.title}
@@ -292,7 +295,8 @@ export function InboxWorkspace({
         </Group>
 
         <Group gap={6} wrap="nowrap" style={{ flexShrink: 0 }}>
-          {item.kind !== "release-notes" && (
+          {item.kind === "ci-check" && /^https:\/\/github\.com\//i.test(item.body) && <LinkExterno url={item.body}><Button component="span" size="compact-xs" variant="subtle">{t("Ver no GitHub")}</Button></LinkExterno>}
+          {item.kind !== "release-notes" && item.kind !== "ci-check" && (
           <Button
             size="compact-xs"
             variant="subtle"
@@ -300,7 +304,7 @@ export function InboxWorkspace({
             leftSection={<IconExternalLink size={14} />}
             onClick={() => onOpenInChat(item)}
           >
-            {t("Abrir no chat")}
+            {t(item.kind === "question" ? "Responder" : item.kind === "quality-gate" ? "Abrir thread" : "Abrir no chat")}
           </Button>
           )}
           <Tooltip label={item.read ? t("Marcar como não lida") : t("Marcar como lida")}>
@@ -423,7 +427,14 @@ export function InboxWorkspace({
       </ScrollArea>
 
       {/* Barra de decisão no rodapé (quando pendente de aprovação) */}
-      {canReview && (
+      {canReview && item.kind === "quality-gate" && <>
+        <Divider />
+        <Group justify="flex-end" p="md">
+          <Button variant="default" onClick={() => onQualityAction(item, "accept")}>{t("Seguir assim mesmo")}</Button>
+          <Button onClick={() => onQualityAction(item, "fix")}>{t("Tentar corrigir")}</Button>
+        </Group>
+      </>}
+      {canReview && item.kind !== "quality-gate" && item.kind !== "ci-check" && item.kind !== "question" && (
         <>
           <Divider />
           <Box px="md" py="sm" style={{ flexShrink: 0 }}>

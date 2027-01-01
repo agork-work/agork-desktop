@@ -111,6 +111,8 @@ pub struct ProjectInfoDto {
     #[serde(default)]
     pub appearance: Option<ProjectAppearance>,
     #[serde(default)]
+    pub allow_local_disk_search: bool,
+    #[serde(default)]
     pub description: Option<String>,
     /// Pastas do contexto fora da raiz.
     #[serde(default)]
@@ -166,6 +168,7 @@ pub struct WorkflowSummaryDto {
 pub struct WorkflowListDto {
     pub active_id: Option<String>,
     pub workflows: Vec<WorkflowSummaryDto>,
+    pub migration_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

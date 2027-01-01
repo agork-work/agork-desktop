@@ -77,6 +77,8 @@
   align-items: center;
   gap: 8px;
   width: 100%;
+  min-width: 0;
+  overflow: hidden;
   padding: 4px 8px;
   border-radius: var(--mantine-radius-sm);
 }
@@ -482,6 +484,19 @@ body {
   border-radius: var(--mantine-radius-md);
   background: var(--mantine-color-body) !important;
   box-shadow: var(--mantine-shadow-md);
+}
+.agork-workflow-flow .react-flow__minimap {
+  background: var(--mantine-color-body);
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-sm);
+}
+.agork-workflow-flow .react-flow__controls-button {
+  background: var(--mantine-color-body);
+  color: var(--mantine-color-text);
+  border-color: var(--mantine-color-default-border);
+}
+.agork-workflow-flow .react-flow__controls-button:hover {
+  background: var(--mantine-color-default-hover);
 }
 /* O compositor do chat embutido na thread mantém o mesmo tratamento do chat principal. */
 .workspace-side-panel .chat-central .chat-composer {

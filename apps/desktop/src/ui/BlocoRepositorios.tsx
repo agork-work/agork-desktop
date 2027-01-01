@@ -22,10 +22,15 @@ export function BlocoRepositorios({ repos, daConversa, onAbrir }: {
   const restantes = ordenados.length - limite;
 
   return (
-    <Stack gap={2} className="agork-repos" style={{ flexShrink: 0 }}>
+    <Stack gap={2} className="agork-repos" style={{ flexShrink: 0, minWidth: 0, overflow: "hidden" }}>
       <Text size="xs" fw={600} c="dimmed" px={8}>{repos.length === 1 ? t("Repositório") : t("Repositórios")}</Text>
-      <ScrollArea.Autosize mah="28vh" type="auto">
-        <Stack gap={2}>
+      <ScrollArea.Autosize
+        mah="28vh"
+        type="auto"
+        scrollbars="y"
+        styles={{ content: { display: "block", width: "100%", minWidth: 0 } }}
+      >
+        <Stack gap={2} style={{ width: "100%", minWidth: 0 }}>
           {lista.map((repo) => {
             const usado = daConversa.has(repo.path);
             return (

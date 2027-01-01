@@ -14,6 +14,7 @@ interface Props {
   pendingUpdate: Update | null;
   releaseUrl: string;
   checking: boolean;
+  checkError?: string | null;
   onCheckAgain: () => Promise<void>;
 }
 
@@ -25,6 +26,7 @@ export function UpdateModal({
   pendingUpdate,
   releaseUrl,
   checking,
+  checkError,
   onCheckAgain,
 }: Props) {
   const t = useT();
@@ -87,6 +89,12 @@ export function UpdateModal({
             {currentVersion ? `v${currentVersion}` : "—"}
           </Text>
         </Group>
+
+        {checkError && (
+          <Alert color="red" variant="light" title={t("Falha ao verificar atualizações")} icon={<IconAlertCircle size={16} />}>
+            {checkError}
+          </Alert>
+        )}
 
         {updateVersion ? (
           <>
