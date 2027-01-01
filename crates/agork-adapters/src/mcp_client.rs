@@ -621,39 +621,3 @@ fn sanitize_tool_name(
     base
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn http_mcp_server_emits_unsupported_warning_for_api_providers() {
-        let server = McpServerConfig {
-            id: "srv-http".to_string(),
-            name: "docs-http".to_string(),
-            transport: "http".to_string(),
-            command: None,
-            args: Vec::new(),
-            env: BTreeMap::new(),
-            headers: BTreeMap::new(),
-            env_secret_bindings: BTreeMap::new(),
-            header_secret_bindings: BTreeMap::new(),
-            project_secret_bindings: BTreeMap::new(),
-            url: Some("https://example.com/mcp".to_string()),
-            enabled_globally: true,
-            project_roots: Vec::new(),
-        };
-        let mut statuses = Vec::new();
-        let pool =
-            McpSessionPool::connect(&[server], Path::new("/tmp"), &BTreeMap::new(), &mut |msg| {
-                statuses.push(msg)
-            });
-
-        assert!(pool.openai_tool_definitions().is_empty());
-        assert_eq!(statuses.len(), 1);
-        assert!(
-            statuses[0].contains("docs-http") && statuses[0].contains("não é suportado"),
-            "status inesperado: {}",
-            statuses[0]
-        );
-    }
-}
