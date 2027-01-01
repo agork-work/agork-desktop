@@ -121,7 +121,7 @@ export function ImportLocalSessionModal({ opened, onClose, onImport }: Props) {
                         </Text>
                       </Group>
                       <Text size="xs" c="dimmed">
-                        {item.messageCount} {item.messageCount === 1 ? t("mensagem") : t("mensagens")}
+                        {item.messageCountComplete ? item.messageCount : `≥${item.messageCount}`} {item.messageCount === 1 ? t("mensagem") : t("mensagens")}
                         {item.updatedAtMs
                           ? ` · ${new Date(item.updatedAtMs).toLocaleString(idioma)}`
                           : ""}
