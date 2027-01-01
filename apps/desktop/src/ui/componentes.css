@@ -1,0 +1,227 @@
+/*
+ * Aparência dos componentes, derivada das cores do tema ativo.
+ * Desfoque só em menus e popovers, que são pequenos e passageiros: em áreas fixas ele
+ * seria redesenhado a cada trecho do streaming do chat.
+ */
+:root {
+  --agork-accent: var(--mantine-primary-color-filled);
+  --agork-ink: color-mix(in srgb, var(--agork-accent) 40%, var(--mantine-color-text));
+  --agork-ink-1: color-mix(in srgb, var(--agork-ink) 4%, transparent);
+  --agork-ink-2: color-mix(in srgb, var(--agork-ink) 9%, transparent);
+  --agork-ink-3: color-mix(in srgb, var(--agork-ink) 15%, transparent);
+  --agork-edge: color-mix(in srgb, var(--agork-accent) 12%, var(--agork-ink-3));
+  --agork-well: color-mix(in srgb, var(--agork-accent) 3%, var(--agork-ink-1));
+  --agork-surface: color-mix(in srgb, var(--agork-accent) 3%, var(--mantine-color-default));
+  --agork-tint: color-mix(in srgb, var(--agork-accent) 13%, transparent);
+  --agork-tint-edge: color-mix(in srgb, var(--agork-accent) 30%, transparent);
+  --agork-glass: color-mix(in srgb, var(--agork-surface) 84%, transparent);
+  --agork-glow: color-mix(in srgb, var(--agork-accent) 22%, transparent);
+  --agork-selected-shadow: 0 2px 7px color-mix(in srgb, var(--agork-accent) 26%, transparent), inset 0 0 0 1px rgb(255 255 255 / 12%);
+  --agork-popup-shadow: 0 14px 36px rgb(10 16 28 / 18%), 0 3px 8px rgb(10 16 28 / 8%);
+  --agork-focus-ring: 0 0 0 2px color-mix(in srgb, var(--agork-accent) 28%, transparent);
+  --mantine-radius-sm: 6px;
+  --mantine-radius-md: 9px;
+  --mantine-radius-default: 9px;
+  --mantine-radius-lg: 12px;
+}
+
+:root[data-mantine-color-scheme="dark"] {
+  --agork-tint: color-mix(in srgb, var(--agork-accent) 26%, transparent);
+  --agork-tint-edge: color-mix(in srgb, var(--agork-accent) 55%, transparent);
+  --agork-glow: color-mix(in srgb, white 13%, transparent);
+  --agork-popup-shadow: 0 14px 36px rgb(0 0 0 / 42%), 0 3px 8px rgb(0 0 0 / 22%);
+}
+
+/* Botões */
+.mantine-Button-root,
+.mantine-ActionIcon-root {
+  transition: background-color 120ms ease, box-shadow 120ms ease, transform 80ms ease;
+}
+.mantine-Button-root:active:not(:disabled, [data-disabled], [data-loading]),
+.mantine-ActionIcon-root:active:not(:disabled, [data-disabled], [data-loading]) {
+  transform: scale(0.98);
+}
+.mantine-Button-root[data-variant="default"]:not(:disabled, [data-disabled]),
+.mantine-ActionIcon-root[data-variant="default"]:not(:disabled, [data-disabled]) {
+  border-color: var(--agork-edge);
+  background-color: var(--agork-well);
+}
+.mantine-Button-root[data-variant="default"]:hover:not(:disabled, [data-disabled]),
+.mantine-ActionIcon-root[data-variant="default"]:hover:not(:disabled, [data-disabled]) {
+  background-color: var(--agork-ink-2);
+}
+.mantine-Button-root[data-variant="light"]:not(:disabled, [data-disabled]) {
+  border-color: color-mix(in srgb, var(--button-color) 24%, transparent);
+}
+.mantine-ActionIcon-root[data-variant="light"]:not(:disabled, [data-disabled]) {
+  border-color: color-mix(in srgb, var(--ai-color) 24%, transparent);
+}
+.mantine-Button-root[data-variant="filled"]:not(:disabled, [data-disabled]),
+.mantine-ActionIcon-root[data-variant="filled"]:not(:disabled, [data-disabled]) {
+  box-shadow: 0 2px 7px color-mix(in srgb, var(--button-bg, var(--ai-bg)) 26%, transparent), inset 0 0 0 1px rgb(255 255 255 / 12%);
+}
+
+/* Linhas da coluna lateral e das configurações: a selecionada é um bloco cheio na cor do tema. */
+.mantine-NavLink-root:hover,
+.agork-repo:hover {
+  background-color: var(--agork-ink-2);
+}
+.mantine-NavLink-root:is([data-active], [aria-current="page"]) {
+  --mantine-color-dimmed: #fff;
+  --description-color: #fff;
+  background-color: var(--agork-accent);
+  box-shadow: var(--agork-selected-shadow);
+  color: #fff;
+}
+.mantine-NavLink-root:is([data-active], [aria-current="page"]):hover {
+  background-color: color-mix(in srgb, var(--agork-accent) 90%, black);
+}
+.mantine-NavLink-root:is([data-active], [aria-current="page"]) svg {
+  stroke: currentColor;
+}
+.mantine-NavLink-root:is([data-active], [aria-current="page"]) .mantine-Loader-root {
+  --loader-color: #fff;
+}
+.mantine-NavLink-root:is([data-active], [aria-current="page"]) .mantine-Badge-root {
+  border-color: transparent;
+  background: #fff;
+  color: var(--agork-accent);
+}
+.sidebar-item:has(> .mantine-NavLink-root[data-active]) .sidebar-item-menu .mantine-ActionIcon-root {
+  --ai-hover: rgb(255 255 255 / 18%);
+  color: #fff;
+}
+.agork-repo[data-conversa] {
+  background-color: color-mix(in srgb, var(--agork-tint) 20%, transparent);
+  box-shadow: inset 0 0 0 1px var(--agork-tint-edge);
+}
+.agork-project-switch {
+  border-color: var(--agork-edge);
+  background-color: var(--agork-surface);
+}
+.agork-project-switch:hover { border-color: var(--agork-tint-edge); }
+.agork-project-switch__icon { background: var(--agork-tint); }
+
+/* Controle segmentado: trilho rebaixado, opção ativa em relevo. */
+.mantine-SegmentedControl-root {
+  padding: 3px;
+  background-color: var(--agork-ink-2);
+}
+.mantine-SegmentedControl-indicator,
+.mantine-SegmentedControl-label[data-active]::before {
+  border-radius: 7px;
+  background-color: var(--sc-color, var(--agork-segment));
+  box-shadow: 0 0 0 1px var(--agork-ink-2), 0 1px 4px rgb(10 16 28 / 14%);
+}
+:root { --agork-segment: color-mix(in srgb, var(--agork-accent) 2%, white); }
+:root[data-mantine-color-scheme="dark"] { --agork-segment: color-mix(in srgb, var(--mantine-color-text) 20%, var(--mantine-color-default)); }
+.mantine-SegmentedControl-control::before { display: none; }
+
+/* Abas que se ligam ao conteúdo */
+.mantine-Tabs-list[data-orientation="horizontal"]:not([data-variant="pills"]) { gap: 2px; }
+.mantine-Tabs-tab[data-variant="default"] {
+  border: 1px solid transparent;
+  border-radius: 9px 9px 0 0;
+  color: var(--mantine-color-dimmed);
+}
+.mantine-Tabs-tab[data-variant="default"]:hover { background-color: var(--agork-ink-1); }
+.mantine-Tabs-tab[data-variant="default"][data-active] {
+  border-color: var(--mantine-color-default-border);
+  border-bottom-color: var(--agork-tab-surface, var(--mantine-color-default));
+  background-color: var(--agork-tab-surface, var(--mantine-color-default));
+  color: var(--mantine-color-text);
+}
+
+/* Campos */
+:root .mantine-Input-wrapper[data-variant="default"] {
+  --input-bg: var(--agork-surface);
+  --input-bd: var(--agork-edge);
+}
+.mantine-Input-wrapper[data-variant="default"] > .mantine-Input-input {
+  box-shadow: inset 0 1px 2px var(--agork-ink-1);
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+.mantine-Input-wrapper[data-variant="default"] > .mantine-Input-input:is(:focus, :focus-within) {
+  box-shadow: var(--agork-focus-ring);
+}
+/* A busca fica colada no topo do menu, sem contorno próprio. */
+:root .mantine-Input-wrapper:has(> .mantine-Combobox-search) { --input-bg: transparent; }
+.mantine-Input-wrapper[data-variant="default"] > .mantine-Combobox-search:is(*, :focus) { box-shadow: none; }
+.chat-composer:focus-within {
+  border-color: var(--agork-accent) !important;
+  box-shadow: var(--agork-focus-ring);
+}
+
+/* Interruptores e barras */
+.mantine-Switch-track { box-shadow: inset 0 0 0 1px var(--agork-ink-2); }
+.mantine-Switch-thumb,
+.mantine-Slider-thumb { box-shadow: 0 1.5px 4px rgb(10 16 28 / 28%); }
+.mantine-Progress-root { box-shadow: inset 0 0 0 1px var(--agork-ink-2); }
+
+/* Blocos */
+.mantine-Paper-root[data-with-border] {
+  border-color: var(--agork-edge);
+  background-color: var(--agork-surface);
+}
+.mantine-Alert-root[data-variant="light"] {
+  border-color: color-mix(in srgb, var(--alert-color) 24%, transparent);
+}
+.mantine-Badge-root[data-variant="light"] {
+  border-color: color-mix(in srgb, var(--badge-color) 20%, transparent);
+}
+
+/* Menus e popovers: vidro desfocado que cresce a partir de quem abriu. */
+.mantine-Menu-dropdown,
+.mantine-Popover-dropdown,
+.mantine-Combobox-dropdown,
+.mantine-Select-dropdown,
+.mantine-MultiSelect-dropdown {
+  border-color: var(--agork-edge);
+  border-radius: 12px;
+  background-color: var(--agork-glass);
+  box-shadow: var(--agork-popup-shadow);
+  -webkit-backdrop-filter: blur(22px) saturate(170%);
+  backdrop-filter: blur(22px) saturate(170%);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root { --agork-glass: var(--agork-surface); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root { --agork-glass: var(--agork-surface); }
+}
+[data-position^="bottom"] { transform-origin: top center; }
+[data-position="bottom-start"] { transform-origin: top left; }
+[data-position="bottom-end"] { transform-origin: top right; }
+[data-position^="top"] { transform-origin: bottom center; }
+[data-position="top-start"] { transform-origin: bottom left; }
+[data-position="top-end"] { transform-origin: bottom right; }
+[data-position^="right"] { transform-origin: left center; }
+[data-position^="left"] { transform-origin: right center; }
+
+.mantine-Menu-item,
+.mantine-Combobox-option,
+.mantine-Select-option,
+.mantine-MultiSelect-option { border-radius: 8px; }
+.mantine-Menu-item:is(:hover, :focus, [data-hovered]):not(:disabled, [data-disabled]),
+:is(.mantine-Combobox-option, .mantine-Select-option, .mantine-MultiSelect-option):hover:not([data-combobox-selected], [data-combobox-disabled]) {
+  background-color: var(--agork-tint);
+}
+[data-combobox-selected] { --mantine-color-dimmed: #fff; }
+[data-combobox-selected] svg { stroke: currentColor; }
+
+/*
+ * Luz perto do cursor: ui/brilho.ts marca só os botões ao alcance. As variáveis não são
+ * herdadas para que cada movimento recalcule o botão, e não tudo o que está dentro dele.
+ */
+@property --brilho-x { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --brilho-y { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --brilho-cor { syntax: "<color>"; inherits: false; initial-value: transparent; }
+[data-brilho] {
+  --brilho-cor: var(--agork-glow);
+  background-image: radial-gradient(90px circle at var(--brilho-x) var(--brilho-y), var(--brilho-cor), transparent);
+}
+/* Sobre a cor cheia o texto é branco: a luz é mais fraca e o fundo escurece, para manter o contraste. */
+[data-brilho][data-variant="filled"],
+[data-brilho][data-active],
+[data-brilho][aria-current="page"] { --brilho-cor: rgb(255 255 255 / 11%); }
+[data-brilho][data-variant="filled"] { background-color: color-mix(in srgb, var(--button-bg, var(--ai-bg)) 90%, black) !important; }

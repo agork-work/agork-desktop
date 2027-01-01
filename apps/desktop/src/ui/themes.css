@@ -80,12 +80,6 @@
   padding: 4px 8px;
   border-radius: var(--mantine-radius-sm);
 }
-.agork-repo:hover {
-  background: var(--mantine-color-default-hover);
-}
-.agork-repo[data-conversa] {
-  background: var(--mantine-primary-color-light);
-}
 
 .sidebar-list-item {
   border-radius: var(--mantine-radius-md);
@@ -153,18 +147,9 @@
   --mantine-color-yellow-text: #7a5200;
 }
 
-/* Texto secundário sobre a linha selecionada, que é mais escura no hover. */
-:root[data-mantine-color-scheme="light"] .mantine-NavLink-root[data-active] {
-  --mantine-color-dimmed: #343a40;
-}
-
 :root[data-mantine-color-scheme="dark"] {
   --mantine-color-dimmed: #a6a6a6;
   --mantine-color-placeholder: #969696;
-}
-
-:root[data-mantine-color-scheme="dark"] .mantine-NavLink-root[data-active] {
-  --mantine-color-dimmed: #ced4da;
 }
 
 :root[data-mantine-color-scheme="dark"] .mantine-Menu-item {
@@ -318,16 +303,16 @@
 :root[data-agork-theme="claude-dark"],
 :root[data-agork-theme="codex-dark"],
 :root[data-agork-theme="sublime-mariana"] {
-  --agork-chat-bg: color-mix(in srgb, var(--mantine-color-body) 93%, white);
-  --agork-sidebar-bg: color-mix(in srgb, var(--mantine-color-body) 84%, black);
+  --agork-chat-bg: color-mix(in srgb, var(--mantine-primary-color-filled) 4%, color-mix(in srgb, var(--mantine-color-body) 97%, white));
+  --agork-sidebar-bg: color-mix(in srgb, var(--mantine-primary-color-filled) 8%, color-mix(in srgb, var(--mantine-color-body) 80%, black));
 }
 
 :root[data-mantine-color-scheme="light"],
 :root[data-agork-theme="light"],
 :root[data-agork-theme="claude-light"],
 :root[data-agork-theme="codex-light"] {
-  --agork-chat-bg: color-mix(in srgb, var(--mantine-color-body) 50%, white);
-  --agork-sidebar-bg: color-mix(in srgb, var(--mantine-color-body) 93%, black);
+  --agork-chat-bg: color-mix(in srgb, var(--mantine-primary-color-filled) 2%, color-mix(in srgb, var(--mantine-color-body) 50%, white));
+  --agork-sidebar-bg: color-mix(in srgb, var(--mantine-primary-color-filled) 9%, color-mix(in srgb, var(--mantine-color-body) 97%, black));
 }
 
 :root[data-agork-theme="light"] { color-scheme: light; }
@@ -512,7 +497,7 @@ body {
 .workspace-side-panel .chat-central .chat-changes {
   border: 1px solid var(--agork-chat-border, var(--mantine-color-default-border)) !important;
   border-radius: var(--mantine-radius-md);
-  background: light-dark(#f5f5f4, #282827) !important;
+  background: var(--agork-surface) !important;
 }
 .workspace-side-panel .chat-central .chat-approval {
   border: 1px solid var(--agork-chat-border, var(--mantine-color-default-border)) !important;
@@ -604,7 +589,7 @@ body {
   border-color: var(--mantine-color-default-border);
 }
 
-/* Abas retas acopladas ao painel dividido */
+/* Abas acopladas ao painel dividido */
 .workspace-side-panel--split-tabs {
   border-radius: 0 !important;
   background: var(--mantine-color-body) !important;
@@ -657,10 +642,9 @@ body {
   min-width: 0;
   height: 34px;
   padding: 0 8px 0 12px;
-  border: 0;
-  border-right: 1px solid var(--mantine-color-default-border);
-  border-top: 2px solid transparent;
-  border-radius: 0;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 9px 9px 0 0;
   background: transparent;
   color: var(--mantine-color-dimmed);
   font-family: inherit;
@@ -683,7 +667,7 @@ body {
   z-index: 3;
   background: var(--mantine-color-body);
   color: var(--mantine-color-text);
-  border-top-color: var(--mantine-primary-color-filled);
+  border-color: var(--mantine-color-default-border);
 }
 .split-chrome-tab__icon {
   flex-shrink: 0;

@@ -22,6 +22,7 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 - 76 ícones e 20 cores para representar o projeto (#118).
 
 ### Alterado
+- Componentes redesenhados nos oito temas: seleção em bloco cheio na cor do tema, controles segmentados em relevo, abas ligadas ao conteúdo, superfícies tingidas pela cor do tema, menus translúcidos que crescem a partir do botão e luz nos botões perto do cursor. As contagens de linhas alteradas ganharam contraste (#158).
 - A coluna lateral mostra um projeto por vez: um seletor no topo (com busca, fixar, propriedades e remover) e, abaixo, o chat e as conversas do projeto. ⌘/Ctrl+1 a 9 trocam de projeto, e o seletor avisa quando outro projeto tem algo pendente ou rodando.
 - Menos travamentos ao redimensionar o divisor e durante o streaming do chat: preferências gravadas com atraso e rolagem sem layout síncrono (#126).
 - A barra de ícones deu lugar a uma coluna lateral única: Caixa de entrada, Workflow e Módulos no topo, seletor Chat/Código, e Configurações e versão no rodapé. A coluna continua visível em Workflow e Módulos.
