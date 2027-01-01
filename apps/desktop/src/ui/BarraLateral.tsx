@@ -591,7 +591,7 @@ export function BarraLateral({
                         component="button"
                         type="button"
                         leftSection={<IconReportAnalytics size={16} stroke={1.6} />}
-                        label={t("Report Artifact")}
+                        label={t("Artifacts")}
                         active={reportArtifactProjectRoot === projetoAtual.root}
                         onClick={() => onAbrirReportArtifact(projetoAtual)}
                       />
