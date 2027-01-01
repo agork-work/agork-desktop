@@ -14,7 +14,7 @@ import {
   IconWorld,
 } from "@tabler/icons-react";
 import type { ComponentType } from "react";
-import type { ToolActivityItem } from "./chat-types";
+import type { FileEditItem, ToolActivityItem } from "./chat-types";
 
 export type CategoriaFerramenta =
   | "ler"
@@ -84,86 +84,47 @@ export function ehAlteracaoDeArquivo(nome: string): boolean {
   return cat === "editar" || cat === "criar";
 }
 
-/**
- * Indica se um comando de terminal só explora o projeto (leitura/navegação),
- * podendo ficar recolhido no resumo de exploração (#141).
- * Em comandos compostos (`&&`, `||`, `;`, `|`), todas as partes precisam ser de exploração.
- * Redirecionamentos (`>`, `>>`), `tee`, `sed -i`, `find -delete` e `find -exec` nunca contam.
- */
-export function ehComandoDeExploracao(comando: string): boolean {
-  const texto = comando.trim();
-  if (!texto) return false;
-  // Redirecionamento de saída ou substituição de comando nunca é só exploração.
-  if (/(?:^|[^0-9&])>>?(?![>&])|`|\$\(|<\(/.test(texto)) return false;
-  if (/\btee\b/.test(texto)) return false;
+export type EntradaDeAtividade =
+  | { kind: "grupo"; tools: ToolActivityItem[] }
+  | { kind: "edit"; tools: ToolActivityItem[]; edits: FileEditItem[] };
 
-  const partes = texto
-    .split(/\s*(?:&&|\|\||;|\||\r?\n)\s*/)
-    .map((p) => p.trim())
-    .filter(Boolean);
-  if (partes.length === 0) return false;
-
-  const COMANDOS_SIMPLES = new Set([
-    "cd",
-    "ls",
-    "pwd",
-    "cat",
-    "head",
-    "tail",
-    "grep",
-    "rg",
-    "tree",
-    "wc",
-    "which",
-    "type",
-    "file",
-    "stat",
-    "du",
-    "df",
-  ]);
-  const SUBCOMANDOS_GIT = new Set(["status", "log", "diff", "show", "branch", "rev-parse"]);
-
-  for (const parte of partes) {
-    // Remove atribuições de variáveis de ambiente iniciais (ex.: `GIT_PAGER=cat git diff`).
-    const semEnv = parte.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]*)\s+)+/, "").trim();
-    if (!semEnv) return false;
-    const tokens = semEnv.split(/\s+/);
-    const bin = tokens[0].replace(/^.*[/\\]/, "");
-    if (tokens.some(tok => /^(?:--(?:output|ext-diff|textconv|pre|pre-glob|hostname-bin)(?:=|$)|-C$)/.test(tok))
-      && bin !== "git") return false;
-
-    if (bin === "sed") return false;
-    if (bin === "find") {
-      if (tokens.some((tok) => /^-(?:delete|exec|execdir|ok|okdir|fprint|fprintf|fls)$/.test(tok))) {
-        return false;
+/** Junta ferramentas seguidas em um grupo. Só as edições de arquivo ficam fora, em linhas próprias com o diff. */
+export function separarAtividades(tools: ToolActivityItem[]): EntradaDeAtividade[] {
+  const out: EntradaDeAtividade[] = [];
+  for (const tool of tools) {
+    if (tool.edits?.length && ehAlteracaoDeArquivo(tool.name)) {
+      for (const edit of tool.edits) {
+        const previous = out.at(-1);
+        if (previous?.kind === "edit" && previous.edits[0].path === edit.path
+          && previous.tools.every((t) => t.status === "completed") && tool.status === "completed") {
+          previous.edits.push(edit);
+          if (!previous.tools.includes(tool)) previous.tools.push(tool);
+        } else out.push({ kind: "edit", tools: [tool], edits: [edit] });
       }
       continue;
     }
-    if (bin === "git") {
-      // Pula flags globais como `-C <dir>` ou `--no-pager` antes do subcomando.
-      let idx = 1;
-      while (idx < tokens.length && tokens[idx].startsWith("-")) {
-        if (tokens[idx] === "-c") return false;
-        if (tokens[idx] === "-C" || tokens[idx] === "-c" || tokens[idx] === "--git-dir" || tokens[idx] === "--work-tree") {
-          idx += 2;
-        } else {
-          idx += 1;
-        }
-      }
-      const sub = tokens[idx] ?? "";
-      if (!SUBCOMANDOS_GIT.has(sub)) return false;
-      if (tokens.slice(idx + 1).some(tok => /^--(?:output|ext-diff|textconv)(?:=|$)/.test(tok))) return false;
-      if (sub === "branch" && tokens.slice(idx + 1).some((tok) => /^-(?:d|D|m|M|c|C)$/.test(tok) || !tok.startsWith("-"))) {
-        // `git branch` ou `git branch -a` lista; criar/apagar/renomear branch altera repositório.
-        const args = tokens.slice(idx + 1);
-        const soListagem = args.every((tok) => /^-(?:a|r|v|vv|-all|-remotes|-list|-show-current)$/.test(tok));
-        if (!soListagem) return false;
-      }
-      continue;
-    }
-    if (!COMANDOS_SIMPLES.has(bin)) return false;
+    const last = out.at(-1);
+    if (last?.kind === "grupo") last.tools.push(tool);
+    else out.push({ kind: "grupo", tools: [tool] });
   }
-  return true;
+  return out;
+}
+
+/** Comando completo, sem o JSON que alguns provedores enviam em volta dele. */
+export function comandoDaFerramenta(item: ToolActivityItem): string {
+  for (const fonte of [item.input, item.summary]) {
+    const bruto = fonte?.trim() ?? "";
+    if (!bruto || bruto === item.name.trim()) continue;
+    const { valor, eraJson } = extrairCampoDeJson(bruto, ["command", "cmd"]);
+    if (valor) return valor;
+    if (!eraJson) return bruto;
+  }
+  return "";
+}
+
+/** Tira o `cd pasta &&` do início, que ocupa a linha e esconde o comando de verdade. */
+function semTrocaDePasta(comando: string): string {
+  return comando.replace(/^cd\s+(?:"[^"]*"|'[^']*'|[^\s;&]+)\s*(?:&&|;|\n)\s*(?=\S)/, "");
 }
 
 const CAMPOS_UTEIS = [
@@ -221,7 +182,7 @@ function formatarNomeMcp(nome: string): string | null {
   return null;
 }
 
-function extrairCampoDeJson(bruto: string): { valor: string | null; eraJson: boolean } {
+function extrairCampoDeJson(bruto: string, campos: readonly string[] = CAMPOS_UTEIS): { valor: string | null; eraJson: boolean } {
   const texto = bruto.trim();
   if (!texto.startsWith("{") && !texto.startsWith("[")) {
     return { valor: null, eraJson: false };
@@ -236,7 +197,7 @@ function extrairCampoDeJson(bruto: string): { valor: string | null; eraJson: boo
     if (typeof obj.server === "string" && typeof obj.tool === "string" && obj.server.trim() && obj.tool.trim()) {
       return { valor: `${obj.server.trim()} · ${obj.tool.trim()}`, eraJson: true };
     }
-    for (const campo of CAMPOS_UTEIS) {
+    for (const campo of campos) {
       if (ehCampoDeSegredo(campo)) continue;
       const v = obj[campo];
       if (typeof v === "string" && v.trim()) {
@@ -253,7 +214,7 @@ function extrairCampoDeJson(bruto: string): { valor: string | null; eraJson: boo
     return { valor: null, eraJson: true };
   } catch {
     // JSON truncado no meio: tenta resgatar um campo útil conhecido sem lançar erro, mascarando segredos.
-    for (const campo of CAMPOS_UTEIS) {
+    for (const campo of campos) {
       const re = new RegExp(`"${campo}"\\s*:\\s*"([^"\\\\]*(?:\\\\.[^"\\\\]*)*)`, "i");
       const match = re.exec(texto);
       if (match?.[1]) {
@@ -281,6 +242,10 @@ function primeiraLinhaTruncada(valor: string, limite = 80): string {
  */
 export function alvoDaFerramenta(item: ToolActivityItem, raiz?: string): string {
   const categoria = categoriaDaFerramenta(item.name);
+  if (categoria === "comando") {
+    const comando = semTrocaDePasta(comandoDaFerramenta(item));
+    return comando ? primeiraLinhaTruncada(comando, 240) : item.name.trim();
+  }
   const nomeMcp = categoria === "mcp" ? formatarNomeMcp(item.name) : null;
 
   let candidato = "";

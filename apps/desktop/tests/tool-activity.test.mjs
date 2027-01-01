@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { computeDiffLines, parseUnifiedPatch } from "../src/ui/diff-lines.ts";
 import { appendTextPart, appendToolPart } from "../src/ui/response-parts.ts";
-import { categoriaDaFerramenta, ehComandoDeExploracao, alvoDaFerramenta } from "../src/ui/ferramentas.ts";
+import { categoriaDaFerramenta, alvoDaFerramenta, comandoDaFerramenta, separarAtividades } from "../src/ui/ferramentas.ts";
 import { highlightDiffText } from "../src/ui/diff-syntax.ts";
 
 test("duas alterações distantes mantêm o contexto e a contagem", () => {
@@ -30,9 +30,25 @@ test("classificação central e alvos protegem a ordem e segredos", () => {
   assert.equal(alvoDaFerramenta({name:"Read",summary:'{"file_path":"/repo/a b.rs","token":"segredo"}'}, "/repo"), "a b.rs");
   assert.equal(alvoDaFerramenta({name:"Read",summary:'{"token":"segredo"}'}), "Read");
 });
-test("exploração exige comandos somente de leitura", () => {
-  for (const cmd of ["cd infra && ls", "git diff", "find . -name '*.rs'", "rg foo | head"]) assert.equal(ehComandoDeExploracao(cmd), true, cmd);
-  for (const cmd of ["npm test", "git commit", "ls > out", "find . -delete", "find . -exec rm {} +", "sed -i x", "git diff --output=out", "git remote add x y", "rg --pre=cmd foo"]) assert.equal(ehComandoDeExploracao(cmd), false, cmd);
+test("ferramentas seguidas formam um grupo só; edições ficam fora", () => {
+  const cmd = (callId, summary, status = "completed") => ({ callId, name: "Bash", summary, status });
+  const edit = { callId: "e", name: "Edit", summary: "a.ts", status: "completed", edits: [{ path: "a.ts" }] };
+  const entradas = separarAtividades([
+    cmd("1", "cat a.ts"), cmd("2", "gh run list"), cmd("3", "npm test", "failed"), cmd("4", "ls", "running"),
+    edit, { ...edit, callId: "e2" }, cmd("5", "git diff"),
+  ]);
+  assert.deepEqual(entradas.map(e => [e.kind, e.tools.map(t => t.callId)]),
+    [["grupo", ["1", "2", "3", "4"]], ["edit", ["e", "e2"]], ["grupo", ["5"]]]);
+});
+test("alvo do comando pula a troca de pasta e o JSON da entrada", () => {
+  const bash = (input, summary = "") => ({ callId: "1", name: "Bash", summary, input });
+  assert.equal(alvoDaFerramenta(bash("cd /Users/g/projeto && gh run list --limit 5")), "gh run list --limit 5");
+  assert.equal(alvoDaFerramenta(bash("cd '/a b'; git status")), "git status");
+  assert.equal(alvoDaFerramenta(bash("cd infra")), "cd infra");
+  const json = JSON.stringify({ command: "cd x && npm test", description: "Testes", timeout: 10, file_path: "y" });
+  assert.equal(alvoDaFerramenta(bash(json, "cd x && npm…")), "npm test");
+  assert.equal(comandoDaFerramenta(bash(json)), "cd x && npm test");
+  assert.equal(alvoDaFerramenta(bash(undefined, "Bash")), "Bash");
 });
 test("partes preservam ordem e atualizações não duplicam ferramentas", () => {
   let m = {role:"assistant", text:""};

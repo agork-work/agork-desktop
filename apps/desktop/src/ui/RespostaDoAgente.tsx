@@ -8,7 +8,7 @@ export const RespostaDoAgente = memo(function RespostaDoAgente({ message, render
   renderText: (text: string) => ReactNode;
   renderTools: (tools: ToolActivityItem[]) => ReactNode;
 }) {
-  if (!message.partes) return <>{renderText(message.text)}{message.tools?.length ? renderTools(message.tools) : null}</>;
+  if (!message.partes) return <>{message.text.trim() ? renderText(message.text) : null}{message.tools?.length ? renderTools(message.tools) : null}</>;
   const tools = new Map((message.tools ?? []).map(tool => [tool.callId, tool]));
   return <>{message.partes.map((part, index) => part.tipo === "texto"
     ? <div key={index}>{renderText(part.texto)}</div>
