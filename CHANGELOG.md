@@ -6,6 +6,12 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 
 ## [Não lançado]
 
+## [v0.6.1] - 2027-01-01
+
+### Adicionado
+- Criação de threads independentes por agentes (`create_thread`, `list_threads`, `read_thread`), política por projeto e servidor MCP HTTP local (#180).
+- Substituição de **Report Artifact** por **Artifacts** com **Project report** fixo, schema SQLite de artifacts/versões/agendamentos e lista dedicada (#181).
+
 ### Alterado
 - A coluna lateral não tem mais o seletor Chat/Código. "Chat (sem projeto)" é a primeira opção do seletor de projeto, com ícone; escolher um projeto entra no modo dele (#164).
 - Repositórios saem da coluna lateral. Branch, PRs abertos, pipeline e Quality Gate de cada repositório ficam num botão no cabeçalho da conversa (#164).
