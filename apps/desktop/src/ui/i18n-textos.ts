@@ -1737,6 +1737,20 @@ const pullRequestTexts: [string, string, string][] = [
   ["Mesclado", "Merged", "Fusionado"],
   ["Fechado", "Closed", "Cerrado"],
   ["Ver no painel Git", "View in Git panel", "Ver en el panel Git"],
+  ["Pull requests da conversa", "Conversation pull requests", "Pull requests de la conversación"],
+  ["{n} PRs", "{n} PRs", "{n} PR"],
+  ["1 aberto", "1 open", "1 abierto"],
+  ["{n} abertos", "{n} open", "{n} abiertos"],
+  ["1 falhou", "1 failed", "1 falló"],
+  ["{n} falharam", "{n} failed", "{n} fallaron"],
+  ["1 mesclado", "1 merged", "1 fusionado"],
+  ["{n} mesclados", "{n} merged", "{n} fusionados"],
+  ["1 fechado", "1 closed", "1 cerrado"],
+  ["{n} fechados", "{n} closed", "{n} cerrados"],
+  ["CI falhou", "CI failed", "CI falló"],
+  ["CI rodando", "CI running", "CI en curso"],
+  ["CI passou", "CI passed", "CI aprobado"],
+  ["Não foi possível consultar", "Could not load status", "No se pudo consultar"],
 ];
 for (const [pt, en, es] of pullRequestTexts) {
   textosComplementares["pt-BR"][pt] = pt;
