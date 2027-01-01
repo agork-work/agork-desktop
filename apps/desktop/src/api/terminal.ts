@@ -2,9 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { TerminalDataPayload } from "./types";
 
-// Abre o shell no projeto (ou na pasta pessoal, se não houver projeto).
-export const terminalIniciar = (id: string, cols: number, rows: number) =>
-  invoke<void>("terminal_start", { id, cols, rows });
+// Abre o shell na worktree informada, no projeto ou, sem projeto, na pasta pessoal.
+export const terminalIniciar = (id: string, cols: number, rows: number, worktreePath: string | null = null) =>
+  invoke<void>("terminal_start", { id, cols, rows, worktreePath });
 
 export const terminalEscrever = (id: string, data: string) => invoke<void>("terminal_write", { id, data });
 

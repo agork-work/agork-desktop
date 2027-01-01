@@ -858,7 +858,7 @@ pub fn cancel_subagent(
         .any(|sessao| sessao.cancelar_subagente(&subagent_run_id)))
 }
 
-/// Abre o shell. Se já houver terminal aberto, ele é encerrado e substituído.
+/// Abre o shell no projeto ou numa worktree registrada dele. Se já houver terminal aberto, ele é encerrado e substituído.
 #[tauri::command]
 pub fn terminal_start(
     app: AppHandle,
@@ -866,8 +866,13 @@ pub fn terminal_start(
     id: String,
     cols: u16,
     rows: u16,
+    worktree_path: Option<String>,
 ) -> Result<(), ErroApp> {
-    let cwd = pasta_do_terminal(&state)?;
+    let mut cwd = pasta_do_terminal(&state)?;
+    if let Some(worktree) = worktree_path {
+        cwd = run::run_snapshots::registered_worktree(&cwd, &PathBuf::from(worktree))
+            .map_err(|message| ErroApp::new("terminal.invalid_worktree", message))?;
+    }
     let sessao = TerminalSession::iniciar(app, id.clone(), cwd, cols, rows)?;
     let mut terminais = bloquear(&state.terminals)?;
     if let Some(anterior) = terminais.insert(id, sessao) {

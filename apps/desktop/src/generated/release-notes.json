@@ -1,8 +1,8 @@
 {
   "version": "0.6.0",
-  "buildId": "0.6.0+b0a92c9.1798809481259",
-  "builtAt": "2027-01-01T13:18:01.259Z",
+  "buildId": "0.6.0+2fe16cf.1798827770264",
+  "builtAt": "2027-01-01T18:22:50.264Z",
   "title": "Notas da versão v0.6.0",
-  "summary": "Build b0a92c9 gerado em 01/01/2027, 13:18:01.",
-  "body": "## Notas da versão `v0.6.0`\n\n\n### Commits incluídos\n- feat(ui): redesenha os componentes inspirados no Tokamak (#158) ()\n- Merge pull request #155 from agork-work/issue-94-db-readonly-warning ()\n- Merge remote-tracking branch 'origin/main' into issue-94-db-readonly-warning ()\n- fix(state): show database fallback and block edits (#94) ()\n- Merge pull request #153 from agork-work/issue-93-mcp-http-warning ()\n- fix(mcp): report unsupported HTTP servers for API providers (#93) ()\n- Merge pull request #150 from agork-work/claude/project-thread-phx3nm ()\n- Plugin do Jira Cloud pelo MCP da Atlassian (#149) ()\n- Merge pull request #134 from agork-work/claude/project-thread-phx3nm ()\n- Coluna lateral com os repositórios do projeto (#133) ()"
+  "summary": "Build 2fe16cf gerado em 01/01/2027, 18:22:50.",
+  "body": "## Notas da versão `v0.6.0`\n\n\n### Commits incluídos\n- feat(ui): thread em tela cheia com painéis Revisar, Ambiente e Terminal (#175) ()\n- ci(release): adicionar build e updater para Windows x86_64 (#95) ()\n- chore: adicionar CODEOWNERS para revisão obrigatória na main ()\n- Merge pull request #173 from agork-work/release-v0.6.0-97 ()\n- fix: mark local session preview counts as partial (#97) ()\n- Merge pull request #171 from agork-work/claude/project-thread-qn31m9 ()\n- Merge branch 'release-v0.6.0-93' into claude/project-thread-qn31m9 ()\n- Merge pull request #169 from agork-work/claude/project-thread-k2qw5a ()\n- Agrupar o uso de ferramentas nas threads (#170) ()\n- Mostrar um botão de PRs por conversa no chat principal (#167) ()\n- Merge pull request #165 from agork-work/release-v0.6.0-164 ()\n- Levar Quality Gate do repositório para o botão do cabeçalho (#164) ()\n- Trocar seletor Chat/Código por opção no seletor de projeto (#164) ()\n- Merge pull request #162 from agork-work/ci/161-release-macos-linux ()\n- ci(release): gera artefatos somente para macOS e Linux nas releases (#161) ()"
 }

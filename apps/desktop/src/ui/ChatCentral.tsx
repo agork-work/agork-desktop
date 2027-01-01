@@ -22,8 +22,6 @@ import {
   UnstyledButton,
 } from "@mantine/core";
 import {
-  IconArrowsMaximize,
-  IconArrowsMinimize,
   IconAt,
   IconCircleCheck,
   IconCheck,
@@ -34,8 +32,6 @@ import {
   IconGitBranch,
   IconListCheck,
   IconLayoutSidebarLeftExpand,
-  IconLayoutSidebarRightCollapse,
-  IconLayoutSidebarRightExpand,
   IconPaperclip,
   IconPin,
   IconPinFilled,
@@ -44,7 +40,6 @@ import {
   IconPlayerStop,
   IconPlus,
   IconSend2,
-  IconServer,
   IconShieldCheck,
   IconSlash,
   IconCpu,
@@ -52,6 +47,7 @@ import {
   IconX,
   IconTrash,
   IconArrowBackUp,
+  IconArrowLeft,
   IconMessageCircle,
 } from "@tabler/icons-react";
 import { ToolActivitySequence } from "./ToolActivitySequence";
@@ -105,7 +101,6 @@ import { DevChecksModal } from "./DevChecksModal";
 import { ImportLocalSessionModal } from "./ImportLocalSessionModal";
 import type { TaskWorktreeInfo } from "../api/dev_harness";
 import { stopQualityFixes, waitQualityDelivery, continueQualityFix, acceptQualityFix, cancelDeliveryGate, deliveryGeneration, finishDeliveryGate, registerDeliveryGate, getQualityGate, invalidateUnfingerprintedQualityGates, qualityGateRepositories, listenQualityGates, loadQualityPreferences, previewQualityGate, saveQualityPreferences, startQualityGate, cancelQualityGate, type GateRequest } from "../api/quality-gate";
-import { getProjectEnvironments, setActiveEnvironment, type ProjectEnvironments } from "../api/vault";
 import type { ReactNode } from "react";
 import { avatarGuardavel, type ChatMessage, type ToolActivityItem } from "./chat-types";
 import { concluirAprovacao, useRunApprovals } from "./run-approvals";
@@ -136,15 +131,14 @@ interface Props {
   onLoadOlder?: () => Promise<void>;
   tasks?: WorkflowTask[];
   keepToolActivityInChat?: boolean;
-  splitAberto?: boolean;
-  onAlternarSplit?: () => void;
+  /** Botões dos painéis ao lado da conversa. */
+  acoesCabecalho?: ReactNode;
+  onVoltarAoChat?: () => void;
+  onRevisar?: () => void;
   branchAtual?: string | null;
   onAbrirGit?: () => void;
   sidebarAberta?: boolean;
   onExpandirSidebar?: () => void;
-  maximizado?: boolean;
-  onAlternarMaximizado?: () => void;
-  onFechar?: () => void;
 }
 
 interface PedidoEnfileirado {
@@ -776,7 +770,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
   );
 });
 
-export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOriginMessages, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, hasOlder, loadingOlder, onLoadOlder, tasks = [], keepToolActivityInChat = true, splitAberto = false, onAlternarSplit, branchAtual = null, onAbrirGit, sidebarAberta = true, onExpandirSidebar, maximizado = false, onAlternarMaximizado, onFechar }: Props) {
+export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOriginMessages, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, hasOlder, loadingOlder, onLoadOlder, tasks = [], keepToolActivityInChat = true, acoesCabecalho, onVoltarAoChat, onRevisar, branchAtual = null, onAbrirGit, sidebarAberta = true, onExpandirSidebar }: Props) {
   const [pullHosts, setPullHosts] = useState<string[]>([]);
   useEffect(() => {
     let live = true;
@@ -864,10 +858,14 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
   const [importSessionOpen, setImportSessionOpen] = useState(false);
   const [devChecksOpen, setDevChecksOpen] = useState(false);
   useEffect(() => {
-    const open = () => setDevChecksOpen(true);
+    // O chat principal continua montado atrás da thread; só um dos dois atende.
+    const open = (event: Event) => {
+      const alvo = (event as CustomEvent<{ threadId?: string } | null>).detail?.threadId ?? null;
+      if (alvo === threadViewId) setDevChecksOpen(true);
+    };
     window.addEventListener("agork:open-quality", open);
     return () => window.removeEventListener("agork:open-quality", open);
-  }, []);
+  }, [threadViewId]);
   const [activeWorktree, setActiveWorktree] = useState<TaskWorktreeInfo | null>(null);
   const activeWorktreeRef = useRef<TaskWorktreeInfo | null>(null);
   activeWorktreeRef.current = activeWorktree;
@@ -880,32 +878,6 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
     setActiveWorktree(worktree);
     if (projetoAtual?.root && threadWorktreeId) definirWorktreeThread(projetoAtual.root, threadWorktreeId, worktree);
   };
-  const [projectEnvs, setProjectEnvs] = useState<ProjectEnvironments | null>(null);
-
-  useEffect(() => {
-    if (chatOnly || !projetoAtual?.root) {
-      setProjectEnvs(null);
-      return;
-    }
-    let ativo = true;
-    const carregarEnvs = () => {
-      getProjectEnvironments(projetoAtual.root)
-        .then((envs) => {
-          if (ativo) setProjectEnvs(envs);
-        })
-        .catch(() => {
-          if (ativo) setProjectEnvs(null);
-        });
-    };
-    carregarEnvs();
-    window.addEventListener("agork:environments-changed", carregarEnvs);
-    window.addEventListener("agork:agents-updated", carregarEnvs);
-    return () => {
-      ativo = false;
-      window.removeEventListener("agork:environments-changed", carregarEnvs);
-      window.removeEventListener("agork:agents-updated", carregarEnvs);
-    };
-  }, [chatOnly, projetoAtual?.root]);
   const [taskTitle, setTaskTitle] = useState("");
   const [taskGoal, setTaskGoal] = useState("");
   const [taskDoneWhen, setTaskDoneWhen] = useState("");
@@ -2934,6 +2906,11 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
       atualizarDraft("", true);
       setFiles([]);
     }
+    // "Por passos" continua no chat principal, onde fica o andamento das etapas.
+    if (!parentThreadId && !override && !chatOnly && !disableThreads && !threadViewId && !usarModoPorPassos) {
+      setThreadAbertaId(threadId);
+      window.dispatchEvent(new CustomEvent("agork:thread-open", { detail: threadId }));
+    }
     setError(null);
     const agenteAtualObj = agenteDaThread ? agents.find((a) => a.id === agenteDaThread) : undefined;
     const novoAgenteObj = targetAgentId ? agents.find((a) => a.id === targetAgentId) : undefined;
@@ -3335,9 +3312,34 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
     composerRef.current?.focus();
   };
 
+  const comentarLinha = (payload: DiffLineComment) => {
+    const snippet = payload.lineText.trim();
+    const formatted = [
+      `Revisão inline em \`${payload.path}:${payload.lineNumber}\`:`,
+      snippet ? `\`\`\`\n${snippet}\n\`\`\`` : "",
+      payload.comment,
+    ].filter(Boolean).join("\n");
+    atualizarDraft((current) => [current.trim(), formatted].filter(Boolean).join("\n\n"), true);
+    composerRef.current?.focus();
+  };
+  const comentarLinhaRef = useRef(comentarLinha);
+  comentarLinhaRef.current = comentarLinha;
+  useEffect(() => {
+    if (!threadViewId) return;
+    const comentar = (event: Event) => {
+      const { threadId, payload } = (event as CustomEvent<{ threadId: string; payload: DiffLineComment }>).detail;
+      if (threadId === threadViewId) comentarLinhaRef.current(payload);
+    };
+    window.addEventListener("agork:thread-comment", comentar);
+    return () => window.removeEventListener("agork:thread-comment", comentar);
+  }, [threadViewId]);
+  const raizDaThread = threadViewId ? messages.find((message) => message.id === threadViewId) : undefined;
+  const tituloDaThread = raizDaThread
+    ? raizDaThread.threadTitle?.trim() || textoVisivelDaMensagem(raizDaThread.text).split("\n", 1)[0].trim().slice(0, 120) : "";
+
   return (
     <Box
-      className={compact ? "chat-central chat-central--embedded" : "chat-central"}
+      className={threadViewId ? "chat-central chat-central--embedded chat-central--thread" : compact ? "chat-central chat-central--embedded" : "chat-central"}
     >
       <Modal opened={atividadeAberta} onClose={() => setAtividadeAberta(false)} title={t("Alterações recentes nas threads")} size="lg" centered>
         <Stack gap="lg">
@@ -3383,7 +3385,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
               flexShrink: 0,
             }}
           >
-            <Group gap="xs" align="center" wrap="nowrap" miw={0} data-tauri-drag-region>
+            <Group gap="xs" align="center" wrap="nowrap" miw={0} style={{ flex: "1 1 auto" }} data-tauri-drag-region>
               {!sidebarAberta && onExpandirSidebar && (
                 <Tooltip label={t("Expandir sidebar")} position="bottom" withArrow>
                   <ActionIcon
@@ -3398,7 +3400,12 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                 </Tooltip>
               )}
               {threadViewId ? (
-                <Text size="xs" fw={600} lh={1} truncate="end">{t("Thread")}</Text>
+                <>
+                  {onVoltarAoChat && <Button size="compact-sm" variant="default" leftSection={<IconArrowLeft size={14} />} onClick={onVoltarAoChat} style={{ flexShrink: 0 }}>
+                    {t(chatOnly ? "Voltar ao chat" : "Chat principal")}
+                  </Button>}
+                  <Text size="sm" fw={600} truncate="end" title={tituloDaThread}>{tituloDaThread || t("Thread")}</Text>
+                </>
               ) : chatOnly || !projetoAtual ? (
                 <Text size="xs" fw={600} lh={1} truncate="end">{t("Chat")}</Text>
               ) : (
@@ -3441,52 +3448,12 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                       </Badge>
                     </Tooltip>
                   )}
-                  {projectEnvs && projectEnvs.environments.length > 0 && (
-                    <Menu position="bottom-start" shadow="md" radius="md" withinPortal>
-                      <Menu.Target>
-                        <Badge
-                          component="button"
-                          type="button"
-                          aria-label={t("Selecionar ambiente do projeto")}
-                          size="xs"
-                          variant="light"
-                          color="teal"
-                          radius="xl"
-                          tt="none"
-                          leftSection={<IconServer size={11} />}
-                          style={{ cursor: "pointer" }}
-                        >
-                          {projectEnvs.environments.find((e) => e.id === projectEnvs.activeId)?.name ?? t("Ambiente")}
-                        </Badge>
-                      </Menu.Target>
-                      <Menu.Dropdown>
-                        <Menu.Label>{t("Environment")}</Menu.Label>
-                        {projectEnvs.environments.map((env) => (
-                          <Menu.Item
-                            key={env.id}
-                            rightSection={env.id === projectEnvs.activeId ? <IconCheck size={13} /> : undefined}
-                            onClick={() => {
-                              if (!projetoAtual?.root) return;
-                              void setActiveEnvironment(env.id, projetoAtual.root)
-                                .then(() => {
-                                  setProjectEnvs((cur) => (cur ? { ...cur, activeId: env.id } : cur));
-                                  window.dispatchEvent(new Event("agork:environments-changed"));
-                                })
-                                .catch(() => {});
-                            }}
-                          >
-                            {env.name}
-                          </Menu.Item>
-                        ))}
-                      </Menu.Dropdown>
-                    </Menu>
-                  )}
                 </>
               )}
             </Group>
-            <Group gap={8} wrap="nowrap">
-              {threadViewId && <ThreadQualityStatus ids={messages.flatMap((message) => message.qualityGateIds ?? [])} />}
-              {!chatOnly && projetoAtual && (
+            <Group gap={8} wrap="nowrap" style={{ flexShrink: 0 }}>
+              {acoesCabecalho}
+              {!threadViewId && !chatOnly && projetoAtual && (
                 <Button size="compact-xs" variant="subtle" color="gray"
                   leftSection={<IconShieldCheck size={15} />} onClick={() => setDevChecksOpen(true)}>
                   Quality Gate
@@ -3568,7 +3535,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                   </Menu>
                 );
               })()}
-              <ContextUsageBar
+              <Box className="cabecalho-contexto"><ContextUsageBar
                 analysis={contextAnalysis}
                 canCompact={canCompactContext}
                 canReport={canGenerateReport}
@@ -3577,42 +3544,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                 onNewContext={iniciarNovoContexto}
                 onGenerateReport={gerarReportDeTodosContextos}
                 t={t}
-              />
-            {onAlternarSplit && (
-              <Tooltip label={splitAberto ? t("Fechar painel dividido") : t("Abrir painel dividido")} withinPortal>
-                <ActionIcon
-                  variant={splitAberto ? "light" : "subtle"}
-                  color={splitAberto ? "blue" : "gray"}
-                  size="sm"
-                  onClick={onAlternarSplit}
-                  aria-label={splitAberto ? t("Fechar painel dividido") : t("Abrir painel dividido")}
-                  aria-pressed={splitAberto}
-                >
-                  {splitAberto ? <IconLayoutSidebarRightCollapse size={16} stroke={1.6} /> : <IconLayoutSidebarRightExpand size={16} stroke={1.6} />}
-                </ActionIcon>
-              </Tooltip>
-            )}
-            {onAlternarMaximizado && (
-              <Tooltip label={maximizado ? t("Restaurar drawer") : t("Maximizar drawer")} withinPortal>
-                <ActionIcon
-                  variant={maximizado ? "light" : "subtle"}
-                  color={maximizado ? "blue" : "gray"}
-                  size="sm"
-                  aria-label={maximizado ? t("Restaurar drawer") : t("Maximizar drawer")}
-                  aria-pressed={maximizado}
-                  onClick={onAlternarMaximizado}
-                >
-                  {maximizado ? <IconArrowsMinimize size={16} stroke={1.6} /> : <IconArrowsMaximize size={16} stroke={1.6} />}
-                </ActionIcon>
-              </Tooltip>
-            )}
-            {onFechar && (
-              <Tooltip label={t("Fechar")} withinPortal>
-                <ActionIcon variant="subtle" color="gray" size="sm" aria-label={t("Fechar painel")} onClick={onFechar}>
-                  <IconX size={16} stroke={1.6} />
-                </ActionIcon>
-              </Tooltip>
-            )}
+              /></Box>
             </Group>
           </Group>
         );
@@ -3933,23 +3865,16 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                     }));
                     listarDiretorio("").then((entries) => setProjectFiles(entries.filter((entry) => !entry.isDir))).catch(() => {});
                   }}
-                  onCommentLine={(payload) => {
-                    const snippet = payload.lineText.trim();
-                    const formatted = [
-                      `Revisão inline em \`${payload.path}:${payload.lineNumber}\`:`,
-                      snippet ? `\`\`\`\n${snippet}\n\`\`\`` : "",
-                      payload.comment,
-                    ].filter(Boolean).join("\n");
-                    atualizarDraft((current) => [current.trim(), formatted].filter(Boolean).join("\n\n"), true);
-                    composerRef.current?.focus();
-                  }}
+                  onCommentLine={comentarLinha}
                 />}
                 {message.role === "assistant" && message.text.trimStart().startsWith("[PERGUNTAS]") &&
                   <Paper p="sm" mt="xs" withBorder radius="md">
                     <Text size="sm" fw={600}>{t("{name} tem perguntas para você", { name: authorName })}</Text>
                     <Button mt="xs" size="compact-xs" variant="light" onClick={() => composerRef.current?.focus()}>{t("Responder")}</Button>
                   </Paper>}
-                {!chatOnly && qualityMessage?.qualityGateIds?.length ? <CartaoQualityGate
+                {!chatOnly && threadViewId && onRevisar && qualityMessage?.qualityGateIds?.length
+                  ? <ThreadQualityStatus ids={qualityMessage.qualityGateIds} onOpen={onRevisar} />
+                  : !chatOnly && qualityMessage?.qualityGateIds?.length ? <CartaoQualityGate
                   ids={qualityMessage.qualityGateIds}
                   onOpen={() => setDevChecksOpen(true)}
                   onAddGate={(id, previousId) => setMessages((current) => current.map((item) => item.id === qualityMessage.id

@@ -388,17 +388,14 @@ body {
 .agork-shell .agork-top-header {
   transition: padding-left 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-.agork-shell[data-top-inset] :is(.agork-top-header, .terminal-tabs-bar, .split-chrome-tabs-bar) {
+.agork-shell[data-top-inset] :is(.agork-top-header, .terminal-tabs-bar) {
   min-height: 52px;
 }
 .agork-shell[data-top-inset] .mantine-AppShell-header .agork-top-header,
 .agork-shell[data-top-inset]:not([data-skill-header]) .workspace-main .agork-top-header,
 .agork-shell[data-top-inset] .agork-top-alert,
-.agork-shell[data-top-inset] :is(.app-content-frame--panel-left, .app-content-frame--maximized) .workspace-side-panel :is(.agork-top-header, .terminal-tabs-bar, .split-chrome-tabs-bar) {
+.agork-shell[data-top-inset] :is(.app-content-frame--panel-left, .app-content-frame--maximized) .workspace-side-panel :is(.agork-top-header, .terminal-tabs-bar) {
   padding-left: var(--agork-top-inset) !important;
-}
-.agork-shell[data-top-inset] .split-chrome-tabs-bar {
-  align-items: flex-end;
 }
 /* Com o painel à esquerda, quem está no canto é ele. */
 .agork-shell[data-top-inset] .app-content-frame--panel-left .workspace-main .agork-top-header {
@@ -604,124 +601,43 @@ body {
   border-color: var(--mantine-color-default-border);
 }
 
-/* Abas acopladas ao painel dividido */
-.workspace-side-panel--split-tabs {
-  border-radius: 0 !important;
-  background: var(--mantine-color-body) !important;
-  overflow: hidden !important;
-}
-.app-content-frame--panel-right .workspace-side-panel--split-tabs {
-  border: 0 !important;
-  border-left: 1px solid var(--mantine-color-default-border) !important;
-}
-.app-content-frame--panel-left .workspace-side-panel--split-tabs {
-  border: 0 !important;
-  border-right: 1px solid var(--mantine-color-default-border) !important;
-}
-.workspace-side-panel--split-tabs > .mantine-Paper-root {
-  background: var(--mantine-color-body) !important;
-  overflow: hidden !important;
-}
-.split-workspace-shell {
-  min-height: 0;
-  background: transparent;
-}
-.split-chrome-tabs-bar {
-  display: flex;
-  align-items: stretch;
-  gap: 0;
-  padding: 0 8px 0 0;
-  position: relative;
-  z-index: 2;
-  background: var(--agork-sidebar-bg);
-}
-.split-chrome-tabs-list {
-  display: flex;
-  align-items: stretch;
-  gap: 0;
-  flex: 1 1 auto;
-  min-width: 0;
-  padding: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.split-chrome-tabs-list::-webkit-scrollbar {
-  display: none;
-}
-.split-chrome-tab {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 180px;
-  min-width: 0;
-  height: 34px;
-  padding: 0 8px 0 12px;
-  border: 1px solid transparent;
-  border-bottom: 0;
-  border-radius: 9px 9px 0 0;
-  background: transparent;
-  color: var(--mantine-color-dimmed);
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background-color 120ms ease, color 120ms ease;
-}
-.split-chrome-tab:hover:not(.split-chrome-tab--active) {
-  background: light-dark(rgba(0, 0, 0, 0.045), rgba(255, 255, 255, 0.06));
-  color: var(--mantine-color-text);
-}
-.split-chrome-tab:focus-visible {
-  outline: 2px solid var(--mantine-color-blue-5);
-  outline-offset: -2px;
-}
-.split-chrome-tab--active {
-  z-index: 3;
-  background: var(--mantine-color-body);
-  color: var(--mantine-color-text);
-  border-color: var(--mantine-color-default-border);
-}
-.split-chrome-tab__icon {
-  flex-shrink: 0;
-  opacity: 0.85;
-}
-.split-chrome-tab--active .split-chrome-tab__icon {
-  opacity: 1;
-}
-.split-chrome-tab__title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.split-chrome-tab__close {
-  flex-shrink: 0;
-  opacity: 0.55;
-}
-.split-chrome-tab:hover .split-chrome-tab__close,
-.split-chrome-tab--active .split-chrome-tab__close {
-  opacity: 0.9;
-}
-.split-chrome-tabs-add {
-  margin-bottom: 4px;
-  flex-shrink: 0;
-}
-.split-tabs-body {
-  position: relative;
+/* Painel Revisar: diffs de ponta a ponta, com a falha logo abaixo da linha. */
+.revisar-arquivo { border-top: 1px solid var(--mantine-color-default-border); }
+.revisar-arquivo__titulo {
+  position: sticky;
+  top: 0;
   z-index: 1;
-  flex: 1 1 auto;
-  min-height: 0;
-  margin-top: -1px;
   display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  border: 0;
-  border-top: 1px solid var(--mantine-color-default-border);
-  border-radius: 0;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 12px;
   background: var(--mantine-color-body);
 }
+.revisar-arquivo__titulo:hover { background: var(--mantine-color-default-hover); }
+.revisar-arquivo .chat-diff-code { border: 0; border-radius: 0; }
+.revisar-nota {
+  position: sticky;
+  left: 8px;
+  flex: 1;
+  margin: 4px 8px 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--mantine-color-red-light-hover);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--mantine-color-red-6) 7%, var(--mantine-color-body));
+  font-family: var(--mantine-font-family);
+  white-space: normal;
+}
+.ambiente-seletor {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 11px;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: 8px;
+}
+.ambiente-seletor:hover { background: var(--mantine-color-default-hover); }
 
 /* Área mínima de clique (24 px) para os botões só com ícone. */
 .mantine-ActionIcon-root {
