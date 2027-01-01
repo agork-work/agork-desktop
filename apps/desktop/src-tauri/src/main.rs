@@ -194,6 +194,7 @@ fn main() {
             agork_desktop::dev_harness::list_task_worktrees,
             agork_desktop::dev_harness::create_task_worktree,
             agork_desktop::dev_harness::remove_task_worktree,
+            agork_desktop::dev_harness::task_worktree_removal_preview,
             agork_desktop::dev_harness::task_worktree_diff_summary,
             agork_desktop::dev_harness::get_project_dev_server_status,
             agork_desktop::dev_harness::start_project_dev_server,

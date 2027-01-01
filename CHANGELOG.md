@@ -7,6 +7,7 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 ## [Não lançado]
 
 ### Corrigido
+- A remoção de worktrees lista arquivos não commitados antes da confirmação e cancela se o conteúdo mudar depois da prévia (#96).
 - Quando o banco em disco não abre, o app mostra o motivo em um aviso fixo e bloqueia a interface em modo somente leitura para evitar alterações que seriam perdidas ao fechar (#94).
 - Servidores MCP por HTTP agora são sinalizados como não suportados nos provedores de API, sem tentar conectá-los como se estivessem disponíveis (#93).
 - Falhas ao consultar atualizações agora aparecem no indicador da versão e na janela de atualização; a publicação exige builds de macOS e Linux, com Windows adiado (#95).

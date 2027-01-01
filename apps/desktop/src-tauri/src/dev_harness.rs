@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::erro::ErroApp;
 
@@ -266,6 +267,160 @@ pub struct WorktreeDiffSummary {
     pub diff_stat: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeRemovalPreview {
+    pub status_lines: Vec<String>,
+    pub snapshot: String,
+}
+
+fn git_worktree_output(dir: &Path, args: &[&str]) -> Result<Vec<u8>, ErroApp> {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .map_err(|e| {
+            ErroApp::new(
+                "dev_harness.git_failed",
+                format!("falha ao verificar worktree: {e}"),
+            )
+        })?;
+    if !output.status.success() {
+        return Err(ErroApp::new(
+            "dev_harness.git_failed",
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ));
+    }
+    Ok(output.stdout)
+}
+
+fn validated_worktree(project_root: &str, worktree_path: &str) -> Result<PathBuf, ErroApp> {
+    let root = fs::canonicalize(project_root.trim()).map_err(|e| {
+        ErroApp::new(
+            "dev_harness.invalid_project",
+            format!("diretório do projeto não encontrado: {e}"),
+        )
+    })?;
+    let target = fs::canonicalize(worktree_path.trim()).map_err(|e| {
+        ErroApp::new(
+            "dev_harness.invalid_worktree",
+            format!("worktree não encontrada: {e}"),
+        )
+    })?;
+    if target == root {
+        return Err(ErroApp::new(
+            "dev_harness.cannot_remove_main",
+            "não é permitido remover a worktree principal do projeto",
+        ));
+    }
+    let registered = list_task_worktrees(root.to_string_lossy().into_owned())?;
+    if !registered
+        .iter()
+        .any(|wt| fs::canonicalize(&wt.path).ok().as_ref() == Some(&target))
+    {
+        return Err(ErroApp::new(
+            "dev_harness.invalid_worktree",
+            "worktree não registrada ou principal",
+        ));
+    }
+    Ok(target)
+}
+
+fn removal_preview(target: &Path) -> Result<WorktreeRemovalPreview, ErroApp> {
+    let status = git_worktree_output(
+        target,
+        &[
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+            "--ignored=matching",
+        ],
+    )?;
+    let status_lines = String::from_utf8_lossy(&status)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let mut hash = Sha256::new();
+    hash.update(target.as_os_str().to_string_lossy().as_bytes());
+    hash.update(&status);
+    for args in [
+        vec!["diff", "--no-ext-diff", "--no-textconv", "--binary"],
+        vec![
+            "diff",
+            "--cached",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--binary",
+        ],
+    ] {
+        hash.update(git_worktree_output(target, &args)?);
+    }
+    for args in [
+        vec!["ls-files", "--others", "--exclude-standard", "-z"],
+        vec![
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "-z",
+        ],
+    ] {
+        let paths = git_worktree_output(target, &args)?;
+        hash.update((paths.len() as u64).to_le_bytes());
+        hash.update(&paths);
+        for path in paths.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+            let path = std::str::from_utf8(path).map_err(|_| {
+                ErroApp::new(
+                    "dev_harness.invalid_worktree",
+                    "nome de arquivo inválido na worktree",
+                )
+            })?;
+            let file = target.join(path);
+            let metadata = fs::symlink_metadata(&file)
+                .map_err(|e| ErroApp::new("dev_harness.git_failed", e.to_string()))?;
+            hash.update((path.len() as u64).to_le_bytes());
+            hash.update(path.as_bytes());
+            hash.update(metadata.len().to_le_bytes());
+            if metadata.file_type().is_symlink() {
+                let link = fs::read_link(&file)
+                    .map_err(|e| ErroApp::new("dev_harness.git_failed", e.to_string()))?;
+                hash.update(link.as_os_str().to_string_lossy().as_bytes());
+            } else if metadata.is_file() {
+                let mut reader = fs::File::open(&file)
+                    .map_err(|e| ErroApp::new("dev_harness.git_failed", e.to_string()))?;
+                let mut buffer = [0_u8; 8192];
+                loop {
+                    let count = reader
+                        .read(&mut buffer)
+                        .map_err(|e| ErroApp::new("dev_harness.git_failed", e.to_string()))?;
+                    if count == 0 {
+                        break;
+                    }
+                    hash.update(&buffer[..count]);
+                }
+            } else {
+                return Err(ErroApp::new(
+                    "dev_harness.invalid_worktree",
+                    "não foi possível verificar um item da worktree",
+                ));
+            }
+        }
+    }
+    Ok(WorktreeRemovalPreview {
+        status_lines,
+        snapshot: format!("{:x}", hash.finalize()),
+    })
+}
+
+#[tauri::command]
+pub fn task_worktree_removal_preview(
+    project_root: String,
+    worktree_path: String,
+) -> Result<WorktreeRemovalPreview, ErroApp> {
+    let target = validated_worktree(&project_root, &worktree_path)?;
+    removal_preview(&target)
+}
+
 fn sanitize_branch_slug(name: &str) -> String {
     let slug: String = name
         .trim()
@@ -433,28 +588,49 @@ pub fn create_task_worktree(
 }
 
 #[tauri::command]
-pub fn remove_task_worktree(project_root: String, worktree_path: String) -> Result<(), ErroApp> {
+pub fn remove_task_worktree(
+    project_root: String,
+    worktree_path: String,
+    force: Option<bool>,
+    confirmation_snapshot: Option<String>,
+) -> Result<(), ErroApp> {
     let root = PathBuf::from(project_root.trim());
-    let target = PathBuf::from(worktree_path.trim());
     if !root.is_dir() {
         return Err(ErroApp::new(
             "dev_harness.invalid_project",
             "diretório do projeto não encontrado",
         ));
     }
-    if fs::canonicalize(&target)
-        .ok()
-        .zip(fs::canonicalize(&root).ok())
-        .map(|(a, b)| a == b)
-        .unwrap_or(false)
-    {
+    let target = validated_worktree(&project_root, &worktree_path)?;
+    let preview = removal_preview(&target)?;
+    let allow_force = force.unwrap_or(false);
+    if allow_force {
+        if confirmation_snapshot.as_deref() != Some(preview.snapshot.as_str()) {
+            return Err(ErroApp::new(
+                "dev_harness.worktree_changed",
+                "A worktree mudou desde a confirmação. Revise as alterações antes de remover.",
+            ));
+        }
+    } else if !preview.status_lines.is_empty() {
         return Err(ErroApp::new(
-            "dev_harness.cannot_remove_main",
-            "não é permitido remover a worktree principal do projeto",
+            "dev_harness.worktree_dirty",
+            format!(
+                "A worktree exige confirmação:\n{}",
+                preview.status_lines.join("\n")
+            ),
         ));
     }
+    let mut args = vec!["worktree", "remove"];
+    if allow_force {
+        args.push("--force");
+    }
+    args.push("--");
+    let target_str = target
+        .to_str()
+        .ok_or_else(|| ErroApp::new("dev_harness.invalid_worktree", "caminho inválido"))?;
+    args.push(target_str);
     let out = Command::new("git")
-        .args(["worktree", "remove", "--force", worktree_path.trim()])
+        .args(args)
         .current_dir(&root)
         .output()
         .map_err(|e| {
@@ -721,6 +897,105 @@ pub fn stop_project_dev_server(project_root: String) -> Result<(), ErroApp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remocao_exige_previa_atual_e_preserva_worktree_ate_confirmacao() {
+        let temp =
+            std::env::temp_dir().join(format!("agork-worktree-test-{}", uuid::Uuid::new_v4()));
+        let root = temp.join("repo");
+        let wt = temp.join("worktree");
+        fs::create_dir_all(&root).expect("cria repositório temporário");
+        let git = |dir: &Path, args: &[&str]| {
+            let output = Command::new("git")
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .expect("executa git de teste");
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&root, &["init"]);
+        fs::write(root.join("tracked.txt"), "original").expect("grava arquivo tracked");
+        fs::write(root.join(".gitignore"), "ignored.txt\n").expect("grava gitignore");
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-m", "fixture"]);
+        git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                wt.to_str().expect("caminho"),
+                "HEAD",
+            ],
+        );
+
+        let root_str = root.display().to_string();
+        let wt_str = wt.display().to_string();
+        assert!(validated_worktree(&root_str, &root_str).is_err());
+        fs::write(wt.join("tracked.txt"), "mudança 1").expect("edita tracked");
+        fs::write(wt.join("new.txt"), "novo").expect("cria untracked");
+        fs::write(wt.join("ignored.txt"), "local").expect("cria ignored");
+
+        let preview = removal_preview(&fs::canonicalize(&wt).expect("caminho canônico"))
+            .expect("gera prévia");
+        assert!(preview
+            .status_lines
+            .iter()
+            .any(|line| line.contains("tracked.txt")));
+        assert!(preview
+            .status_lines
+            .iter()
+            .any(|line| line.contains("new.txt")));
+        assert!(preview
+            .status_lines
+            .iter()
+            .any(|line| line.contains("ignored.txt")));
+        assert!(remove_task_worktree(root_str.clone(), wt_str.clone(), Some(false), None).is_err());
+        assert!(remove_task_worktree(root_str.clone(), wt_str.clone(), Some(true), None).is_err());
+
+        fs::write(wt.join("tracked.txt"), "mudança 2").expect("altera depois da prévia");
+        assert!(remove_task_worktree(
+            root_str.clone(),
+            wt_str.clone(),
+            Some(true),
+            Some(preview.snapshot),
+        )
+        .is_err());
+        assert!(wt.join("tracked.txt").exists());
+
+        let current = removal_preview(&fs::canonicalize(&wt).expect("caminho canônico"))
+            .expect("atualiza prévia");
+        remove_task_worktree(
+            root_str.clone(),
+            wt_str.clone(),
+            Some(true),
+            Some(current.snapshot),
+        )
+        .expect("remove após confirmação atual");
+        assert!(!wt.exists());
+
+        git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                wt.to_str().expect("caminho"),
+                "HEAD",
+            ],
+        );
+        remove_task_worktree(root_str, wt_str, Some(false), None)
+            .expect("remove worktree limpa sem force");
+        fs::remove_dir_all(temp).expect("limpa fixture");
+    }
 
     #[test]
     fn detects_rust_and_node_stacks() {
