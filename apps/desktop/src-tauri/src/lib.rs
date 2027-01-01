@@ -10,6 +10,7 @@ pub mod dto;
 pub mod erro;
 pub mod files;
 pub mod github;
+pub mod jira;
 pub mod local_sessions;
 pub mod os_notify;
 pub mod project_setup;

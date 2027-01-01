@@ -20,6 +20,7 @@ tauri-build = { version = "=2.7.1", features = [] }
 [dependencies]
 zeroize = "1.9.1"
 base64 = "0.22"
+sha2 = "0.10"
 agork-core = { workspace = true }
 agork-store = { workspace = true }
 agork-adapters = { workspace = true }
