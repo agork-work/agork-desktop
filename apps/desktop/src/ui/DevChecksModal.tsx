@@ -41,6 +41,7 @@ import {
   listarWorktreesTarefa,
   pararDevServer,
   removerWorktreeTarefa,
+  revisarRemocaoWorktree,
   resumoDiffWorktree,
   statusDevServer,
   type DevCheckCommand,
@@ -244,12 +245,18 @@ export function DevChecksModal({
     }
   }
 
-  async function handleRemoveWorktree(wtPath: string) {
+  async function handleRemoveWorktree(wt: TaskWorktreeInfo) {
     if (!projectRoot) return;
     setWtBusy(true);
     setError(null);
     try {
-      await removerWorktreeTarefa(projectRoot, wtPath);
+      const preview = await revisarRemocaoWorktree(projectRoot, wt.path);
+      const dirty = preview.statusLines.length > 0;
+      const message = dirty
+        ? `${t("A pasta da branch \"{branch}\" será apagada, com as mudanças que não foram commitadas.", { branch: wt.branch })}\n\n${preview.statusLines.join("\n")}`
+        : t("A pasta da worktree será apagada.");
+      if (!(await confirmar({ titulo: t("Remover worktree?"), texto: message, acao: t("Remover") }))) return;
+      await removerWorktreeTarefa(projectRoot, wt.path, dirty, dirty ? preview.snapshot : undefined);
       await carregarWorktrees();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -693,9 +700,7 @@ export function DevChecksModal({
                             color="red"
                             aria-label={t("Remover worktree")}
                             disabled={wtBusy}
-                            onClick={() => void (async () => {
-                              if (await confirmar({ titulo: t("Remover worktree?"), texto: t("A pasta da branch \"{branch}\" será apagada, com as mudanças que não foram commitadas.", { branch: wt.branch }), acao: t("Remover") })) await handleRemoveWorktree(wt.path);
-                            })()}
+                            onClick={() => void handleRemoveWorktree(wt)}
                           >
                             <IconTrash size={14} />
                           </ActionIcon>

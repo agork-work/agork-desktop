@@ -38,7 +38,9 @@ export function ConfirmacaoProvider({ children }: { children: ReactNode }) {
       {children}
       <Modal opened={aberto} onClose={() => responder(false)} title={pedido?.titulo} centered size="sm" zIndex={400}>
         <Stack gap="md">
-          <Text size="sm">{pedido?.texto}</Text>
+          <Text size="sm" style={{ whiteSpace: "pre-wrap", maxHeight: "50vh", overflowY: "auto", overflowWrap: "anywhere" }}>
+            {pedido?.texto}
+          </Text>
           <Group justify="flex-end" gap="xs">
             <Button variant="default" onClick={() => responder(false)} data-autofocus>{t("Cancel")}</Button>
             <Button color="red" onClick={() => responder(true)}>{pedido?.acao}</Button>
