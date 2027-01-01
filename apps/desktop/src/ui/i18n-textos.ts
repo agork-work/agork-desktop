@@ -2,6 +2,7 @@
 // Sem entrada, a interface mostra a própria chave.
 export const textosComplementares: Record<"pt-BR" | "en-US" | "es-US", Record<string, string>> = {
   "pt-BR": {
+    "Cancelar execução": "Cancelar execução",
     "Banco em memória": "Banco em memória",
     "O banco de dados não abriu. O Agork está em modo somente leitura; alterações estão bloqueadas e não serão salvas.": "O banco de dados não abriu. O Agork está em modo somente leitura; alterações estão bloqueadas e não serão salvas.",
     "Falha ao verificar atualizações": "Falha ao verificar atualizações",
@@ -36,6 +37,7 @@ export const textosComplementares: Record<"pt-BR" | "en-US" | "es-US", Record<st
     "Fazer split": "Dividir contexto"
   },
   "en-US": {
+    "Cancelar execução": "Cancel run",
     "Banco em memória": "Database in memory",
     "O banco de dados não abriu. O Agork está em modo somente leitura; alterações estão bloqueadas e não serão salvas.": "The database could not be opened. Agork is in read-only mode; edits are blocked and will not be saved.",
     "Falha ao verificar atualizações": "Update check failed",
@@ -591,6 +593,7 @@ export const textosComplementares: Record<"pt-BR" | "en-US" | "es-US", Record<st
     "Templates Dev": "Templates"
   },
   "es-US": {
+    "Cancelar execução": "Cancelar ejecución",
     "Banco em memória": "Base de datos en memoria",
     "O banco de dados não abriu. O Agork está em modo somente leitura; alterações estão bloqueadas e não serão salvas.": "No se pudo abrir la base de datos. Agork está en modo de solo lectura; las ediciones están bloqueadas y no se guardarán.",
     "Falha ao verificar atualizações": "Falló la búsqueda de actualizaciones",

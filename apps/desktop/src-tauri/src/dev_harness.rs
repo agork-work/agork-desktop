@@ -2,15 +2,17 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tauri::{AppHandle, Emitter};
 
 use crate::erro::ErroApp;
 
@@ -171,9 +173,61 @@ pub fn detect_project_dev_checks(project_root: String) -> Result<DevStackDetecti
 }
 
 #[tauri::command]
-pub fn run_project_dev_checks(
+pub async fn run_project_dev_checks(
+    app: AppHandle,
     project_root: String,
     checks: Vec<DevCheckCommand>,
+) -> Result<Vec<DevCheckResult>, ErroApp> {
+    let root = project_root.trim().to_string();
+    if root.is_empty() || !Path::new(&root).is_dir() {
+        return Err(ErroApp::new(
+            "dev_harness.invalid_project",
+            "diretório do projeto não encontrado",
+        ));
+    }
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    if let Ok(mut map) = dev_check_cancellations().lock() {
+        if let Some(previous) = map.insert(root.clone(), Arc::clone(&cancel_flag)) {
+            previous.store(true, Ordering::SeqCst);
+        }
+    }
+    let cleanup_key = root.clone();
+    let flag_for_run = Arc::clone(&cancel_flag);
+    let joined = tauri::async_runtime::spawn_blocking(move || {
+        run_project_dev_checks_sync(app, root, checks, flag_for_run)
+    })
+    .await;
+    if let Ok(mut map) = dev_check_cancellations().lock() {
+        if map
+            .get(&cleanup_key)
+            .is_some_and(|current| Arc::ptr_eq(current, &cancel_flag))
+        {
+            map.remove(&cleanup_key);
+        }
+    }
+    joined.map_err(|e| ErroApp::new("dev_harness.checks_failed", e.to_string()))?
+}
+
+fn dev_check_cancellations() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
+    static MAP: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[tauri::command]
+pub fn cancel_project_dev_checks(project_root: String) -> Result<(), ErroApp> {
+    if let Ok(map) = dev_check_cancellations().lock() {
+        if let Some(flag) = map.get(project_root.trim()) {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+    Ok(())
+}
+
+fn run_project_dev_checks_sync(
+    app: AppHandle,
+    project_root: String,
+    checks: Vec<DevCheckCommand>,
+    cancel_flag: Arc<AtomicBool>,
 ) -> Result<Vec<DevCheckResult>, ErroApp> {
     let root = PathBuf::from(project_root.trim());
     if !root.is_dir() {
@@ -185,68 +239,151 @@ pub fn run_project_dev_checks(
 
     let mut results = Vec::with_capacity(checks.len());
     for check in checks {
+        if cancel_flag.load(Ordering::SeqCst) {
+            break;
+        }
         let cwd = match &check.working_dir {
             Some(rel) if !rel.trim().is_empty() => root.join(rel),
             _ => root.clone(),
         };
         let started = Instant::now();
-        let outcome = Command::new(&check.command)
+        let mut command = Command::new(&check.command);
+        command
             .args(&check.args)
             .current_dir(&cwd)
-            .output();
-        let duration_ms = started.elapsed().as_millis() as u64;
-
-        match outcome {
-            Ok(out) => {
-                let passed = out.status.success();
-                let exit_code = out.status.code().unwrap_or(-1);
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                let combined = match (stdout.trim().is_empty(), stderr.trim().is_empty()) {
-                    (false, false) => format!("{}\n{}", stdout.trim(), stderr.trim()),
-                    (false, true) => stdout.trim().to_string(),
-                    (true, false) => stderr.trim().to_string(),
-                    (true, true) => String::new(),
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        configure_dev_check_process_group(&mut command);
+        let check_result = match command.spawn() {
+            Ok(mut child) => {
+                let stdout = child.stdout.take().map(drain_dev_check_output);
+                let stderr = child.stderr.take().map(drain_dev_check_output);
+                let mut cancelled = false;
+                let status = loop {
+                    if cancel_flag.load(Ordering::SeqCst) {
+                        terminate_dev_check_process_tree(&mut child);
+                        cancelled = true;
+                        break None;
+                    }
+                    match child.try_wait() {
+                        Ok(Some(status)) => break Some(status),
+                        Ok(None) => thread::sleep(Duration::from_millis(50)),
+                        Err(_) => {
+                            terminate_dev_check_process_tree(&mut child);
+                            break None;
+                        }
+                    }
                 };
-                // Limita saída a 8000 caracteres para não sobrecarregar a UI ou o prompt.
-                let truncated = if combined.chars().count() > 8000 {
-                    let tail: String = combined
-                        .chars()
-                        .rev()
-                        .take(8000)
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev()
-                        .collect();
-                    format!("…(saída truncada)…\n{tail}")
+                if !cancelled {
+                    let _ = child.wait();
+                }
+                let duration_ms = started.elapsed().as_millis() as u64;
+                let stdout = stdout
+                    .and_then(|reader| reader.join().ok())
+                    .unwrap_or_default();
+                let stderr = stderr
+                    .and_then(|reader| reader.join().ok())
+                    .unwrap_or_default();
+                if cancelled {
+                    DevCheckResult {
+                        id: check.id,
+                        label: check.label,
+                        kind: check.kind,
+                        passed: false,
+                        exit_code: -1,
+                        duration_ms,
+                        output: "Execução cancelada pelo usuário.".to_string(),
+                    }
                 } else {
-                    combined
-                };
-                results.push(DevCheckResult {
-                    id: check.id,
-                    label: check.label,
-                    kind: check.kind,
-                    passed,
-                    exit_code,
-                    duration_ms,
-                    output: truncated,
-                });
+                    let passed = status.as_ref().is_some_and(|status| status.success());
+                    let exit_code = status.and_then(|status| status.code()).unwrap_or(-1);
+                    let stdout = String::from_utf8_lossy(&stdout);
+                    let stderr = String::from_utf8_lossy(&stderr);
+                    let combined = match (stdout.trim().is_empty(), stderr.trim().is_empty()) {
+                        (false, false) => format!("{}\n{}", stdout.trim(), stderr.trim()),
+                        (false, true) => stdout.trim().to_string(),
+                        (true, false) => stderr.trim().to_string(),
+                        (true, true) => String::new(),
+                    };
+                    let truncated = if combined.chars().count() > 8000 {
+                        let tail: String = combined
+                            .chars()
+                            .rev()
+                            .take(8000)
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect();
+                        format!("…(saída truncada)…\n{tail}")
+                    } else {
+                        combined
+                    };
+                    DevCheckResult {
+                        id: check.id,
+                        label: check.label,
+                        kind: check.kind,
+                        passed,
+                        exit_code,
+                        duration_ms,
+                        output: truncated,
+                    }
+                }
             }
-            Err(err) => {
-                results.push(DevCheckResult {
-                    id: check.id,
-                    label: check.label,
-                    kind: check.kind,
-                    passed: false,
-                    exit_code: -1,
-                    duration_ms,
-                    output: format!("Falha ao executar '{}': {err}", check.command),
-                });
-            }
+            Err(err) => DevCheckResult {
+                id: check.id,
+                label: check.label,
+                kind: check.kind,
+                passed: false,
+                exit_code: -1,
+                duration_ms: started.elapsed().as_millis() as u64,
+                output: format!("Falha ao executar '{}': {err}", check.command),
+            },
+        };
+        let _ = app.emit(
+            "dev-checks-progress",
+            serde_json::json!({ "projectRoot": project_root, "result": &check_result }),
+        );
+        results.push(check_result);
+        if cancel_flag.load(Ordering::SeqCst) {
+            break;
         }
     }
 
     Ok(results)
+}
+
+fn drain_dev_check_output<R: Read + Send + 'static>(mut reader: R) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut output = Vec::new();
+        let _ = reader.read_to_end(&mut output);
+        output
+    })
+}
+
+fn configure_dev_check_process_group(command: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+}
+
+fn terminate_dev_check_process_tree(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-KILL", &format!("-{}", child.id())])
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -329,7 +466,13 @@ fn parse_worktree_porcelain(raw: &str, main_root: &Path) -> Vec<TaskWorktreeInfo
 }
 
 #[tauri::command]
-pub fn list_task_worktrees(project_root: String) -> Result<Vec<TaskWorktreeInfo>, ErroApp> {
+pub async fn list_task_worktrees(project_root: String) -> Result<Vec<TaskWorktreeInfo>, ErroApp> {
+    tauri::async_runtime::spawn_blocking(move || list_task_worktrees_sync(project_root))
+        .await
+        .map_err(|e| ErroApp::new("dev_harness.git_failed", e.to_string()))?
+}
+
+fn list_task_worktrees_sync(project_root: String) -> Result<Vec<TaskWorktreeInfo>, ErroApp> {
     let root = PathBuf::from(project_root.trim());
     if !root.is_dir() {
         return Err(ErroApp::new(
@@ -360,7 +503,18 @@ pub fn list_task_worktrees(project_root: String) -> Result<Vec<TaskWorktreeInfo>
 }
 
 #[tauri::command]
-pub fn create_task_worktree(
+pub async fn create_task_worktree(
+    project_root: String,
+    branch_name: String,
+) -> Result<TaskWorktreeInfo, ErroApp> {
+    tauri::async_runtime::spawn_blocking(move || {
+        create_task_worktree_sync(project_root, branch_name)
+    })
+    .await
+    .map_err(|e| ErroApp::new("dev_harness.git_failed", e.to_string()))?
+}
+
+fn create_task_worktree_sync(
     project_root: String,
     branch_name: String,
 ) -> Result<TaskWorktreeInfo, ErroApp> {
@@ -473,7 +627,15 @@ pub fn remove_task_worktree(project_root: String, worktree_path: String) -> Resu
 }
 
 #[tauri::command]
-pub fn task_worktree_diff_summary(worktree_path: String) -> Result<WorktreeDiffSummary, ErroApp> {
+pub async fn task_worktree_diff_summary(
+    worktree_path: String,
+) -> Result<WorktreeDiffSummary, ErroApp> {
+    tauri::async_runtime::spawn_blocking(move || task_worktree_diff_summary_sync(worktree_path))
+        .await
+        .map_err(|e| ErroApp::new("dev_harness.git_failed", e.to_string()))?
+}
+
+fn task_worktree_diff_summary_sync(worktree_path: String) -> Result<WorktreeDiffSummary, ErroApp> {
     let dir = PathBuf::from(worktree_path.trim());
     if !dir.is_dir() {
         return Err(ErroApp::new(

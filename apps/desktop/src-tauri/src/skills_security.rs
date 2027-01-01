@@ -361,7 +361,13 @@ fn scan_text(rel_file: &str, content: &str, findings: &mut Vec<SkillSecurityFind
 }
 
 #[tauri::command]
-pub fn scan_installed_skills() -> Result<Vec<SkillSecurityReportDto>, ErroApp> {
+pub async fn scan_installed_skills() -> Result<Vec<SkillSecurityReportDto>, ErroApp> {
+    tauri::async_runtime::spawn_blocking(scan_installed_skills_sync)
+        .await
+        .map_err(|e| ErroApp::new("skill.scan_failed", e.to_string()))?
+}
+
+fn scan_installed_skills_sync() -> Result<Vec<SkillSecurityReportDto>, ErroApp> {
     let global = pasta_skills_global_pub()?;
     let skills = agork_core::skills::discover_skills(&global, None);
     let mut reports = Vec::with_capacity(skills.len());

@@ -3418,7 +3418,13 @@ pub fn import_skill_content(content: String) -> Result<SkillFileDto, ErroApp> {
 }
 
 #[tauri::command]
-pub fn install_skills_from_repo(repo_url: String) -> Result<Vec<SkillFileDto>, ErroApp> {
+pub async fn install_skills_from_repo(repo_url: String) -> Result<Vec<SkillFileDto>, ErroApp> {
+    tauri::async_runtime::spawn_blocking(move || install_skills_from_repo_sync(repo_url))
+        .await
+        .map_err(|e| ErroApp::new("skills.install_failed", e.to_string()))?
+}
+
+fn install_skills_from_repo_sync(repo_url: String) -> Result<Vec<SkillFileDto>, ErroApp> {
     let skills_root = pasta_skills_global()?;
     let installed = agork_core::skills::install_skills_from_repo(&repo_url, &skills_root, false)
         .map_err(ErroApp::from)?;

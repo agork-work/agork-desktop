@@ -191,6 +191,7 @@ fn main() {
             agork_desktop::local_sessions::import_local_cli_session,
             agork_desktop::dev_harness::detect_project_dev_checks,
             agork_desktop::dev_harness::run_project_dev_checks,
+            agork_desktop::dev_harness::cancel_project_dev_checks,
             agork_desktop::dev_harness::list_task_worktrees,
             agork_desktop::dev_harness::create_task_worktree,
             agork_desktop::dev_harness::remove_task_worktree,

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import {
   ActionIcon,
   Badge,
@@ -32,6 +33,7 @@ import {
   IconX,
 } from "@tabler/icons-react";
 import {
+  cancelarDevChecks,
   criarWorktreeTarefa,
   detectarDevChecks,
   executarDevChecks,
@@ -288,7 +290,16 @@ export function DevChecksModal({
     if (alvo.length === 0) return;
     setRunning(true);
     setError(null);
+    let unlisten: (() => void) | undefined;
     try {
+      unlisten = await listen<{ projectRoot: string; result: DevCheckResult }>(
+        "dev-checks-progress",
+        (event) => {
+          if (event.payload.projectRoot !== projectRoot) return;
+          const result = event.payload.result;
+          setResults((prev) => ({ ...prev, [result.id]: result }));
+        },
+      );
       const res = await executarDevChecks(projectRoot, alvo);
       setResults((prev) => {
         const next = { ...prev };
@@ -298,7 +309,17 @@ export function DevChecksModal({
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
+      unlisten?.();
       setRunning(false);
+    }
+  }
+
+  async function cancelarExecucao() {
+    if (!projectRoot) return;
+    try {
+      await cancelarDevChecks(projectRoot);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -562,15 +583,20 @@ export function DevChecksModal({
             <Button size="xs" variant="subtle" onClick={onClose}>
               {t("Fechar")}
             </Button>
-            <Button
-              size="xs"
-              leftSection={<IconPlayerPlay size={14} />}
-              loading={running}
-              disabled={selectedIds.length === 0}
-              onClick={() => void rodarSelecionados()}
-            >
-              {t("Executar checks")} ({selectedIds.length})
-            </Button>
+            {running ? (
+              <Button size="xs" color="red" leftSection={<IconPlayerStop size={14} />} onClick={() => void cancelarExecucao()}>
+                {t("Cancelar execução")}
+              </Button>
+            ) : (
+              <Button
+                size="xs"
+                leftSection={<IconPlayerPlay size={14} />}
+                disabled={selectedIds.length === 0}
+                onClick={() => void rodarSelecionados()}
+              >
+                {t("Executar checks")} ({selectedIds.length})
+              </Button>
+            )}
           </Group>
         </Group>
       </Stack>

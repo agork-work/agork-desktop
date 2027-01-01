@@ -36,6 +36,10 @@ export function executarDevChecks(
   return invoke<DevCheckResult[]>("run_project_dev_checks", { projectRoot, checks });
 }
 
+export function cancelarDevChecks(projectRoot: string): Promise<void> {
+  return invoke<void>("cancel_project_dev_checks", { projectRoot });
+}
+
 export interface TaskWorktreeInfo {
   path: string;
   branch: string;
