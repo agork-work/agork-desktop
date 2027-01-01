@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from "react";
-import { Button, Group, Modal, Stack, Text } from "@mantine/core";
+import { Button, Group, Modal, ScrollArea, Stack, Text } from "@mantine/core";
 import { useT } from "./i18n";
 
 export interface PedidoConfirmacao {
@@ -38,9 +38,9 @@ export function ConfirmacaoProvider({ children }: { children: ReactNode }) {
       {children}
       <Modal opened={aberto} onClose={() => responder(false)} title={pedido?.titulo} centered size="sm" zIndex={400}>
         <Stack gap="md">
-          <Text size="sm" style={{ whiteSpace: "pre-wrap", maxHeight: "50vh", overflowY: "auto", overflowWrap: "anywhere" }}>
-            {pedido?.texto}
-          </Text>
+          <ScrollArea.Autosize mah={320} type="auto">
+            <Text size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{pedido?.texto}</Text>
+          </ScrollArea.Autosize>
           <Group justify="flex-end" gap="xs">
             <Button variant="default" onClick={() => responder(false)} data-autofocus>{t("Cancel")}</Button>
             <Button color="red" onClick={() => responder(true)}>{pedido?.acao}</Button>

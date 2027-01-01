@@ -1029,6 +1029,8 @@ impl Motor<'_> {
             },
             env_vars: std::collections::BTreeMap::new(),
             environment_context: None,
+            allow_local_disk_search: crate::project::load_project_settings(self.working_dir)
+                .allow_local_disk_search,
             cancel: Arc::clone(&self.cancel),
         };
 

@@ -4,12 +4,13 @@ members = [
     "crates/agork-core",
     "crates/agork-store",
     "crates/agork-adapters",
+    "crates/agork-cloud",
     "crates/agork-cli",
     "apps/desktop/src-tauri",
 ]
 
 [workspace.package]
-version = "0.5.7-beta.1"
+version = "0.6.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 rust-version = "1.85"
@@ -18,3 +19,4 @@ rust-version = "1.85"
 agork-core = { path = "crates/agork-core" }
 agork-store = { path = "crates/agork-store" }
 agork-adapters = { path = "crates/agork-adapters" }
+agork-cloud = { path = "crates/agork-cloud" }

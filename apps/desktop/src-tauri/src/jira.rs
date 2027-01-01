@@ -373,6 +373,9 @@ fn servidor_mcp(sessao: &Sessao) -> McpServerConfig {
             "Authorization".to_string(),
             format!("Bearer {}", sessao.access_token),
         )]),
+        env_secret_bindings: BTreeMap::new(),
+        header_secret_bindings: BTreeMap::new(),
+        project_secret_bindings: BTreeMap::new(),
         url: Some(sessao.server_url.clone()),
         enabled_globally: true,
         project_roots: Vec::new(),
@@ -520,7 +523,7 @@ pub fn jira_connected() -> bool {
 pub async fn jira_connect() -> Result<(), ErroApp> {
     fora_da_janela(|| {
         entrar(&url_do_servidor(), |url| {
-            crate::commands::open_external_url(url.to_string())
+            tauri::async_runtime::block_on(crate::commands::open_external_url(url.to_string()))
         })
     })
     .await

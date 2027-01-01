@@ -23,6 +23,7 @@ const ARQUIVO_DO_VAULT: &str = "vault.enc";
 pub struct AppState {
     pub store: Mutex<Store>,
     pub vault: Mutex<LocalVault>,
+    pub project_vaults: Mutex<std::collections::HashMap<PathBuf, LocalVault>>,
     pub project: Mutex<Option<Project>>,
     pub runs: Mutex<std::collections::HashMap<String, RunSession>>,
     pub terminals: Mutex<std::collections::HashMap<String, TerminalSession>>,
@@ -34,9 +35,16 @@ impl AppState {
     /// Abre `~/.agork/agork.db`. Se não for possível, usa um banco em memória e guarda o aviso
     /// para a interface mostrar: nesse caso nada do que for salvo sobrevive ao fechamento.
     pub fn new() -> Result<AppState, String> {
-        let (store, aviso_banco) = abrir_banco()?;
-        if let Err(erro) = migrar_arquivos_de_chat() {
-            eprintln!("agork: não foi possível migrar anexos temporários: {erro}");
+        let (mut store, aviso_banco) = abrir_banco()?;
+        if aviso_banco.is_none() {
+            if let Err(error) =
+                store.cancel_interrupted_quality_gates(chrono::Utc::now().timestamp_millis())
+            {
+                eprintln!("agork: não foi possível finalizar verificações interrompidas: {error}");
+            }
+            if let Err(erro) = migrar_arquivos_de_chat() {
+                eprintln!("agork: não foi possível migrar anexos temporários: {erro}");
+            }
         }
         if let Some(aviso) = &aviso_banco {
             eprintln!("agork: {aviso}");
@@ -47,12 +55,30 @@ impl AppState {
         Ok(AppState {
             store: Mutex::new(store),
             vault: Mutex::new(LocalVault::open(vault_path)),
+            project_vaults: Mutex::new(std::collections::HashMap::new()),
             project: Mutex::new(None),
             runs: Mutex::new(std::collections::HashMap::new()),
             terminals: Mutex::new(std::collections::HashMap::new()),
             aviso_banco,
         })
     }
+
+    /// Bloqueia operações de escrita quando o banco caiu para memória.
+    pub fn ensure_writable_store(&self) -> Result<(), ErroApp> {
+        if let Some(aviso) = &self.aviso_banco {
+            return Err(ErroApp::new(
+                "store.read_only",
+                format!("Edição bloqueada: {aviso}"),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Retorna o aviso caso o banco em disco não tenha aberto e o app esteja usando banco em memória.
+#[tauri::command]
+pub fn get_store_warning(state: tauri::State<'_, AppState>) -> Option<String> {
+    state.aviso_banco.clone()
 }
 
 /// Abre o banco em disco; em caso de falha, cai para um banco em memória e devolve o motivo.
@@ -60,7 +86,11 @@ fn abrir_banco() -> Result<(Store, Option<String>), String> {
     let Some(pasta) = pasta_do_agork() else {
         return banco_em_memoria("a variável HOME não está definida".into());
     };
-    if let Err(erro) = fs::create_dir_all(&pasta) {
+    abrir_banco_em(&pasta)
+}
+
+fn abrir_banco_em(pasta: &Path) -> Result<(Store, Option<String>), String> {
+    if let Err(erro) = fs::create_dir_all(pasta) {
         return banco_em_memoria(format!(
             "não foi possível criar {}: {erro}",
             pasta.display()
@@ -143,10 +173,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fallback_em_memoria_preserva_o_aviso_para_a_interface() {
-        let (_store, aviso) = banco_em_memoria("falha simulada".into()).expect("abre em memória");
-        let aviso = aviso.expect("fallback informa a interface");
-        assert!(aviso.contains("falha simulada"));
-        assert!(aviso.contains("nada será salvo"));
+    fn banco_inacessivel_retorna_aviso_e_bloqueia_edicao() {
+        let temp = tempfile::tempdir().unwrap();
+        let arquivo = temp.path().join("arquivo");
+        fs::write(&arquivo, "conteúdo preservado").unwrap();
+        let (store, aviso_banco) = abrir_banco_em(&arquivo).unwrap();
+        assert!(aviso_banco.is_some());
+        let state = AppState {
+            store: Mutex::new(store),
+            vault: Mutex::new(LocalVault::open(temp.path().join("vault.enc"))),
+            project_vaults: Mutex::new(std::collections::HashMap::new()),
+            project: Mutex::new(None),
+            runs: Mutex::default(),
+            terminals: Mutex::default(),
+            aviso_banco,
+        };
+        assert_eq!(
+            state.ensure_writable_store().unwrap_err().code,
+            "store.read_only"
+        );
+        assert_eq!(fs::read_to_string(arquivo).unwrap(), "conteúdo preservado");
+    }
+
+    #[test]
+    fn banco_em_disco_disponivel_permite_edicao() {
+        let temp = tempfile::tempdir().unwrap();
+        let (_, aviso) = abrir_banco_em(temp.path()).unwrap();
+        assert!(aviso.is_none());
+        assert!(temp.path().join(ARQUIVO_DO_BANCO).is_file());
     }
 }

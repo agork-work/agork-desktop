@@ -2,7 +2,7 @@
 
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -20,6 +20,7 @@ pub struct LocalCliSessionSummary {
     pub title: String,
     pub updated_at_ms: u64,
     pub message_count: usize,
+    pub message_count_complete: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -92,13 +93,46 @@ fn extract_text_from_content(content: &Value) -> String {
 }
 
 fn parse_session_jsonl(path: &Path) -> Vec<ImportedCliMessage> {
-    let Ok(file) = fs::File::open(path) else {
-        return Vec::new();
-    };
-    let reader = BufReader::new(file);
-    let mut messages = Vec::new();
+    parse_session_jsonl_limited(path, None, None).0
+}
 
-    for line in reader.lines().map_while(Result::ok) {
+fn parse_session_jsonl_head(path: &Path) -> (Vec<ImportedCliMessage>, bool) {
+    // Lê apenas o início do arquivo (até 64 KB ou 80 linhas) para montar a lista sem travar.
+    parse_session_jsonl_limited(path, Some(64 * 1024), Some(80))
+}
+
+fn parse_session_jsonl_limited(
+    path: &Path,
+    max_bytes: Option<usize>,
+    max_lines: Option<usize>,
+) -> (Vec<ImportedCliMessage>, bool) {
+    let Ok(file) = fs::File::open(path) else {
+        return (Vec::new(), true);
+    };
+    parse_session_jsonl_reader(file, max_bytes, max_lines)
+}
+
+fn parse_session_jsonl_reader(
+    reader: impl Read,
+    max_bytes: Option<usize>,
+    max_lines: Option<usize>,
+) -> (Vec<ImportedCliMessage>, bool) {
+    // Limita também uma única linha muito grande antes de alocá-la.
+    let reader =
+        BufReader::new(reader.take(max_bytes.map_or(u64::MAX, |n| n.saturating_add(1) as u64)));
+    let mut messages = Vec::new();
+    let mut bytes_read = 0usize;
+    let mut complete = true;
+
+    for (idx, line) in reader.lines().map_while(Result::ok).enumerate() {
+        let lines_read = idx + 1;
+        bytes_read = bytes_read.saturating_add(line.len() + 1);
+        if max_lines.is_some_and(|limit| lines_read > limit)
+            || max_bytes.is_some_and(|limit| bytes_read > limit)
+        {
+            complete = false;
+            break;
+        }
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -147,7 +181,7 @@ fn parse_session_jsonl(path: &Path) -> Vec<ImportedCliMessage> {
         }
     }
 
-    messages
+    (messages, complete)
 }
 
 fn derive_title(path: &Path, messages: &[ImportedCliMessage]) -> String {
@@ -177,7 +211,15 @@ fn mtime_ms(path: &Path) -> u64 {
 }
 
 #[tauri::command]
-pub fn list_local_cli_sessions(
+pub async fn list_local_cli_sessions(
+    limit: Option<usize>,
+) -> Result<Vec<LocalCliSessionSummary>, ErroApp> {
+    tauri::async_runtime::spawn_blocking(move || list_local_cli_sessions_sync(limit))
+        .await
+        .map_err(|e| ErroApp::new("local_sessions.list_failed", e.to_string()))?
+}
+
+fn list_local_cli_sessions_sync(
     limit: Option<usize>,
 ) -> Result<Vec<LocalCliSessionSummary>, ErroApp> {
     let Some(home) = home_dir() else {
@@ -211,7 +253,7 @@ pub fn list_local_cli_sessions(
 
     let mut out = Vec::new();
     for (source, path, updated_at_ms) in candidates {
-        let messages = parse_session_jsonl(&path);
+        let (messages, message_count_complete) = parse_session_jsonl_head(&path);
         if messages.is_empty() {
             continue;
         }
@@ -228,6 +270,7 @@ pub fn list_local_cli_sessions(
             title,
             updated_at_ms,
             message_count: messages.len(),
+            message_count_complete,
         });
     }
 
@@ -235,7 +278,13 @@ pub fn list_local_cli_sessions(
 }
 
 #[tauri::command]
-pub fn import_local_cli_session(path: String) -> Result<ImportedCliSession, ErroApp> {
+pub async fn import_local_cli_session(path: String) -> Result<ImportedCliSession, ErroApp> {
+    tauri::async_runtime::spawn_blocking(move || import_local_cli_session_sync(path))
+        .await
+        .map_err(|e| ErroApp::new("sessions.import_failed", e.to_string()))?
+}
+
+fn import_local_cli_session_sync(path: String) -> Result<ImportedCliSession, ErroApp> {
     let Some(home) = home_dir() else {
         return Err(ErroApp::new(
             "sessions.home_unavailable",
@@ -296,7 +345,18 @@ pub fn import_local_cli_session(path: String) -> Result<ImportedCliSession, Erro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
     use std::io::Write;
+
+    #[test]
+    fn session_preview_never_reads_past_byte_limit_for_a_large_line() {
+        let mut input = Cursor::new(vec![b'x'; 1_000_000]);
+        let (messages, complete) =
+            parse_session_jsonl_reader(&mut input, Some(64 * 1024), Some(80));
+        assert!(messages.is_empty());
+        assert!(!complete);
+        assert_eq!(input.position(), 64 * 1024 + 1);
+    }
 
     #[test]
     fn parses_claude_and_codex_jsonl_lines() {

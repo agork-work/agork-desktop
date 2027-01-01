@@ -1,5 +1,7 @@
+import { chaveChat, chaveProjeto, mensagensStore, mudaramMetadadosThreads } from "./ui/mensagens-store";
+import { estadoDaThread, motivoDaThread } from "./ui/estado-thread";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type KeyboardEvent, type PointerEvent, type SetStateAction } from "react";
-import { AppShell, Alert, Box } from "@mantine/core";
+import { AppShell, Alert, Box, Modal } from "@mantine/core";
 import { Spotlight, type SpotlightActionGroupData } from "@mantine/spotlight";
 import { IconFolder, IconMessage, IconPuzzle, IconSearch } from "@tabler/icons-react";
 import { useDisclosure } from "@mantine/hooks";
@@ -11,9 +13,20 @@ import { check, type Update } from "@tauri-apps/plugin-updater";
 import { abrirProjetoPorCaminho, listarProjetos, projetoAtual as buscarProjetoAtual, removerProjetoRecente } from "./api/project";
 import { carregarStatusDoRepositorio } from "./api/git";
 import { verificarRtk, type RtkStatus } from "./api/agents";
-import { avisoBanco as carregarAvisoBanco, salvarPerfil, setupInicialPendente } from "./api/settings";
+import { salvarPerfil, setupInicialPendente } from "./api/settings";
 import { decidirPlano } from "./api/run";
-import { carregarHistoricoChat, salvarHistoricoChat } from "./api/chat";
+import { concluirAprovacao, concluirAprovacoesDaExecucao, registrarAprovacao, useRunApprovals } from "./ui/run-approvals";
+import { publicarDecisaoPassos } from "./ui/inbox-decisions";
+import { useQualityOverview } from "./ui/use-quality-overview";
+import { acoesDeQualidade } from "./ui/estado-quality-gate";
+import { qualityCheckName } from "./ui/quality-output";
+import { acceptQualityGate, continueQualityFix, getQualityGate, getQualityFixCycle } from "./api/quality-gate";
+import { lerPerfil } from "./api/settings";
+import { CartaoQualityGate } from "./ui/CartaoQualityGate";
+import type { PlannedStep } from "./ui/step-plan";
+import { carregarHistoricoChat, carregarHistoricoLegado, salvarHistoricoChat } from "./api/chat";
+import { temPaginaAnterior } from "./api/history-store";
+import { carregarHistoricoCompleto } from "./ui/history-ui";
 import { listarSkills, type SkillInfo } from "./api/skills";
 import { sincronizarSkillsPadrao } from "./api/defaultSkills";
 import type { Profile, ProjectInfo, RunEvent, WorkflowTask } from "./api/types";
@@ -25,11 +38,15 @@ import { useJira } from "./ui/jira";
 import { PainelTickets } from "./ui/PainelTickets";
 import { reposDaConversa, useRepositorios } from "./ui/repositorios";
 import { lerFixados, ordenarProjetos } from "./ui/projetos-fixados";
-import { SplitWorkspaceView } from "./ui/SplitWorkspaceView";
+import { getProjectLocalSettings, hasProjectLocalSettings, loadProfiles } from "./ui/project-settings-store";
+import { saveProjectWorkProfile } from "./api/work-profiles";
+import { BotoesDoPainel } from "./ui/BotoesDoPainel";
+import { PainelAmbiente } from "./ui/PainelAmbiente";
+import { PainelRevisar } from "./ui/PainelRevisar";
+import { obterWorktreeThread } from "./ui/thread-worktrees";
 import { PainelLateral } from "./ui/PainelLateral";
 import type { SkillSelection } from "./ui/SkillEditorWorkspace";
 import { carregarMensagensProjeto, gerarTituloThread, salvarMensagensProjeto, semImagensEmbutidas, type ChatMessage, type ChatSession } from "./ui/chat-types";
-import { getChatMessages, initializeChatMessages, replaceChatMessages, updateChatMessages } from "./ui/chat-message-store";
 import { carregarInboxItems, gerarProximoInboxId, salvarInboxItems, type InboxItem } from "./ui/inbox-types";
 import releaseNotes from "./generated/release-notes.json";
 import { InboxWorkspace } from "./ui/InboxWorkspace";
@@ -52,25 +69,15 @@ const NovoProjetoModal = lazy(() => import("./ui/NovoProjetoModal").then((module
 const NovaSkillModal = lazy(() => import("./ui/NovaSkillModal").then((module) => ({ default: module.NovaSkillModal })));
 const InitialSetupWizard = lazy(() => import("./ui/InitialSetupWizard").then((module) => ({ default: module.InitialSetupWizard })));
 const SettingsModal = lazy(() => import("./ui/SettingsModal").then((module) => ({ default: module.SettingsModal })));
-const ChatCentral = lazy(() => import("./ui/ChatCentral").then((module) => ({ default: module.ChatCentral })));
+const ProjectReportDashboard = lazy(() => import("./ui/ProjectReportDashboard").then((module) => ({ default: module.ProjectReportDashboard })));
+const ChatCentralConectado = lazy(() => import("./ui/ChatCentralConectado").then((module) => ({ default: module.ChatCentralConectado })));
 
 // Cabe o cabeçalho da coluna ao lado dos botões nativos do macOS.
 const MIN_SIDEBAR_WIDTH = 220;
 const MAX_SIDEBAR_WIDTH = 480;
 const MIN_PANEL_WIDTH = 280;
 const MAX_PANEL_WIDTH = 1600;
-const RELEASES_API = "https://api.github.com/repos/agork-work/agork-desktop/releases/latest";
 const RELEASES_PAGE = "https://github.com/agork-work/agork-desktop/releases/latest";
-
-function compararVersoes(a: string, b: string): number {
-  const partesA = a.replace(/^v/, "").split(".").map(Number);
-  const partesB = b.replace(/^v/, "").split(".").map(Number);
-  for (let i = 0; i < Math.max(partesA.length, partesB.length); i += 1) {
-    const diferenca = (partesA[i] ?? 0) - (partesB[i] ?? 0);
-    if (diferenca !== 0) return diferenca;
-  }
-  return 0;
-}
 
 interface TerminalCommandRequest {
   id: string;
@@ -166,47 +173,30 @@ function PanelResizeHandle({ side, width, onResize }: { side: "left" | "right"; 
   );
 }
 
-function AvisoBancoEmMemoria({ aviso }: { aviso: string | null }) {
-  const t = useT();
-  if (!aviso) return null;
-  return (
-    <Alert
-      color="red"
-      variant="filled"
-      title={t("Banco em memória")}
-      role="alert"
-      style={{ position: "fixed", top: 12, left: 12, right: 12, zIndex: 10000, boxShadow: "var(--mantine-shadow-md)" }}
-    >
-      {t("O banco de dados não abriu. O Agork está em modo somente leitura; alterações estão bloqueadas e não serão salvas.")}
-      <br />
-      {aviso}
-    </Alert>
-  );
+// Layout: sidebar à esquerda cobrindo do topo ao rodapé; cabeçalho com breadcrumb à direita dela.
+function threadsDoHistorico(messages: ChatMessage[]): ProjectThreadItem[] {
+  const ultimas = new Map<string, ChatMessage>();
+  for (const message of messages) if (message.threadId) ultimas.set(message.threadId, message);
+  return messages.filter(message => message.role === "user" && !message.threadId && message.id && message.text.trim())
+    .map(message => ({
+      id: message.id!, title: gerarTituloThread(message.text, message.threadTitle),
+      status: message.threadStatus === "done" ? "done" as const : "in_progress" as const,
+      estado: estadoDaThread({ raiz: message, ultimaMensagem: ultimas.get(message.id!) }),
+      motivo: motivoDaThread(message),
+    })).reverse();
 }
 
-// Layout: sidebar à esquerda cobrindo do topo ao rodapé; cabeçalho com breadcrumb à direita dela.
 export default function App() {
-  const [avisoBancoAtual, setAvisoBancoAtual] = useState<string | null>(null);
-  const [bancoVerificado, setBancoVerificado] = useState(false);
-  useEffect(() => {
-    let ativo = true;
-    void carregarAvisoBanco()
-      .then((aviso) => { if (ativo) setAvisoBancoAtual(aviso); })
-      .catch((erro) => { if (ativo) setAvisoBancoAtual(String(erro)); })
-      .finally(() => { if (ativo) setBancoVerificado(true); });
-    return () => { ativo = false; };
-  }, []);
-
   const [sidebarAberta, { toggle: alternarSidebar }] = useDisclosure(true);
   const [novoAberto, { open: abrirNovo, close: fecharNovo }] = useDisclosure(false);
   const [projetoParaEditar, setProjetoParaEditar] = useState<ProjectInfo | null>(null);
+  const [reportArtifactProject, setReportArtifactProject] = useState<ProjectInfo | null>(null);
   const [settingsAberto, { open: abrirSettings, close: fecharSettingsModal }] = useDisclosure(false);
 
   // Preenchida no fim do render, onde a navegação já existe.
   const trocarProjetoRef = useRef<(posicao: number) => void>(() => {});
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (!bancoVerificado || avisoBancoAtual) return;
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === ",") {
         event.preventDefault();
         abrirSettings();
@@ -227,8 +217,8 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [abrirSettings, alternarSidebar, bancoVerificado, avisoBancoAtual]);
-  const [settingsInitialSection, setSettingsInitialSection] = useState<"mcp" | "tools" | "vault" | undefined>();
+  }, [abrirSettings, alternarSidebar]);
+  const [settingsInitialSection, setSettingsInitialSection] = useState<"mcp" | "tools" | "vault" | "projects" | undefined>();
   // Agentes, papéis e ordem mudam nas configurações; o canvas recarrega quando ela fecha.
   const [versaoConfiguracoes, setVersaoConfiguracoes] = useState(0);
   const fecharSettings = () => {
@@ -264,6 +254,8 @@ export default function App() {
     setSkillsAtivo(true);
   };
   const [projetos, setProjetos] = useState<ProjectInfo[]>([]);
+  const projetosRef = useRef(projetos);
+  projetosRef.current = projetos;
   const [projetoAtual, setProjetoAtual] = useState<ProjectInfo | null>(null);
   const [branchAtual, setBranchAtual] = useState<string | null>(null);
   const [chatOnly, setChatOnly] = useState(true);
@@ -336,7 +328,9 @@ export default function App() {
         threadId: string;
         agentName?: string;
         approvalId?: string;
+        runId?: string;
         steps?: InboxItem["steps"];
+        stepPlan?: InboxItem["stepPlan"];
         changedFiles?: string[];
         autoOpen?: boolean;
       }>).detail;
@@ -347,6 +341,7 @@ export default function App() {
         !settingsAberto &&
         !workflowAtivo &&
         !skillsAtivo &&
+        !reportArtifactProject &&
         (!detail.projectRoot || projetoAtual?.root === detail.projectRoot),
       );
       const novoItem: InboxItem = {
@@ -362,12 +357,16 @@ export default function App() {
         threadId: detail.threadId,
         agentName: detail.agentName,
         approvalId: detail.approvalId,
+        runId: detail.runId,
         steps: detail.steps,
+        stepPlan: detail.stepPlan,
         changedFiles: detail.changedFiles,
         createdAt: now,
         updatedAt: now,
       };
-      setInboxItems((atual) => [novoItem, ...atual]);
+      setInboxItems((atual) => detail.approvalId && atual.some((item) =>
+        item.approvalId === detail.approvalId && item.kind === detail.kind)
+        ? atual : [novoItem, ...atual]);
       if (shouldAutoOpen) {
         setInboxAtivo(true);
         setInboxSelecionadoId(novoItem.id);
@@ -376,6 +375,7 @@ export default function App() {
     const onInboxResolve = (event: Event) => {
       const detail = (event as CustomEvent<{
         approvalId?: string;
+        runId?: string;
         threadId?: string;
         kind?: InboxItem["kind"];
         status: Exclude<InboxItem["status"], "pending">;
@@ -386,11 +386,13 @@ export default function App() {
           if (item.status !== "pending") return item;
           const matchesApproval = Boolean(detail.approvalId && item.approvalId === detail.approvalId);
           const matchesThread = Boolean(
+            !detail.approvalId && !detail.runId &&
             detail.threadId &&
             item.threadId === detail.threadId &&
             (!detail.kind || item.kind === detail.kind),
           );
-          if (!matchesApproval && !matchesThread) return item;
+          const matchesRun = Boolean(!detail.approvalId && detail.runId && item.runId === detail.runId);
+          if (!matchesApproval && !matchesRun && !matchesThread) return item;
           return { ...item, status: detail.status, read: true, updatedAt: Date.now() };
         }),
       );
@@ -401,14 +403,14 @@ export default function App() {
       window.removeEventListener("agork:inbox-add", onInboxAdd);
       window.removeEventListener("agork:inbox-resolve", onInboxResolve);
     };
-  }, [settingsAberto, workflowAtivo, skillsAtivo, projetoAtual?.root]);
+  }, [settingsAberto, workflowAtivo, skillsAtivo, reportArtifactProject, projetoAtual?.root]);
   const [navHistory, setNavHistory] = useState<
-    { mode: "chat" | "project" | "workflow" | "skills"; projectRoot?: string | null }[]
+    { mode: "chat" | "project" | "workflow" | "skills" | "report"; projectRoot?: string | null }[]
   >([{ mode: "chat", projectRoot: null }]);
   const [navIndex, setNavIndex] = useState(0);
   const navegandoHistorico = useRef(false);
 
-  const currentNavMode: "chat" | "project" | "workflow" | "skills" = workflowAtivo
+  const currentNavMode: "chat" | "project" | "workflow" | "skills" | "report" = reportArtifactProject ? "report" : workflowAtivo
     ? "workflow"
     : skillsAtivo
       ? "skills"
@@ -421,26 +423,31 @@ export default function App() {
       navegandoHistorico.current = false;
       return;
     }
-    const entry = { mode: currentNavMode, projectRoot: projetoAtual?.root ?? null };
+    const entry = { mode: currentNavMode, projectRoot: reportArtifactProject?.root ?? projetoAtual?.root ?? null };
     setNavHistory((prev) => {
       const current = prev[navIndex];
-      if (current && current.mode === entry.mode && (entry.mode !== "project" || current.projectRoot === entry.projectRoot)) {
+      if (current && current.mode === entry.mode && (!["project", "report"].includes(entry.mode) || current.projectRoot === entry.projectRoot)) {
         return prev;
       }
       const next = [...prev.slice(0, navIndex + 1), entry].slice(-40);
       setNavIndex(next.length - 1);
       return next;
     });
-  }, [currentNavMode, projetoAtual?.root]);
+  }, [currentNavMode, projetoAtual?.root, reportArtifactProject?.root]);
 
-  const aplicarNavEntry = (entry: { mode: "chat" | "project" | "workflow" | "skills"; projectRoot?: string | null }) => {
+  const aplicarNavEntry = (entry: { mode: "chat" | "project" | "workflow" | "skills" | "report"; projectRoot?: string | null }) => {
     navegandoHistorico.current = true;
+    setThreadSelecionadaId(null);
     setWorkflowAtivo(entry.mode === "workflow");
     setSkillsAtivo(entry.mode === "skills");
+    setReportArtifactProject(null);
     setChatOnly(entry.mode === "chat");
-    if (entry.mode === "project" && entry.projectRoot) {
+    if ((entry.mode === "project" || entry.mode === "report") && entry.projectRoot) {
       const found = projetos.find((p) => p.root === entry.projectRoot);
-      if (found) setProjetoAtual(found);
+      if (found) {
+        if (entry.mode === "report") setReportArtifactProject(found);
+        void abrir(found);
+      }
     }
   };
 
@@ -457,27 +464,22 @@ export default function App() {
     setNavIndex(nextIdx);
     aplicarNavEntry(navHistory[nextIdx]);
   };
-  const [chats, setChats] = useState<ChatSession[]>(() => {
-    try {
-      const stored = JSON.parse(localStorage.getItem("agork.chats") ?? "[]") as ChatSession[];
-      return Array.isArray(stored)
-        ? stored
-          .filter((chat) => chat && typeof chat.id === "string" && Array.isArray(chat.messages))
-          .map((chat) => ({ ...chat, messages: semImagensEmbutidas(chat.messages) }))
-        : [];
-    } catch {
-      return [];
-    }
-  });
+  const [chats, setChats] = useState<ChatSession[]>([]);
   const [historicoChatCarregado, setHistoricoChatCarregado] = useState(false);
+  const historicoChatCarregadoRef = useRef(false);
+  historicoChatCarregadoRef.current = historicoChatCarregado;
   const salvarHistoricoEmFila = useRef(Promise.resolve());
   const temporizadorHistorico = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const chatsAtuaisRef = useRef(chats);
+  chatsAtuaisRef.current = chats;
   const [chatAtualId, setChatAtualId] = useState<string | null>(() => chats[0]?.id ?? null);
-  const [mensagensChat, setMensagensChat] = useState<ChatMessage[]>(() => chats[0]?.messages ?? []);
-  const [mensagensProjeto, setMensagensProjeto] = useState<ChatMessage[]>([]);
+  const setMensagensProjeto = useCallback((update: SetStateAction<ChatMessage[]>) => {
+    if (projetoAtual?.root) mensagensStore.set(chaveProjeto(projetoAtual.root), update);
+  }, [projetoAtual?.root]);
   const [historicoProjetoCarregado, setHistoricoProjetoCarregado] = useState<string | null>(null);
   // Guardado cru: o App fica fora do provedor de idioma, então traduz ao mostrar (TextoDoErro).
   const [erro, setErro] = useState<unknown>(null);
+  const [skillsSyncWarning, setSkillsSyncWarning] = useState(false);
   const [preferencias, setPreferencias] = useState<AppPreferences>(() => {
     try {
       const stored = JSON.parse(localStorage.getItem("agork.preferences") ?? "{}") as Partial<AppPreferences> & { panelSide?: AppPreferences["sidebarSide"] };
@@ -500,16 +502,37 @@ export default function App() {
     }
   });
   const { setColorScheme } = useMantineColorScheme();
-  const [painelAberto, setPainelAberto] = useState<PainelId | null>(null);
+  const [skillEditor, setSkillEditor] = useState<SkillSelection | null>(null);
+  const [painelPedido, setPainelAberto] = useState<PainelId | null>(null);
+  const [gitInitialRepo, setGitInitialRepo] = useState<string | null>(null);
+  useEffect(() => {
+    const open = (event: Event) => {
+      const path = (event as CustomEvent<string>).detail;
+      if (!path) return;
+      setGitInitialRepo(path);
+      setPainelAberto("git");
+    };
+    window.addEventListener("agork:open-git-repository", open);
+    return () => window.removeEventListener("agork:open-git-repository", open);
+  }, []);
   const [maximizado, setMaximizado] = useState(false);
   const [threadSelecionadaId, setThreadSelecionadaId] = useState<string | null>(null);
+  // A thread ocupa a área do chat; outra tela aberta fica na frente dela.
+  const threadNaTela = threadSelecionadaId && !reportArtifactProject && !inboxAtivo && !workflowAtivo && !skillsAtivo && !skillEditor
+    ? threadSelecionadaId : null;
+  const painelAberto = painelPedido === "revisar" && !threadNaTela ? null : painelPedido;
+  // O chat principal marca qual thread está aberta; avisa quando ela sai por qualquer caminho.
+  useEffect(() => {
+    if (!threadSelecionadaId) window.dispatchEvent(new Event("agork:thread-close"));
+  }, [threadSelecionadaId]);
   const jira = useJira();
   // Repositório que o painel Git deve abrir; `seq` repete o pedido ao clicar de novo.
   const [repoDoPainel, setRepoDoPainel] = useState<{ path: string; seq: number } | null>(null);
   const [threadsPorProjeto, setThreadsPorProjeto] = useState<Record<string, ProjectThreadItem[]>>({});
+  const threadsPorProjetoRef = useRef(threadsPorProjeto);
+  threadsPorProjetoRef.current = threadsPorProjeto;
   const [mensagensPorProjeto, setMensagensPorProjeto] = useState<Record<string, ChatMessage[]>>({});
-  const [threadStatusPorId, setThreadStatusPorId] = useState<Record<string, "running" | "completed">>({});
-  const [skillEditor, setSkillEditor] = useState<SkillSelection | null>(null);
+  const [threadStatusPorId, setThreadStatusPorId] = useState<Record<string, "running" | "completed" | "queued">>({});
   const [skillsLista, setSkillsLista] = useState<SkillInfo[]>([]);
   const [novaSkillAberto, setNovaSkillAberto] = useState(false);
   const [agenteWorkflowParaEditar, setAgenteWorkflowParaEditar] = useState<string | null>(null);
@@ -518,48 +541,59 @@ export default function App() {
   const [setupInicial, setSetupInicial] = useState(false);
   const [appVersion, setAppVersion] = useState<string | null>(releaseNotes?.version ?? null);
   const [updateVersion, setUpdateVersion] = useState<string | null>(null);
+  const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
   const [pendingUpdate, setPendingUpdate] = useState<Update | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
-  const [quadroTarefas, setQuadroTarefas] = useState<{ batchId: string | null; tasks: WorkflowTask[] }>({ batchId: null, tasks: [] });
+  const [quadrosPorRun, setQuadrosPorRun] = useState<Record<string, { root: string; batchId: string | null; tasks: WorkflowTask[] }>>({});
+  const quadroTarefas = {
+    tasks: Object.values(quadrosPorRun).filter((quadro) => quadro.root === projetoAtual?.root).flatMap((quadro) => quadro.tasks),
+  };
+  const excluirTarefas = (ids: string[]) => {
+    const remover = new Set(ids);
+    setQuadrosPorRun((atual) => Object.fromEntries(Object.entries(atual).map(([runId, quadro]) => [
+      runId, quadro.root === projetoAtual?.root ? { ...quadro, tasks: quadro.tasks.filter((task) => !remover.has(task.id)) } : quadro,
+    ])));
+  };
   const [execucoesAgentes, setExecucoesAgentes] = useState<TrackedAgentRun[]>([]);
-  const tarefasProjetoCarregado = useRef<string | null>(null);
-  const [tarefasAguardandoLiberacao, setTarefasAguardandoLiberacao] = useState(false);
-  const [_planoPendente, setPlanoPendente] = useState<string | null>(null);
-  const [approvalIdPendente, setApprovalIdPendente] = useState<string | null>(null);
+  const [tarefasProjetoCarregado, setTarefasProjetoCarregado] = useState<string | null>(null);
+  const aprovacoes = useRunApprovals();
+  const liberacaoTarefas = aprovacoes.find((item) => item.kind === "tasks" && (
+    quadrosPorRun[item.runId]?.root === projetoAtual?.root ||
+    Boolean(item.threadId && (threadsPorProjeto[projetoAtual?.root ?? ""] ?? []).some((thread) => thread.id === item.threadId))
+  ));
+  const tarefasAguardandoLiberacao = Boolean(liberacaoTarefas);
   const [_tarefaSelecionadaId, setTarefaSelecionadaId] = useState<string | null>(null);
   const tarefasAnunciadas = useRef(new Set<string>());
 
   useEffect(() => {
     const root = projetoAtual?.root ?? null;
     if (!root) {
-      tarefasProjetoCarregado.current = null;
-      setQuadroTarefas({ batchId: null, tasks: [] });
+      setTarefasProjetoCarregado(null);
       return;
     }
     try {
       const raw = localStorage.getItem(`agork.tasks:${root}`);
-      const parsed = raw ? JSON.parse(raw) as { batchId?: string | null; tasks?: WorkflowTask[] } : null;
-      setQuadroTarefas({
-        batchId: parsed?.batchId ?? null,
-        tasks: Array.isArray(parsed?.tasks) ? parsed.tasks : [],
-      });
+      const parsed = raw ? JSON.parse(raw) as { batchId?: string | null; tasks?: WorkflowTask[]; runs?: Record<string, { root: string; batchId: string | null; tasks: WorkflowTask[] }> } : null;
+      const saved = parsed?.runs ?? (Array.isArray(parsed?.tasks) && parsed.tasks.length
+        ? { [`legacy:${root}`]: { root, batchId: parsed.batchId ?? null, tasks: parsed.tasks } } : {});
+      setQuadrosPorRun((atual) => ({ ...saved, ...atual }));
     } catch {
-      setQuadroTarefas({ batchId: null, tasks: [] });
+      // Mantém os quadros de outras execuções.
     }
-    tarefasProjetoCarregado.current = root;
+    setTarefasProjetoCarregado(root);
   }, [projetoAtual?.root]);
 
   useEffect(() => {
     const root = projetoAtual?.root ?? null;
-    if (!root || tarefasProjetoCarregado.current !== root) return;
+    if (!root || tarefasProjetoCarregado !== root) return;
     try {
-      localStorage.setItem(`agork.tasks:${root}`, JSON.stringify(quadroTarefas));
+      const runs = Object.fromEntries(Object.entries(quadrosPorRun).filter(([, quadro]) => quadro.root === root));
+      localStorage.setItem(`agork.tasks:${root}`, JSON.stringify({ runs }));
     } catch {
       // ignora erro de cota do storage
     }
-  }, [quadroTarefas, projetoAtual?.root]);
+  }, [quadrosPorRun, projetoAtual?.root, tarefasProjetoCarregado]);
 
   useEffect(() => {
     let cancelado = false;
@@ -567,16 +601,33 @@ export default function App() {
     listen<RunEvent>("run-event", ({ payload }) => {
       if (payload.kind === "approval") {
         const ehEntrevista = payload.plan.trimStart().startsWith("[PERGUNTAS]");
-        window.dispatchEvent(new CustomEvent("agork:approval-state", {
-          detail: {
-            plan: payload.plan,
-            stepApproval: Boolean(payload.stepApproval),
-            approvalId: payload.approvalId,
-            runId: payload.runId ?? null,
-            threadId: payload.threadId ?? null,
-          },
-        }));
-        setApprovalIdPendente(payload.approvalId);
+        registrarAprovacao({
+          plan: payload.plan, stepApproval: Boolean(payload.stepApproval),
+          approvalId: payload.approvalId, runId: payload.runId ?? payload.approvalId,
+          threadId: payload.threadId ?? null, kind: "plan",
+        });
+        if (!ehEntrevista) {
+          const root = Object.entries(threadsPorProjetoRef.current)
+            .find(([, threads]) => threads.some((thread) => thread.id === payload.threadId))?.[0] ?? "";
+          const project = projetosRef.current.find((item) => item.root === root);
+          window.dispatchEvent(new CustomEvent("agork:inbox-add", { detail: {
+            kind: "workflow-approval", status: "pending",
+            title: traduzir(preferencias.language, payload.stepApproval ? "Autorização de etapa" : "Plano aguardando aprovação"),
+            summary: payload.plan.slice(0, 240), body: payload.plan,
+            projectRoot: root, projectName: project?.appearance?.displayName || project?.name || "Chat",
+            threadId: payload.threadId ?? "", approvalId: payload.approvalId, runId: payload.runId, autoOpen: true,
+          } }));
+        } else {
+          const root = Object.entries(threadsPorProjetoRef.current)
+            .find(([, threads]) => threads.some(thread => thread.id === payload.threadId))?.[0] ?? "";
+          const project = projetosRef.current.find(item => item.root === root);
+          window.dispatchEvent(new CustomEvent("agork:inbox-add", { detail: {
+            kind: "question", status: "pending", title: traduzir(preferencias.language, "O agente tem perguntas para você"),
+            summary: payload.plan.slice(0, 240), body: payload.plan.trimStart().replace(/^\[PERGUNTAS\]\s*/, ""),
+            projectRoot: root, projectName: project?.appearance?.displayName || project?.name || "Chat",
+            threadId: payload.threadId ?? "", approvalId: payload.approvalId, runId: payload.runId,
+          } }));
+        }
         invoke("send_os_notification", {
           title: traduzir(preferencias.language, "Agork · Aprovação necessária"),
           body: ehEntrevista
@@ -584,14 +635,15 @@ export default function App() {
             : traduzir(preferencias.language, "Um plano ou etapa aguarda sua aprovação."),
         }).catch(() => {});
         if (payload.stepApproval || ehEntrevista) return;
-        setPlanoPendente(payload.plan);
         setTarefaSelecionadaId(null);
         invoke<string>("save_plan", { content: payload.plan }).catch(() => {});
         return;
       }
       if (payload.kind === "tasks-awaiting-release") {
-        setTarefasAguardandoLiberacao(true);
-        setApprovalIdPendente(payload.approvalId);
+        registrarAprovacao({
+          plan: "", stepApproval: false, approvalId: payload.approvalId,
+          runId: payload.runId ?? payload.approvalId, threadId: payload.threadId ?? null, kind: "tasks",
+        });
         setPainelAberto("tasks");
         invoke("send_os_notification", {
           title: traduzir(preferencias.language, "Agork · Tarefas aguardando liberação"),
@@ -610,6 +662,7 @@ export default function App() {
             ...atual,
             {
               id: runKey,
+              runId: payload.runId,
               kind: "coordinator",
               agentId: payload.id,
               agentName: payload.name,
@@ -635,6 +688,7 @@ export default function App() {
             ...atual,
             {
               id: payload.subagentRunId,
+              runId: payload.runId,
               kind: "subagent",
               agentId: payload.agentId,
               agentName: payload.agentName,
@@ -654,39 +708,51 @@ export default function App() {
         setExecucoesAgentes((atual) => {
           let targetIdx = -1;
           for (let i = atual.length - 1; i >= 0; i -= 1) {
-            if (atual[i].status === "running") {
+            if (atual[i].status === "running" && payload.runId && atual[i].runId === payload.runId) {
               targetIdx = i;
               break;
             }
           }
           if (targetIdx < 0) return atual;
-          return atual.map((item, i) => (i === targetIdx ? { ...item, lastTool: label } : item));
+          return atual.map((item, i) =>
+            i === targetIdx
+              ? { ...item, lastTool: label, lastToolName: payload.name, lastToolSummary: payload.summary }
+              : item,
+          );
         });
         return;
       }
       if (payload.kind === "done") {
-        setTarefasAguardandoLiberacao(false);
-        setPlanoPendente(null);
-        setApprovalIdPendente(null);
-        window.dispatchEvent(new CustomEvent("agork:approval-state", { detail: null }));
-        setInboxItems((atual) =>
-          atual.map((item) =>
-            item.status === "pending" && item.kind === "workflow-approval"
+        if (!document.hasFocus()) void invoke("send_os_notification", {
+          title: traduzir(preferencias.language, "Agork · Execução encerrada"),
+          body: traduzir(preferencias.language, payload.status === "failed" ? "A execução falhou" : "A execução terminou"),
+        }).catch(() => {});
+        const doneRunId = payload.runId;
+        concluirAprovacoesDaExecucao(doneRunId);
+        // Só limpa a aprovação pendente se pertencer à execução que terminou (#86).
+        setInboxItems((atual) => {
+          return atual.map((item) =>
+            item.status === "pending" &&
+            item.kind === "workflow-approval" &&
+            Boolean(doneRunId && item.runId === doneRunId)
               ? { ...item, status: "completed", read: true, updatedAt: Date.now() }
               : item,
-          ),
-        );
+          );
+        });
         const finalStatus = payload.status === "completed" ? "completed" : payload.status === "cancelled" ? "cancelled" : "failed";
         setExecucoesAgentes((atual) =>
           atual.map((item) =>
-            item.status === "running" ? { ...item, status: finalStatus, finishedAt: Date.now() } : item,
+            item.status === "running" && Boolean(doneRunId && item.runId === doneRunId)
+              ? { ...item, status: finalStatus, finishedAt: Date.now() }
+              : item,
           ),
         );
         return;
       }
       if (payload.kind !== "task-update") return;
-      if (payload.status === "in-progress" && !tarefasAnunciadas.current.has(payload.taskId)) {
-        tarefasAnunciadas.current.add(payload.taskId);
+      const taskKey = `${payload.runId ?? payload.batchId}:${payload.taskId}`;
+      if (payload.status === "in-progress" && !tarefasAnunciadas.current.has(taskKey)) {
+        tarefasAnunciadas.current.add(taskKey);
         window.dispatchEvent(new CustomEvent("agork:thread-agent-started", {
           detail: {
             threadId: payload.threadId,
@@ -709,9 +775,13 @@ export default function App() {
           },
         }));
       }
-      setQuadroTarefas((atual) => {
-        // Novo lote (retry) substitui o anterior, evitando barras lado a lado.
-        const base = atual.batchId === payload.batchId ? atual.tasks : [];
+      setQuadrosPorRun((atual) => {
+        const runId = payload.runId ?? payload.batchId;
+        const root = atual[runId]?.root ?? Object.entries(threadsPorProjetoRef.current)
+          .find(([, threads]) => threads.some((thread) => thread.id === payload.threadId))?.[0]
+          ?? projetoAtualRef.current?.root ?? "";
+        const previous = atual[runId];
+        const base = previous?.batchId === payload.batchId ? previous.tasks : [];
         const tarefa: WorkflowTask = {
           batchId: payload.batchId,
           threadId: payload.threadId,
@@ -727,7 +797,7 @@ export default function App() {
         };
         const existente = base.findIndex((item) => item.id === tarefa.id && item.batchId === tarefa.batchId);
         const tasks = existente < 0 ? [...base, tarefa] : base.map((item, index) => index === existente ? tarefa : item);
-        return { batchId: payload.batchId, tasks };
+        return { ...atual, [runId]: { root, batchId: payload.batchId, tasks } };
       });
     }).then((unlisten) => { if (cancelado) unlisten(); else parar = unlisten; }).catch(() => {});
     return () => { cancelado = true; parar?.(); };
@@ -736,53 +806,29 @@ export default function App() {
   const verificarAtualizacao = async (isCancelled?: () => boolean) => {
     setCheckingUpdate(true);
     setUpdateCheckError(null);
-    setPendingUpdate(null);
-    setUpdateVersion(null);
-    let erroUpdater: string | null = null;
     try {
-      let instalada = releaseNotes?.version ?? null;
       try {
-        instalada = await getVersion();
+        const instalada = await getVersion();
         if (!isCancelled?.()) setAppVersion(instalada);
       } catch {
-        // Fora do runtime Tauri (ex.: preview web) usa releaseNotes.version.
+        // A prévia web não disponibiliza a versão do runtime Tauri.
       }
 
-      try {
-        const update = await check();
-        if (isCancelled?.()) return;
-        if (update?.available) {
-          setPendingUpdate(update);
-          setUpdateVersion(update.version.replace(/^v/, ""));
-          setUpdateCheckError(null);
-          return;
-        }
+      const update = await check();
+      if (isCancelled?.()) return;
+      if (update?.available) {
+        setPendingUpdate(update);
+        setUpdateVersion(update.version.replace(/^v/, ""));
+      } else {
         setPendingUpdate(null);
         setUpdateVersion(null);
-        setUpdateCheckError(null);
-        return;
-      } catch (erro) {
-        if (!isCancelled?.()) setPendingUpdate(null);
-        erroUpdater = erro instanceof Error ? erro.message : String(erro);
       }
-
-      if (!instalada) throw new Error(erroUpdater ?? "A versão instalada não pôde ser identificada.");
-      const response = await fetch(RELEASES_API, { headers: { Accept: "application/vnd.github+json" } });
-      if (!response.ok) throw new Error(`GitHub respondeu HTTP ${response.status} ao consultar a release mais recente.`);
-      if (isCancelled?.()) return;
-      const release = await response.json() as { tag_name?: unknown; draft?: unknown; prerelease?: unknown };
-      if (isCancelled?.()) return;
-      if (release.draft || release.prerelease || typeof release.tag_name !== "string") {
-        throw new Error("GitHub não retornou uma release estável válida.");
-      }
-      const remota = release.tag_name.replace(/^v/, "");
-      if (!/^\d+\.\d+\.\d+$/.test(remota)) throw new Error("A versão da release retornada pelo GitHub é inválida.");
-      setUpdateVersion(compararVersoes(remota, instalada) > 0 ? remota : null);
-      setUpdateCheckError(erroUpdater);
-    } catch (erro) {
+    } catch (err) {
       if (!isCancelled?.()) {
-        const fallback = erro instanceof Error ? erro.message : String(erro);
-        setUpdateCheckError(erroUpdater ? `${erroUpdater} · ${fallback}` : fallback);
+        setPendingUpdate(null);
+        setUpdateVersion(null);
+        const msg = err instanceof Error ? err.message : String(err);
+        setUpdateCheckError(msg);
       }
     } finally {
       if (!isCancelled?.()) setCheckingUpdate(false);
@@ -826,65 +872,24 @@ export default function App() {
     let ativo = true;
     carregarHistoricoChat().then((persistido) => {
       if (!ativo) return;
-      let local: ChatSession[] = [];
-      try {
-        const valor = JSON.parse(localStorage.getItem("agork.chats") ?? "[]");
-        if (Array.isArray(valor)) local = valor;
-      } catch { /* O histórico em disco continua disponível. */ }
-      const porId = new Map<string, ChatSession>();
-      for (const chat of [...persistido, ...local]) {
-        if (!chat || typeof chat.id !== "string" || !Array.isArray(chat.messages)) continue;
-        const anterior = porId.get(chat.id);
-        if (!anterior || Number(chat.updatedAt) >= Number(anterior.updatedAt)) {
-          porId.set(chat.id, { ...chat, messages: semImagensEmbutidas(chat.messages) });
-        }
-      }
-      const conversas = [...porId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+      const conversas = persistido.sort((a, b) => b.updatedAt - a.updatedAt);
       setChats(conversas);
       const selecionada = conversas.find((chat) => chat.id === chatAtualId) ?? conversas[0];
       setChatAtualId(selecionada?.id ?? null);
-      setMensagensChat(selecionada?.messages ?? []);
+      for (const chat of conversas) mensagensStore.hydrate(chaveChat(chat.id), chat.messages);
       setHistoricoChatCarregado(true);
     }).catch((failure) => {
       console.error("agork: não foi possível restaurar o histórico do disco", failure);
       setErro({ code: "history.load_failed", params: {}, message: "Não foi possível carregar o histórico de conversas salvo no disco." });
-      setHistoricoChatCarregado(true);
+      void carregarHistoricoLegado().then((legacy) => {
+        if (!ativo) return;
+        setChats(legacy);
+        setChatAtualId(legacy[0]?.id ?? null);
+        for (const chat of legacy) mensagensStore.hydrate(chaveChat(chat.id), chat.messages);
+      }).catch(() => {});
     });
     return () => { ativo = false; };
   }, []);
-
-  // O localStorage permanece como cache rápido; o histórico autoritativo fica em ~/.agork.
-  useEffect(() => {
-    if (!historicoChatCarregado) return;
-    if (temporizadorHistorico.current) clearTimeout(temporizadorHistorico.current);
-    temporizadorHistorico.current = setTimeout(() => {
-      const historico = chats.map((chat) => ({ ...chat, messages: semImagensEmbutidas(chat.messages) }));
-      try {
-        localStorage.setItem("agork.chats", JSON.stringify(historico));
-      } catch (falha) {
-        console.warn("agork: não foi possível atualizar o cache local do histórico", falha);
-      }
-      salvarHistoricoEmFila.current = salvarHistoricoEmFila.current
-        .catch(() => undefined)
-        .then(() => salvarHistoricoChat(historico))
-        .catch((failure) => {
-          console.error("agork: não foi possível salvar o histórico de conversas no disco", failure);
-          setErro({ code: "history.save_failed", params: {}, message: "Não foi possível salvar o histórico de conversas no disco." });
-        });
-    }, 1000);
-    return () => {
-      if (temporizadorHistorico.current) clearTimeout(temporizadorHistorico.current);
-    };
-  }, [chats, historicoChatCarregado]);
-
-  useEffect(() => {
-    if (!historicoChatCarregado || !chatAtualId) return;
-    const primeiraBruta = mensagensChat.find((mensagem) => mensagem.role === "user")?.text.trim() ?? "";
-    const primeiraMensagem = primeiraBruta.replace(/(?:^|\s)@[^\s]+/g, " ").replace(/\s+/g, " ").trim();
-    setChats((atual) => atual.map((chat) => chat.id === chatAtualId
-      ? { ...chat, title: (primeiraMensagem || primeiraBruta).slice(0, 52), messages: mensagensChat, updatedAt: Date.now() }
-      : chat));
-  }, [mensagensChat, chatAtualId, historicoChatCarregado]);
 
   const alternarPainel = (painel: PainelId) => {
     if (painelAberto === painel) {
@@ -898,32 +903,25 @@ export default function App() {
   const alternarMaximizado = () => setMaximizado((atual) => !atual);
 
   const fecharPainel = () => {
-    window.dispatchEvent(new Event("agork:thread-close"));
     setPainelAberto(null);
     setMaximizado(false);
-    setThreadSelecionadaId(null);
   };
+  const alternarPainelRef = useRef(alternarPainel);
+  alternarPainelRef.current = alternarPainel;
+  const alternarPainelEstavel = useCallback((painel: PainelId) => alternarPainelRef.current(painel), []);
+  const voltarAoChat = useCallback(() => setThreadSelecionadaId(null), []);
+  const abrirRevisao = useCallback(() => setPainelAberto("revisar"), []);
 
   useEffect(() => {
     const abrirThread = (event: Event) => {
       const threadId = (event as CustomEvent<string>).detail;
       if (!threadId) return;
       setThreadSelecionadaId(threadId);
-      setPainelAberto("thread");
       setMaximizado(false);
     };
-    const fecharThread = () => {
-      setThreadSelecionadaId(null);
-      setPainelAberto((atual) => {
-        if (atual === "thread") {
-          setMaximizado(false);
-          return null;
-        }
-        return atual;
-      });
-    };
+    const fecharThread = () => setThreadSelecionadaId(null);
     const atualizarStatusThread = (event: Event) => {
-      const { threadId, status } = (event as CustomEvent<{ threadId?: string; status?: "running" | "completed" | "idle" }>).detail ?? {};
+      const { threadId, status } = (event as CustomEvent<{ threadId?: string; status?: "running" | "completed" | "queued" | "idle" }>).detail ?? {};
       if (!threadId || !status) return;
       setThreadStatusPorId((atual) => {
         if (status === "idle") {
@@ -934,19 +932,10 @@ export default function App() {
         return { ...atual, [threadId]: status };
       });
     };
-    const limparPlano = (event: Event) => {
-      const detail = (event as CustomEvent<{ plan: string; stepApproval: boolean } | null>).detail;
-      if (detail === null) {
-        setPlanoPendente(null);
-        setApprovalIdPendente(null);
-      }
-    };
-    window.addEventListener("agork:approval-state", limparPlano);
     window.addEventListener("agork:thread-open", abrirThread);
     window.addEventListener("agork:thread-close", fecharThread);
     window.addEventListener("agork:thread-status", atualizarStatusThread);
     return () => {
-      window.removeEventListener("agork:approval-state", limparPlano);
       window.removeEventListener("agork:thread-open", abrirThread);
       window.removeEventListener("agork:thread-close", fecharThread);
       window.removeEventListener("agork:thread-status", atualizarStatusThread);
@@ -971,147 +960,11 @@ export default function App() {
     workflow: "Workflow",
     tasks: "Task list",
     git: "Git",
-    thread: "Thread",
-    split: "Painel dividido",
+    revisar: "Revisar",
+    ambiente: "Ambiente",
     agents: "Agentes e subagentes",
     tickets: "Tickets",
   };
-  const ladoPainel = painelAberto && painelAberto !== "thread" && painelAberto !== "tasks" && painelAberto !== "split" && painelAberto !== "agents" && painelAberto !== "tickets" ? preferencias.panelSides[painelAberto] : "right";
-
-  const painel = !skillEditor && painelAberto && (
-    <Box className={`workspace-side-panel${maximizado ? " workspace-side-panel--maximized" : ""}${painelAberto === "split" ? " workspace-side-panel--split-tabs" : ""}`} style={{ width: maximizado ? undefined : `min(${preferencias.panelWidth}px, 100%)` }}>
-      <PainelLateral
-        key={`${painelAberto}:${projetoAtual?.root ?? "sem-projeto"}`}
-        titulo={titulosPainel[painelAberto]}
-        ocultarCabecalho={painelAberto === "terminal" || painelAberto === "git" || painelAberto === "split" || painelAberto === "thread"}
-        onFechar={fecharPainel}
-        maximizado={maximizado}
-        onAlternarMaximizado={alternarMaximizado}
-      >
-        {painelAberto === "split" && (
-          <SplitWorkspaceView
-            renderComponent={(kind) => {
-              if (kind === "terminal") {
-                return <PainelTerminal ocultarBarra commandRequest={terminalCommandRequest} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} onCommandSent={(id) => setTerminalCommandRequest((current) => current?.id === id ? null : current)} />;
-              }
-              if (kind === "workflow") {
-                return <PainelWorkflow
-                  versao={versaoConfiguracoes}
-                  onEditAgent={editarAgenteWorkflow}
-                  activeRuns={execucoesAgentes}
-                  onOpenThread={(threadId) => {
-                    setWorkflowAtivo(false);
-                    setPainelAberto((atual) => (atual === "workflow" ? null : atual));
-                    const projetoDaThread = projetos.find((p) => (threadsPorProjeto[p.root] ?? []).some((t) => t.id === threadId)) ?? projetoAtual;
-                    if (projetoDaThread) void abrirThreadDoProjeto(projetoDaThread, threadId);
-                  }}
-                />;
-              }
-              if (kind === "tasks") {
-                return (
-                  <PainelTarefas
-                    tasks={quadroTarefas.tasks}
-                    aguardandoLiberacao={tarefasAguardandoLiberacao}
-                    onDeleteTasks={(ids) => {
-                      const remover = new Set(ids);
-                      setQuadroTarefas((atual) => ({ ...atual, tasks: atual.tasks.filter((item) => !remover.has(item.id)) }));
-                      setTarefaSelecionadaId((atual) => (atual && remover.has(atual) ? null : atual));
-                    }}
-                    onSelectTask={(task) => {
-                      setTarefaSelecionadaId(task.id);
-                    }}
-                    onLiberar={async () => {
-                      if (!approvalIdPendente) return;
-                      await decidirPlano(true, "", approvalIdPendente);
-                      setApprovalIdPendente(null);
-                      setTarefasAguardandoLiberacao(false);
-                    }}
-                  />
-                );
-              }
-              if (kind === "agents") {
-                return (
-                  <PainelAgentes
-                    runs={execucoesAgentes}
-                    tasks={quadroTarefas.tasks}
-                    onClearFinished={() => setExecucoesAgentes((atual) => atual.filter((item) => item.status === "running"))}
-                  />
-                );
-              }
-              if (kind === "git") {
-                return <PainelGit repoAlvo={repoDoPainel} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} />;
-              }
-              return null;
-            }}
-          />
-        )}
-        {painelAberto === "terminal" && <PainelTerminal commandRequest={terminalCommandRequest} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} onCommandSent={(id) => setTerminalCommandRequest((current) => current?.id === id ? null : current)} />}
-        {painelAberto === "workflow" && <PainelWorkflow
-                  versao={versaoConfiguracoes}
-                  onEditAgent={editarAgenteWorkflow}
-                  activeRuns={execucoesAgentes}
-                  onOpenThread={(threadId) => {
-                    setWorkflowAtivo(false);
-                    setPainelAberto((atual) => (atual === "workflow" ? null : atual));
-                    const projetoDaThread = projetos.find((p) => (threadsPorProjeto[p.root] ?? []).some((t) => t.id === threadId)) ?? projetoAtual;
-                    if (projetoDaThread) void abrirThreadDoProjeto(projetoDaThread, threadId);
-                  }}
-                />}
-        {painelAberto === "tasks" && <PainelTarefas tasks={quadroTarefas.tasks} aguardandoLiberacao={tarefasAguardandoLiberacao} onDeleteTasks={(ids) => {
-          const remover = new Set(ids);
-          setQuadroTarefas((atual) => ({
-            ...atual,
-            tasks: atual.tasks.filter((item) => !remover.has(item.id)),
-          }));
-          setTarefaSelecionadaId((atual) => (atual && remover.has(atual) ? null : atual));
-        }} onSelectTask={(task) => {
-          setTarefaSelecionadaId(task.id);
-        }} onLiberar={async () => {
-          if (!approvalIdPendente) return;
-          await decidirPlano(true, "", approvalIdPendente);
-          setApprovalIdPendente(null);
-          setTarefasAguardandoLiberacao(false);
-        }} />}
-        {painelAberto === "tickets" && <PainelTickets jira={jira} onComecar={projetoAtual ? (ticket) => {
-          setChatOnly(false);
-          setThreadSelecionadaId(null);
-          // Depois do render: o chat do projeto precisa estar montado para receber o texto.
-          window.setTimeout(() => window.dispatchEvent(new CustomEvent("agork:chat-prefill", {
-            detail: { prompt: `Vamos trabalhar no ticket ${ticket.key} do Jira: ${ticket.summary}\n${ticket.url}` },
-          })), 0);
-        } : undefined} />}
-        {painelAberto === "git" && <PainelGit repoAlvo={repoDoPainel} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} />}
-        {painelAberto === "agents" && (
-          <PainelAgentes
-            runs={execucoesAgentes}
-            tasks={quadroTarefas.tasks}
-            onClearFinished={() => setExecucoesAgentes((atual) => atual.filter((item) => item.status === "running"))}
-          />
-        )}
-        {painelAberto === "thread" && threadSelecionadaId && (() => {
-          const mensagensAtuais = chatOnly ? mensagensChat : mensagensProjeto;
-          const atualizarThread = (atualizar: SetStateAction<ChatMessage[]>) => {
-            const atualizarMensagens = chatOnly ? atualizarMensagensChat : atualizarMensagensProjeto;
-            atualizarMensagens((atuais) => {
-              const outrasMensagens = atuais.filter((message) => message.id !== threadSelecionadaId && message.threadId !== threadSelecionadaId);
-              const threadAtual = atuais.filter((message) => message.id === threadSelecionadaId || message.threadId === threadSelecionadaId);
-              const threadAtualizada = typeof atualizar === "function" ? atualizar(threadAtual) : atualizar;
-              return [...outrasMensagens, ...threadAtualizada];
-            });
-          };
-          return <ChatCentral key={`thread:${threadSelecionadaId}`} compact threadViewId={threadSelecionadaId} externalRunning={threadStatusPorId[threadSelecionadaId] === "running"} projetoAtual={chatOnly ? null : projetoAtual} chatOnly={chatOnly} messageStoreKey={chatOnly ? (chatAtualId ? `chat:${chatAtualId}` : null) : projetoAtual && historicoProjetoCarregado === projetoAtual.root ? `project:${projetoAtual.root}` : null} messages={mensagensAtuais} setMessages={atualizarThread} keepToolActivityInChat={preferencias.keepToolActivityInChat !== false} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} />;
-        })()}
-      </PainelLateral>
-      {!maximizado && (
-        <PanelResizeHandle
-          side={ladoPainel}
-          width={preferencias.panelWidth}
-          onResize={(width) => setPreferencias((atual) => ({ ...atual, panelWidth: width }))}
-        />
-      )}
-    </Box>
-  );
-
   // Arrastar o divisor muda a largura a cada pixel: a gravação fica agendada para não
   // disparar IPC e escrita em localStorage em cada movimento do mouse.
   useEffect(() => {
@@ -1141,7 +994,7 @@ export default function App() {
   }, [preferencias.theme, preferencias.appFont, preferencias.appFontSize, preferencias.terminalFont, preferencias.terminalFontSize, setColorScheme]);
 
   useEffect(() => {
-    if (!chatOnly || !painelAberto || painelAberto === "thread") return;
+    if (!chatOnly || !painelAberto) return;
     setPainelAberto(null);
     setMaximizado(false);
   }, [chatOnly, painelAberto]);
@@ -1161,23 +1014,81 @@ export default function App() {
       .catch((e) => setErro(e));
   }, []);
 
+  useEffect(() => {
+    void invoke("save_work_profiles", { profiles: loadProfiles(), onlyIfAbsent: true })
+      .catch(() => { /* A seção Profiles informa falhas de persistência. */ });
+  }, []);
+
+  useEffect(() => {
+    for (const project of projetos) {
+      if (hasProjectLocalSettings(project.root)) {
+        void saveProjectWorkProfile(project.root, getProjectLocalSettings(project.root).focus, true)
+          .catch(() => { /* O projeto pode estar indisponível. */ });
+      }
+      const legacy = getProjectLocalSettings(project.root).enabledAgentIds;
+      if (legacy === undefined) continue;
+      void invoke<string[] | null>("get_project_agent_selection", { projectRoot: project.root })
+        .then((saved) => saved === null
+          ? invoke("save_project_agent_selection", { projectRoot: project.root, agentIds: legacy, onlyIfAbsent: true })
+          : undefined)
+        .catch(() => { /* O projeto pode estar indisponível. */ });
+    }
+  }, [projetos]);
+
   const mensagensProjetoPorRootRef = useRef<Map<string, ChatMessage[]>>(new Map());
+  const timersHistoricoProjeto = useRef(new Map<string, number>());
   const chatAtualIdRef = useRef<string | null>(chatAtualId);
   chatAtualIdRef.current = chatAtualId;
-  const chatsRef = useRef(chats);
-  chatsRef.current = chats;
-  const mensagensChatRef = useRef(mensagensChat);
-  mensagensChatRef.current = mensagensChat;
-  const mensagensProjetoRef = useRef(mensagensProjeto);
-  mensagensProjetoRef.current = mensagensProjeto;
-  const sincronizarMensagensProjetoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const sincronizarMensagensChatTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const salvarMensagensProjetoTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
-  const sincronizarChatsTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const projetoAtualRef = useRef<ProjectInfo | null>(projetoAtual);
   projetoAtualRef.current = projetoAtual;
   const historicoProjetoCarregadoRef = useRef<string | null>(historicoProjetoCarregado);
   historicoProjetoCarregadoRef.current = historicoProjetoCarregado;
+
+  useEffect(() => {
+    const onPage = (event: Event) => {
+      const { key, messages } = (event as CustomEvent<{ key: string; messages: ChatMessage[] }>).detail;
+      if (key.startsWith("project:")) {
+        const root = key.slice(8);
+        mensagensProjetoPorRootRef.current.set(root, messages);
+        const threads = threadsDoHistorico(messages);
+        threadsPorProjetoRef.current = { ...threadsPorProjetoRef.current, [root]: threads };
+        setThreadsPorProjeto(threadsPorProjetoRef.current);
+        setMensagensPorProjeto(old => ({ ...old, [root]: messages }));
+      } else if (key.startsWith("chat:")) {
+        setChats(old => old.map(chat => chat.id === key.slice(5) ? { ...chat, messages } : chat));
+      }
+    };
+    window.addEventListener("agork:history-page", onPage);
+    return () => window.removeEventListener("agork:history-page", onPage);
+  }, []);
+
+  const carregarCompletoProjeto = useCallback(async (root: string) => {
+    const key = chaveProjeto(root);
+    if (!mensagensStore.has(key)) {
+      const messages = mensagensProjetoPorRootRef.current.get(root) ?? await carregarMensagensProjeto(root);
+      if (!mensagensStore.has(key)) mensagensStore.hydrate(key, messages);
+    }
+    await carregarHistoricoCompleto(key);
+  }, []);
+  const buscaHistoricoPendente = useRef<Promise<void> | null>(null);
+  const carregarHistoricoBusca = useCallback(() => {
+    if (buscaHistoricoPendente.current) return;
+    const request = Promise.all([
+      ...projetos.filter(project => project.kind !== "google-drive").map(project => carregarCompletoProjeto(project.root)),
+      ...chatsAtuaisRef.current.map(chat => carregarHistoricoCompleto(chaveChat(chat.id))),
+    ]).then(() => undefined);
+    buscaHistoricoPendente.current = request;
+    void request.catch(setErro).finally(() => { if (buscaHistoricoPendente.current === request) buscaHistoricoPendente.current = null; });
+  }, [projetos, carregarCompletoProjeto]);
+  const [relatorioCompleto, setRelatorioCompleto] = useState<string | null>(null);
+  useEffect(() => {
+    if (!reportArtifactProject) return;
+    let active = true;
+    const root = reportArtifactProject.root;
+    void carregarCompletoProjeto(root).then(() => { if (active) setRelatorioCompleto(root); })
+      .catch(error => { if (active) setErro(error); });
+    return () => { active = false; };
+  }, [reportArtifactProject, carregarCompletoProjeto]);
 
   useEffect(() => {
     const root = projetoAtual?.root;
@@ -1188,7 +1099,6 @@ export default function App() {
     }
     const emMemoria = mensagensProjetoPorRootRef.current.get(root);
     if (emMemoria) {
-      initializeChatMessages(`project:${root}`, emMemoria);
       setMensagensProjeto(emMemoria);
       setHistoricoProjetoCarregado(root);
       return;
@@ -1198,52 +1108,97 @@ export default function App() {
     carregarMensagensProjeto(root).then((messages) => {
       if (!ativo) return;
       mensagensProjetoPorRootRef.current.set(root, messages);
-      replaceChatMessages(`project:${root}`, messages);
       setMensagensProjeto(messages);
       setHistoricoProjetoCarregado(root);
     }).catch((failure) => {
       if (!ativo) return;
       console.error("agork: não foi possível restaurar o histórico do projeto", failure);
-      replaceChatMessages(`project:${root}`, []);
       setMensagensProjeto([]);
-      setHistoricoProjetoCarregado(root);
+      setHistoricoProjetoCarregado(null);
+      setErro({ code: "history.load_failed", params: {}, message: "Não foi possível carregar o histórico do projeto." });
     });
     return () => { ativo = false; };
   }, [projetoAtual?.root, projetoAtual?.kind]);
 
-  useEffect(() => {
-    const root = projetoAtual?.root;
-    if (!root || projetoAtual?.kind === "google-drive" || historicoProjetoCarregado !== root) return;
-    mensagensProjetoPorRootRef.current.set(root, mensagensProjeto);
-    const novasThreads: ProjectThreadItem[] = mensagensProjeto
-      .filter((msg) => msg.role === "user" && !msg.threadId && msg.id && msg.text.trim())
-      .map((msg) => ({
-        id: msg.id!,
-        title: gerarTituloThread(msg.text, msg.threadTitle),
-        status: msg.threadStatus === "done" ? ("done" as const) : ("in_progress" as const),
-      }))
-      .reverse();
-    setThreadsPorProjeto((atual) => {
-      const anteriores = atual[root] ?? [];
-      if (
-        anteriores.length === novasThreads.length
-        && anteriores.every((item, idx) => item.id === novasThreads[idx].id && item.title === novasThreads[idx].title && item.status === novasThreads[idx].status)
-      ) {
-        return atual;
-      }
-      return { ...atual, [root]: novasThreads };
-    });
-    const timer = window.setTimeout(() => {
-      setMensagensPorProjeto((atual) => ({ ...atual, [root]: mensagensProjeto }));
-      salvarMensagensProjeto(root, mensagensProjeto).catch((failure) => {
-        console.error("agork: não foi possível salvar o histórico do projeto", failure);
-        setErro({ code: "history.save_failed", params: {}, message: "Não foi possível salvar as mensagens do projeto neste dispositivo." });
-      });
+  const agendarHistoricoChat = useCallback(() => {
+    if (!historicoChatCarregadoRef.current || temporizadorHistorico.current) return;
+    temporizadorHistorico.current = setTimeout(() => {
+      temporizadorHistorico.current = null;
+      const historico = chatsAtuaisRef.current.map(chat => ({
+        ...chat, messages: semImagensEmbutidas(mensagensStore.has(chaveChat(chat.id)) ? mensagensStore.get(chaveChat(chat.id)) : chat.messages),
+      }));
+      salvarHistoricoEmFila.current = salvarHistoricoEmFila.current.catch(() => undefined)
+        .then(() => salvarHistoricoChat(historico)).catch(failure => {
+          console.error("agork: falha ao salvar chat", failure);
+          setErro(failure && typeof failure === "object" && "code" in failure && failure.code === "messages_db.conflict"
+            ? failure
+            : { code: "history.save_failed", params: {}, message: "Não foi possível salvar o histórico de conversas no disco." });
+        });
     }, 1000);
-    return () => {
-      window.clearTimeout(timer);
+  }, []);
+  useEffect(() => {
+    if (historicoChatCarregado) agendarHistoricoChat();
+  }, [chats, historicoChatCarregado, agendarHistoricoChat]);
+  useEffect(() => () => {
+    if (temporizadorHistorico.current) clearTimeout(temporizadorHistorico.current);
+  }, []);
+
+  // A persistência e os resumos observam o store sem renderizar o App a cada trecho.
+  useEffect(() => {
+    const timersBusca = new Map<string, ReturnType<typeof setTimeout>>();
+    const timerBusca = (key: string, action: () => void) => {
+      const old = timersBusca.get(key);
+      if (old) clearTimeout(old);
+      timersBusca.set(key, setTimeout(() => { timersBusca.delete(key); action(); }, 1200));
     };
-  }, [mensagensProjeto, projetoAtual?.root, projetoAtual?.kind, historicoProjetoCarregado]);
+    const unsubscribe = mensagensStore.subscribeAll((key, atuais, anteriores) => {
+      if (key.startsWith("project:")) {
+        const root = key.slice(8);
+        mensagensProjetoPorRootRef.current.set(root, atuais);
+        if (mudaramMetadadosThreads(anteriores, atuais)) {
+          const threads = threadsDoHistorico(atuais);
+          const old = threadsPorProjetoRef.current[root] ?? [];
+          if (old.length !== threads.length || !old.every((item, i) =>
+            item.id === threads[i].id && item.title === threads[i].title && item.status === threads[i].status
+            && item.estado === threads[i].estado && item.motivo === threads[i].motivo)) {
+            const next = { ...threadsPorProjetoRef.current, [root]: threads };
+            threadsPorProjetoRef.current = next;
+            setThreadsPorProjeto(next);
+            setMensagensPorProjeto(old => ({ ...old, [root]: atuais }));
+          }
+        }
+        if (!timersHistoricoProjeto.current.has(root)) {
+          const timer = window.setTimeout(() => {
+            timersHistoricoProjeto.current.delete(root);
+            void salvarMensagensProjeto(root, mensagensStore.get(key)).catch(failure => {
+              console.error("agork: falha ao salvar histórico", failure);
+              setErro(failure && typeof failure === "object" && "code" in failure && failure.code === "messages_db.conflict"
+                ? failure
+                : { code: "history.save_failed", params: {}, message: "Não foi possível salvar o histórico do projeto neste dispositivo." });
+            });
+          }, 1000);
+          timersHistoricoProjeto.current.set(root, timer);
+        }
+        timerBusca(key, () => setMensagensPorProjeto(old => ({ ...old, [root]: mensagensStore.get(key) })));
+      } else if (key.startsWith("chat:")) {
+        const id = key.slice(5);
+        agendarHistoricoChat();
+        const first = atuais.find(m => m.role === "user")?.text.trim() ?? "";
+        const title = (first.replace(/(?:^|\s)@[^\s]+/g, " ").replace(/\s+/g, " ").trim() || first).slice(0, 52);
+        const chat = chatsAtuaisRef.current.find(item => item.id === id);
+        if (chat && !temPaginaAnterior(key) && chat.title !== title) {
+          setChats(old => old.map(item => item.id === id ? { ...item, title } : item));
+        }
+        timerBusca(key, () => {
+          const first = mensagensStore.get(key).find(m => m.role === "user")?.text.trim() ?? "";
+          const title = (first.replace(/(?:^|\s)@[^\s]+/g, " ").replace(/\s+/g, " ").trim() || first).slice(0, 52);
+          setChats(old => old.map(chat => chat.id === id
+            ? { ...chat, title: temPaginaAnterior(key) ? chat.title : title, messages: mensagensStore.get(key), updatedAt: Date.now() } : chat));
+        });
+      }
+    });
+    return () => { unsubscribe(); for (const timer of timersBusca.values()) clearTimeout(timer); };
+  }, [agendarHistoricoChat]);
 
   useEffect(() => {
     const projetosParaCarregar = projetos.filter(
@@ -1256,20 +1211,17 @@ export default function App() {
     let ativo = true;
     void Promise.all(
       projetosParaCarregar.map(async (projeto) => {
-        const msgs = await carregarMensagensProjeto(projeto.root).catch(() => []);
+        const msgs = await carregarMensagensProjeto(projeto.root).catch((failure) => {
+          console.error("agork: não foi possível carregar o histórico do projeto", failure);
+          return null;
+        });
+        if (!msgs) return null;
         mensagensProjetoPorRootRef.current.set(projeto.root, msgs);
-        initializeChatMessages(`project:${projeto.root}`, msgs);
-        const threads: ProjectThreadItem[] = msgs
-          .filter((msg) => msg.role === "user" && !msg.threadId && msg.id && msg.text.trim())
-          .map((msg) => ({
-            id: msg.id!,
-            title: gerarTituloThread(msg.text, msg.threadTitle),
-            status: msg.threadStatus === "done" ? ("done" as const) : ("in_progress" as const),
-          }))
-          .reverse();
+        const threads = threadsDoHistorico(msgs);
         return [projeto.root, threads, msgs] as const;
       }),
-    ).then((pares) => {
+    ).then((resultados) => {
+      const pares = resultados.filter((item): item is NonNullable<typeof item> => item !== null);
       if (!ativo || pares.length === 0) return;
       setThreadsPorProjeto((atual) => {
         const proximo = { ...atual };
@@ -1300,90 +1252,38 @@ export default function App() {
       );
       return;
     }
-    void carregarMensagensProjeto(projeto.root)
-      .then((msgs) => {
+    void carregarCompletoProjeto(projeto.root)
+      .then(() => {
+        const msgs = mensagensStore.get(chaveProjeto(projeto.root));
         const atualizadas = msgs.map((msg) => (msg.id === threadId ? { ...msg, threadTitle: limpo } : msg));
+        mensagensStore.hydrate(chaveProjeto(projeto.root), atualizadas);
         mensagensProjetoPorRootRef.current.set(projeto.root, atualizadas);
         setMensagensPorProjeto((atual) => ({ ...atual, [projeto.root]: atualizadas }));
         setThreadsPorProjeto((atual) => ({
           ...atual,
-          [projeto.root]: atualizadas
-            .filter((msg) => msg.role === "user" && !msg.threadId && msg.id && msg.text.trim())
-            .map((msg) => ({
-              id: msg.id!,
-              title: gerarTituloThread(msg.text, msg.threadTitle),
-              status: msg.threadStatus === "done" ? ("done" as const) : ("in_progress" as const),
-            }))
-            .reverse(),
+          [projeto.root]: threadsDoHistorico(atualizadas),
         }));
         return salvarMensagensProjeto(projeto.root, atualizadas);
       })
       .catch(() => {});
   };
 
-  const atualizarMensagensProjeto = useCallback<Dispatch<SetStateAction<ChatMessage[]>>>((update) => {
-    const root = projetoAtualRef.current?.root;
-    if (!root || projetoAtualRef.current?.kind === "google-drive" || historicoProjetoCarregadoRef.current !== root) return;
-    const key = `project:${root}`;
-    initializeChatMessages(key, mensagensProjetoPorRootRef.current.get(root) ?? mensagensProjetoRef.current);
-    const proximo = updateChatMessages(key, update);
-    mensagensProjetoPorRootRef.current.set(root, proximo);
-    if (sincronizarMensagensProjetoTimer.current) clearTimeout(sincronizarMensagensProjetoTimer.current);
-    sincronizarMensagensProjetoTimer.current = setTimeout(() => {
-      sincronizarMensagensProjetoTimer.current = null;
-      const latest = getChatMessages(key);
-      if (projetoAtualRef.current?.root === root) {
-        setMensagensProjeto(latest);
-      } else {
-        void salvarMensagensProjeto(root, latest).catch(() => {});
-      }
-    }, 1000);
-  }, []);
-
-  const atualizarMensagensChat = useCallback<Dispatch<SetStateAction<ChatMessage[]>>>((update) => {
-    const id = chatAtualIdRef.current;
-    if (!id) return;
-    const key = `chat:${id}`;
-    const chat = chatsRef.current.find((item) => item.id === id);
-    initializeChatMessages(key, mensagensChatRef.current.length ? mensagensChatRef.current : chat?.messages ?? []);
-    updateChatMessages(key, update);
-    if (sincronizarMensagensChatTimer.current) clearTimeout(sincronizarMensagensChatTimer.current);
-    sincronizarMensagensChatTimer.current = setTimeout(() => {
-      sincronizarMensagensChatTimer.current = null;
-      const latest = getChatMessages(key);
-      if (chatAtualIdRef.current === id) setMensagensChat(latest);
-      setChats((current) => current.map((item) => item.id === id
-        ? { ...item, messages: latest, updatedAt: Date.now() }
-        : item));
-    }, 1000);
-  }, []);
+  const atualizarMensagensProjeto: Dispatch<SetStateAction<ChatMessage[]>> = (update) => {
+    if (!projetoAtual || projetoAtual.kind === "google-drive" || historicoProjetoCarregado !== projetoAtual.root) return;
+    const root = projetoAtual.root;
+    setMensagensProjeto((atuais) => {
+      const proximo = typeof update === "function" ? update(atuais) : update;
+      mensagensProjetoPorRootRef.current.set(root, proximo);
+      return proximo;
+    });
+  };
 
   const atualizarMensagensDeOrigem = (
     origin: { chatOnly: boolean; projectRoot: string | null; chatId: string | null },
     update: SetStateAction<ChatMessage[]>,
   ) => {
     if (origin.chatOnly) {
-      if (origin.chatId && origin.chatId === chatAtualIdRef.current) {
-        atualizarMensagensChat(update);
-      } else if (origin.chatId) {
-        const id = origin.chatId;
-        const chat = chatsRef.current.find((item) => item.id === id);
-        if (!chat) return;
-        const key = `chat:${id}`;
-        initializeChatMessages(key, chat.messages);
-        updateChatMessages(key, update);
-        const existing = sincronizarChatsTimers.current.get(id);
-        if (existing) clearTimeout(existing);
-        sincronizarChatsTimers.current.set(id, setTimeout(() => {
-          sincronizarChatsTimers.current.delete(id);
-          const latest = getChatMessages(key);
-          setChats((atual) => atual.map((item) => item.id === id
-            ? { ...item, messages: latest, updatedAt: Date.now() }
-            : item));
-        }, 1000));
-      } else {
-        atualizarMensagensChat(update);
-      }
+      mensagensStore.set(chaveChat(origin.chatId), update);
       return;
     }
     const root = origin.projectRoot;
@@ -1392,22 +1292,22 @@ export default function App() {
       return;
     }
     if (projetoAtualRef.current?.root === root && historicoProjetoCarregadoRef.current === root) {
-      atualizarMensagensProjeto(update);
+      setMensagensProjeto((atuais) => {
+        const proximo = typeof update === "function" ? update(atuais) : update;
+        mensagensProjetoPorRootRef.current.set(root, proximo);
+        return proximo;
+      });
       return;
     }
-    const key = `project:${root}`;
-    initializeChatMessages(key, mensagensProjetoPorRootRef.current.get(root) ?? []);
-    const proximo = updateChatMessages(key, update);
+    const atuais = mensagensProjetoPorRootRef.current.get(root) ?? [];
+    const proximo = typeof update === "function" ? update(atuais) : update;
+    mensagensStore.set(chaveProjeto(root), proximo);
     mensagensProjetoPorRootRef.current.set(root, proximo);
-    const existing = salvarMensagensProjetoTimers.current.get(root);
-    if (existing) clearTimeout(existing);
-    salvarMensagensProjetoTimers.current.set(root, setTimeout(() => {
-      salvarMensagensProjetoTimers.current.delete(root);
-      void salvarMensagensProjeto(root, getChatMessages(key)).catch(() => {});
-    }, 1000));
+
   };
 
   const abrir = async (projeto: ProjectInfo) => {
+    if (projetoAtualRef.current?.root !== projeto.root) setThreadSelecionadaId(null);
     if (projeto.kind === "google-drive") {
       await ativarProjeto(projeto);
       setPainelAberto(null);
@@ -1425,6 +1325,23 @@ export default function App() {
       setErro(e);
     }
   };
+
+  useEffect(() => {
+    const suggest = (event: Event) => {
+      const root = (event as CustomEvent<{ projectRoot: string }>).detail?.projectRoot;
+      const project = projetos.find(p => p.root === root);
+      if (!project) return;
+      fecharSettings();
+      setInboxAtivo(false); setWorkflowAtivo(false); setSkillsAtivo(false); setSkillEditor(null);
+      void abrir(project).then(() => {
+        window.setTimeout(() => window.dispatchEvent(new CustomEvent("agork:chat-prefill", { detail: {
+          prompt: "Leia os workflows de CI em .github/workflows deste projeto e proponha um agork.quality.json equivalente, versão 1. Inclua comandos, momentos, obrigatoriedade e caminhos. Mostre o JSON proposto e um diff para revisão. Não grave arquivos nem execute comandos. Vou revisar e colar a proposta nas configurações.",
+        } })), 200);
+      });
+    };
+    window.addEventListener("agork:quality-suggest", suggest);
+    return () => window.removeEventListener("agork:quality-suggest", suggest);
+  }, [projetos, fecharSettings]);
 
   const aoCriar = async (projeto: ProjectInfo) => {
     await ativarProjeto(projeto);
@@ -1448,6 +1365,33 @@ export default function App() {
     abrirNovo();
   };
 
+  const decisoesInboxEmAndamento = useRef(new Set<string>());
+  const decidirItemInbox = async (item: InboxItem, approved: boolean, feedback: string, steps?: PlannedStep[]) => {
+    if (item.status !== "pending" || decisoesInboxEmAndamento.current.has(item.id)) return;
+    decisoesInboxEmAndamento.current.add(item.id);
+    try {
+      if (item.kind === "workflow-approval" && item.approvalId) {
+        await decidirPlano(approved, feedback, item.approvalId, item.runId);
+        concluirAprovacao(item.approvalId);
+      } else if (item.kind === "step-plan") {
+        const projeto = projetosRef.current.find((p) => p.root === item.projectRoot);
+        if (!projeto) throw new Error("Projeto do plano não encontrado.");
+        await abrir(projeto);
+        if (!publicarDecisaoPassos({ item, approved, feedback, steps })) return;
+      } else {
+        return;
+      }
+      setInboxItems((atual) => atual.map((entry) => entry.id === item.id
+        ? { ...entry, status: approved ? "approved" : "rejected", read: true, feedback: feedback || undefined, steps: steps ?? entry.steps, updatedAt: Date.now() }
+        : entry));
+      setInboxAtivo(false);
+    } catch (error) {
+      setErro(error);
+    } finally {
+      decisoesInboxEmAndamento.current.delete(item.id);
+    }
+  };
+
   const editarConfiguracaoProjeto = (projeto: ProjectInfo) => {
     setProjetoParaEditar(projeto);
     abrirNovo();
@@ -1457,20 +1401,21 @@ export default function App() {
     const chat: ChatSession = { id: crypto.randomUUID(), title: "", messages: [], updatedAt: Date.now() };
     setChats((atual) => [chat, ...atual]);
     setChatAtualId(chat.id);
-    setMensagensChat([]);
+    mensagensStore.set(chaveChat(chat.id), []);
     setChatOnly(true);
     setErro(null);
   };
 
   const mudarModoChat = (ativo: boolean) => {
     setSkillEditor(null);
+    setThreadSelecionadaId(null);
     setChatOnly(ativo);
     if (!ativo) return;
     if (chatAtualId && chats.some((chat) => chat.id === chatAtualId)) return;
     const maisRecente = chats[0];
     if (maisRecente) {
       setChatAtualId(maisRecente.id);
-      setMensagensChat(maisRecente.messages);
+      if (!mensagensStore.has(chaveChat(maisRecente.id))) mensagensStore.set(chaveChat(maisRecente.id), maisRecente.messages);
     } else {
       criarChat();
     }
@@ -1483,12 +1428,13 @@ export default function App() {
       setChatOnly(false);
     }
     setThreadSelecionadaId(threadId);
-    setPainelAberto("thread");
+    setMaximizado(false);
   };
 
   const abrirChat = (chat: ChatSession) => {
+    setThreadSelecionadaId(null);
     setChatAtualId(chat.id);
-    setMensagensChat(chat.messages);
+    if (!mensagensStore.has(chaveChat(chat.id))) mensagensStore.set(chaveChat(chat.id), chat.messages);
     setChatOnly(true);
     setErro(null);
   };
@@ -1496,10 +1442,11 @@ export default function App() {
   const excluirChat = (chat: ChatSession) => {
     const restantes = chats.filter((item) => item.id !== chat.id);
     setChats(restantes);
+    mensagensStore.delete(chaveChat(chat.id));
     if (chatAtualId !== chat.id) return;
     const proximo = restantes[0];
     setChatAtualId(proximo?.id ?? null);
-    setMensagensChat(proximo?.messages ?? []);
+    if (proximo && !mensagensStore.has(chaveChat(proximo.id))) mensagensStore.set(chaveChat(proximo.id), proximo.messages);
     if (!proximo) criarChat();
   };
 
@@ -1526,13 +1473,13 @@ export default function App() {
     carregarSkills();
     // Instala a cópia embutida (offline) e depois busca a versão mais recente das skills padrão.
     void sincronizarSkillsPadrao(false)
-      .catch(() => undefined)
+      .catch(() => { setSkillsSyncWarning(true); })
       .then(() => {
         carregarSkills();
         return sincronizarSkillsPadrao(true);
       })
-      .then(carregarSkills)
-      .catch(() => undefined);
+      .then(() => { setSkillsSyncWarning(false); carregarSkills(); })
+      .catch(() => { setSkillsSyncWarning(true); carregarSkills(); });
     window.addEventListener("agork:skills-updated", carregarSkills);
     return () => window.removeEventListener("agork:skills-updated", carregarSkills);
   }, []);
@@ -1586,6 +1533,54 @@ export default function App() {
     return () => { canceled = true; };
   }, [projetoAtual?.root]);
 
+  const spotlightHandlersRef = useRef({
+    abrirProjeto: (projeto: ProjectInfo) => {
+      setSkillEditor(null);
+      setThreadSelecionadaId(null);
+      void abrir(projeto);
+    },
+    abrirThread: (projeto: ProjectInfo, threadId: string) => {
+      setSkillEditor(null);
+      void abrirThreadDoProjeto(projeto, threadId);
+    },
+    abrirChat: (chat: ChatSession) => {
+      setSkillEditor(null);
+      abrirChat(chat);
+    },
+    abrirSkill: (skill: SkillInfo) => {
+      if (skill.path) editarSkill({ path: skill.path, name: skill.name });
+    },
+  });
+  spotlightHandlersRef.current = {
+    abrirProjeto: (projeto: ProjectInfo) => {
+      setSkillEditor(null);
+      setThreadSelecionadaId(null);
+      void abrir(projeto);
+    },
+    abrirThread: (projeto: ProjectInfo, threadId: string) => {
+      setSkillEditor(null);
+      void abrirThreadDoProjeto(projeto, threadId);
+    },
+    abrirChat: (chat: ChatSession) => {
+      setSkillEditor(null);
+      abrirChat(chat);
+    },
+    abrirSkill: (skill: SkillInfo) => {
+      if (skill.path) editarSkill({ path: skill.path, name: skill.name });
+    },
+  };
+  const onSpotlightAbrirProjeto = useCallback((projeto: ProjectInfo) => {
+    spotlightHandlersRef.current.abrirProjeto(projeto);
+  }, []);
+  const onSpotlightAbrirThread = useCallback((projeto: ProjectInfo, threadId: string) => {
+    spotlightHandlersRef.current.abrirThread(projeto, threadId);
+  }, []);
+  const onSpotlightAbrirChat = useCallback((chat: ChatSession) => {
+    spotlightHandlersRef.current.abrirChat(chat);
+  }, []);
+  const onSpotlightAbrirSkill = useCallback((skill: SkillInfo) => {
+    spotlightHandlersRef.current.abrirSkill(skill);
+  }, []);
   const repositorios = useRepositorios(
     projetoAtual,
     Object.entries(threadStatusPorId).filter(([, status]) => status === "running").map(([id]) => id).join(),
@@ -1594,12 +1589,12 @@ export default function App() {
     () => reposDaConversa(
       // Continua valendo com o painel Git aberto a partir da conversa.
       threadSelecionadaId
-        ? mensagensProjeto.filter((message) => message.id === threadSelecionadaId || message.threadId === threadSelecionadaId)
+        ? (mensagensPorProjeto[projetoAtual?.root ?? ""] ?? []).filter((message) => message.id === threadSelecionadaId || message.threadId === threadSelecionadaId)
         : [],
       repositorios,
       projetoAtual?.root ?? "",
     ),
-    [threadSelecionadaId, mensagensProjeto, repositorios, projetoAtual?.root],
+    [threadSelecionadaId, mensagensPorProjeto, repositorios, projetoAtual?.root],
   );
 
   // Sair de qualquer tela cheia antes de navegar pela coluna lateral.
@@ -1608,6 +1603,8 @@ export default function App() {
     setInboxAtivo(false);
     setWorkflowAtivo(false);
     setSkillsAtivo(false);
+    setSkillEditor(null);
+    setReportArtifactProject(null);
   };
   const linux = plataforma() === "linux";
   const colunaEsquerda = sidebarAberta && preferencias.sidebarSide === "left";
@@ -1621,15 +1618,215 @@ export default function App() {
     : plataforma() === "macos"
       ? colunaEsquerda ? 0 : sidebarAberta ? 88 : 120
       : sidebarAberta ? 0 : 44;
+  const quality = useQualityOverview(projetos.map((p) => p.root));
+  const [qualityGateId, setQualityGateId] = useState<string | null>(null);
+  const qualityNotified = useRef<{ key: string; ids: Set<string> } | null>(null);
+  useEffect(() => {
+    if (!quality.loaded) return;
+    const candidates = acoesDeQualidade(quality.results).filter((g) =>
+      !(threadsPorProjeto[g.projectRoot] ?? []).some((t) => t.id === g.threadId && ["done", "completed"].includes(t.status ?? "")));
+    const byThread = new Map<string, typeof candidates[number]>();
+    for (const gate of candidates) byThread.set(JSON.stringify([gate.projectRoot, gate.threadId]), gate);
+    const ids = new Set([...byThread.values()].map((g) => g.fixGateId ?? g.id));
+    const previous = qualityNotified.current;
+    if (previous?.key === quality.key && !document.hasFocus()) {
+      for (const gate of byThread.values()) {
+        if (previous.ids.has(gate.fixGateId ?? gate.id)) continue;
+        const current = quality.results.find((g) => g.id === gate.fixGateId) ?? gate;
+        const check = current.checks.find((c) => ["failed", "timed_out"].includes(c.status));
+        const thread = (threadsPorProjeto[gate.projectRoot] ?? []).find((t) => t.id === gate.threadId);
+        void invoke("send_os_notification", {
+          title: traduzir(preferencias.language, "Agork · Quality Gate"),
+          body: traduzir(preferencias.language, "{check} falhou em {thread}", {
+            check: traduzir(preferencias.language, qualityCheckName(check?.kind ?? "")), thread: thread?.title ?? gate.threadId ?? "",
+          }),
+        }).catch(() => {});
+      }
+    }
+    qualityNotified.current = { key: quality.key, ids };
+    setInboxItems((items) => {
+      let changed = false;
+      const next = items.map((item) => {
+        if (item.kind !== "quality-gate") return item;
+        const candidate = byThread.get(JSON.stringify([item.projectRoot, item.threadId]));
+        if (!candidate && item.status === "pending") {
+          changed = true;
+          return { ...item, status: "completed" as const, read: true, updatedAt: Date.now() };
+        }
+        return item;
+      });
+      for (const gate of byThread.values()) {
+        const id = gate.fixGateId ?? gate.id;
+        const current = quality.results.find((g) => g.id === id) ?? gate;
+        const check = current.checks.find((c) => ["failed", "timed_out"].includes(c.status));
+        const project = projetos.find((p) => p.root === gate.projectRoot);
+        if (!project || !gate.threadId) continue;
+        const index = next.findIndex((i) => i.kind === "quality-gate" && i.projectRoot === gate.projectRoot && i.threadId === gate.threadId);
+        if (index >= 0 && next[index].gateId === id) continue;
+        const now = Date.now();
+        const entry: InboxItem = {
+          id: index >= 0 ? next[index].id : gerarProximoInboxId(), kind: "quality-gate", status: "pending", read: false,
+          title: traduzir(preferencias.language, "Falha no Quality Gate"),
+          summary: traduzir(preferencias.language, qualityCheckName(check?.kind ?? "")),
+          body: current.firstError?.slice(0, 3000) ?? "", projectRoot: gate.projectRoot,
+          projectName: project.appearance?.displayName || project.name, threadId: gate.threadId, gateId: id,
+          createdAt: index >= 0 ? next[index].createdAt : now, updatedAt: now,
+        };
+        if (index >= 0) next[index] = entry; else next.unshift(entry);
+        changed = true;
+      }
+      return changed ? next : items;
+    });
+  }, [quality.results, quality.loaded, quality.key, threadsPorProjeto, projetos, preferencias.language]);
+
+  const abrirRepositorio = (path: string) => {
+    sairDasTelas();
+    setChatOnly(false);
+    setRepoDoPainel((atual) => ({ path, seq: (atual?.seq ?? 0) + 1 }));
+    setPainelAberto("git");
+    setMaximizado(false);
+  };
+
+  const ladoPainel = painelAberto === "terminal" || painelAberto === "workflow" || painelAberto === "git" ? preferencias.panelSides[painelAberto] : "right";
+
+  // Cada pasta tem seus terminais, que continuam rodando com o painel escondido.
+  const raizDoTerminal = projetoAtual?.root ?? null;
+  const worktreeDoTerminal = raizDoTerminal && threadNaTela ? obterWorktreeThread(raizDoTerminal, threadNaTela)?.path ?? null : null;
+  const chaveDoTerminal = JSON.stringify([raizDoTerminal, worktreeDoTerminal]);
+  const terminalVisivel = painelAberto === "terminal" && !skillEditor;
+  const [terminais, setTerminais] = useState<{ chave: string; worktree: string | null }[]>([]);
+  useEffect(() => {
+    if (!terminalVisivel) return;
+    setTerminais((atual) => atual.some((item) => item.chave === chaveDoTerminal) ? atual : [...atual, { chave: chaveDoTerminal, worktree: worktreeDoTerminal }]);
+  }, [terminalVisivel, chaveDoTerminal, worktreeDoTerminal]);
+
+  const larguraDoPainel = painelAberto === "revisar" ? preferencias.reviewPanelWidth : preferencias.panelWidth;
+  const alcaDoPainel = !maximizado && (
+    <PanelResizeHandle
+      side={ladoPainel}
+      width={larguraDoPainel}
+      onResize={(width) => setPreferencias((atual) => ({ ...atual, [painelAberto === "revisar" ? "reviewPanelWidth" : "panelWidth"]: width }))}
+    />
+  );
+  const classeDoPainel = `workspace-side-panel${maximizado ? " workspace-side-panel--maximized" : ""}`;
+  const estiloDoPainel = { width: maximizado ? undefined : `min(${larguraDoPainel}px, 100%)` };
+
+  const painelDoTerminal = terminais.length > 0 && (
+    <Box className={classeDoPainel} style={{ ...estiloDoPainel, display: terminalVisivel ? undefined : "none" }}>
+      {terminais.map(({ chave, worktree }) => {
+        const visivel = terminalVisivel && chave === chaveDoTerminal;
+        return (
+          <Box key={chave} h="100%" style={{ display: visivel ? undefined : "none" }}>
+            <PainelTerminal
+              visivel={visivel}
+              worktreePath={worktree}
+              commandRequest={visivel ? terminalCommandRequest : null}
+              maximizado={maximizado}
+              onAlternarMaximizado={alternarMaximizado}
+              onFechar={fecharPainel}
+              onEncerrar={() => { fecharPainel(); setTerminais((atual) => atual.filter((item) => item.chave !== chave)); }}
+              onCommandSent={(id) => setTerminalCommandRequest((current) => current?.id === id ? null : current)}
+            />
+          </Box>
+        );
+      })}
+      {alcaDoPainel}
+    </Box>
+  );
+
+  const painel = !skillEditor && painelAberto && painelAberto !== "terminal" && (
+    <Box className={classeDoPainel} style={estiloDoPainel}>
+      <PainelLateral
+        key={`${painelAberto}:${projetoAtual?.root ?? "sem-projeto"}`}
+        titulo={titulosPainel[painelAberto]}
+        ocultarCabecalho={painelAberto === "git"}
+        onFechar={fecharPainel}
+        maximizado={maximizado}
+        onAlternarMaximizado={alternarMaximizado}
+      >
+        {painelAberto === "revisar" && projetoAtual && threadNaTela && (
+          <PainelRevisar key={threadNaTela} projectRoot={projetoAtual.root} messageKey={chaveProjeto(projetoAtual.root)} threadId={threadNaTela} />
+        )}
+        {painelAberto === "ambiente" && projetoAtual && (
+          <PainelAmbiente
+            projectRoot={projetoAtual.root}
+            repositorios={repositorios}
+            reposDaConversa={reposUsados}
+            onAbrirRepositorio={abrirRepositorio}
+            jira={jira}
+            onAbrirTickets={() => alternarPainel("tickets")}
+            onAbrirModulos={() => { setInboxAtivo(false); if (!skillsAtivo) void abrirSkills(); }}
+          />
+        )}
+        {painelAberto === "workflow" && <PainelWorkflow
+                  versao={versaoConfiguracoes}
+                  onEditAgent={editarAgenteWorkflow}
+                  activeRuns={execucoesAgentes}
+                  onOpenThread={(threadId) => {
+                    setWorkflowAtivo(false);
+                    setPainelAberto((atual) => (atual === "workflow" ? null : atual));
+                    const projetoDaThread = projetos.find((p) => (threadsPorProjeto[p.root] ?? []).some((t) => t.id === threadId)) ?? projetoAtual;
+                    if (projetoDaThread) void abrirThreadDoProjeto(projetoDaThread, threadId);
+                  }}
+                />}
+        {painelAberto === "tasks" && <PainelTarefas tasks={quadroTarefas.tasks} aguardandoLiberacao={tarefasAguardandoLiberacao} onDeleteTasks={(ids) => {
+          const remover = new Set(ids);
+          excluirTarefas(ids);
+          setTarefaSelecionadaId((atual) => (atual && remover.has(atual) ? null : atual));
+        }} onSelectTask={(task) => {
+          setTarefaSelecionadaId(task.id);
+        }} onLiberar={async () => {
+          if (!liberacaoTarefas) return;
+          await decidirPlano(true, "", liberacaoTarefas.approvalId, liberacaoTarefas.runId);
+          concluirAprovacao(liberacaoTarefas.approvalId);
+        }} />}
+        {painelAberto === "tickets" && <PainelTickets jira={jira} onComecar={projetoAtual ? (ticket) => {
+          setChatOnly(false);
+          setThreadSelecionadaId(null);
+          // Depois do render: o chat do projeto precisa estar montado para receber o texto.
+          window.setTimeout(() => window.dispatchEvent(new CustomEvent("agork:chat-prefill", {
+            detail: { prompt: `Vamos trabalhar no ticket ${ticket.key} do Jira: ${ticket.summary}\n${ticket.url}` },
+          })), 0);
+        } : undefined} />}
+        {painelAberto === "git" && <PainelGit repoAlvo={repoDoPainel} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} initialRepo={gitInitialRepo} />}
+        {painelAberto === "agents" && (
+          <PainelAgentes
+            runs={execucoesAgentes}
+            tasks={quadroTarefas.tasks}
+            onClearFinished={() => setExecucoesAgentes((atual) => atual.filter((item) => item.status === "running"))}
+          />
+        )}
+      </PainelLateral>
+      {alcaDoPainel}
+    </Box>
+  );
+
+  const raizDosBotoes = !chatOnly && projetoAtual && projetoAtual.kind !== "google-drive" ? projetoAtual.root : null;
+  const botoesDoChat = useMemo(() => raizDosBotoes && (
+    <BotoesDoPainel projectRoot={raizDosBotoes} messageKey={chaveProjeto(raizDosBotoes)} threadId={null} aberto={painelAberto} onAlternar={alternarPainelEstavel} />
+  ), [raizDosBotoes, painelAberto, alternarPainelEstavel]);
+  const botoesDaThread = useMemo(() => raizDosBotoes && threadNaTela && (
+    <BotoesDoPainel projectRoot={raizDosBotoes} messageKey={chaveProjeto(raizDosBotoes)} threadId={threadNaTela} aberto={painelAberto} onAlternar={alternarPainelEstavel} />
+  ), [raizDosBotoes, threadNaTela, painelAberto, alternarPainelEstavel]);
+
   const propsSidebar = {
     projetos,
+    qualityResults: quality.results,
+    onOpenQuality: setQualityGateId,
     chats,
     chatAtualId,
     projetoAtual,
     threadsPorProjeto,
+    reportArtifactProjectRoot: reportArtifactProject?.root ?? null,
+    onAbrirReportArtifact: (projeto: ProjectInfo) => {
+      sairDasTelas();
+      setSkillEditor(null);
+      setReportArtifactProject(projeto);
+      void abrir(projeto);
+    },
     showCompletedThreads: preferencias.showCompletedThreadsInSidebar,
     threadStatusPorId,
-    threadSelecionadaId: painelAberto === "thread" ? threadSelecionadaId : null,
+    threadSelecionadaId: threadNaTela,
     busca: "",
     onMudarModo: (chat: boolean) => {
       sairDasTelas();
@@ -1685,15 +1882,6 @@ export default function App() {
         return restantes;
       });
     },
-    repositorios,
-    reposDaConversa: reposUsados,
-    onAbrirRepositorio: (path: string) => {
-      sairDasTelas();
-      setChatOnly(false);
-      setRepoDoPainel((atual) => ({ path, seq: (atual?.seq ?? 0) + 1 }));
-      setPainelAberto("git");
-      setMaximizado(false);
-    },
     tickets: jira.conectado ? jira.tickets.length : null,
     onAbrirTickets: () => {
       sairDasTelas();
@@ -1701,10 +1889,7 @@ export default function App() {
     },
     onAbrirProjeto: (projeto: ProjectInfo) => {
       sairDasTelas();
-      if (painelAberto === "thread") {
-        setPainelAberto(null);
-        setMaximizado(false);
-      }
+      if (chatOnly) mudarModoChat(false);
       setThreadSelecionadaId(null);
       void abrir(projeto);
     },
@@ -1719,7 +1904,6 @@ export default function App() {
     },
     onExcluirChat: excluirChat,
     onExcluirProjeto: (projeto: ProjectInfo) => void excluirProjeto(projeto),
-    onEditarProjeto: editarConfiguracaoProjeto,
     settingsAtivo: settingsAberto,
     onConfiguracoes: () => {
       if (settingsAberto) fecharSettings();
@@ -1741,62 +1925,22 @@ export default function App() {
     if (projeto) propsSidebar.onAbrirProjeto(projeto);
   };
 
-  const globalSpotlightHandlers = useRef({
-    abrirProjeto: (_projeto: ProjectInfo) => {},
-    abrirThread: (_projeto: ProjectInfo, _threadId: string) => {},
-    abrirChat: (_chat: ChatSession) => {},
-    abrirSkill: (_skill: SkillInfo) => {},
-  });
-  globalSpotlightHandlers.current = {
-    abrirProjeto: (projeto) => {
-      setSkillEditor(null);
-      if (painelAberto === "thread") setPainelAberto(null);
-      setThreadSelecionadaId(null);
-      void abrir(projeto);
-    },
-    abrirThread: (projeto, threadId) => {
-      setSkillEditor(null);
-      void abrirThreadDoProjeto(projeto, threadId);
-    },
-    abrirChat: (chat) => {
-      setSkillEditor(null);
-      abrirChat(chat);
-    },
-    abrirSkill: (skill) => {
-      if (skill.path) editarSkill({ path: skill.path, name: skill.name });
-    },
-  };
-  const abrirProjetoNoSpotlight = useCallback((projeto: ProjectInfo) => globalSpotlightHandlers.current.abrirProjeto(projeto), []);
-  const abrirThreadNoSpotlight = useCallback((projeto: ProjectInfo, threadId: string) => globalSpotlightHandlers.current.abrirThread(projeto, threadId), []);
-  const abrirChatNoSpotlight = useCallback((chat: ChatSession) => globalSpotlightHandlers.current.abrirChat(chat), []);
-  const abrirSkillNoSpotlight = useCallback((skill: SkillInfo) => globalSpotlightHandlers.current.abrirSkill(skill), []);
-  const mainMessageStoreKey = chatOnly
-    ? (chatAtualId ? `chat:${chatAtualId}` : null)
-    : projetoAtual && projetoAtual.kind !== "google-drive" && historicoProjetoCarregado === projetoAtual.root
-      ? `project:${projetoAtual.root}`
-      : null;
-  const mainMessagesSeedRef = useRef<{ key: string | null; messages: ChatMessage[] }>({ key: null, messages: [] });
-  if (mainMessagesSeedRef.current.key !== mainMessageStoreKey) {
-    mainMessagesSeedRef.current = { key: mainMessageStoreKey, messages: chatOnly ? mensagensChat : mensagensProjeto };
-  }
-  const mainMessagesSeed = mainMessagesSeedRef.current.messages;
-  const atualizarMensagensDeOrigemRef = useRef(atualizarMensagensDeOrigem);
-  atualizarMensagensDeOrigemRef.current = atualizarMensagensDeOrigem;
-  const atualizarOrigemEstavel = useCallback((origin: { chatOnly: boolean; projectRoot: string | null; chatId: string | null }, update: SetStateAction<ChatMessage[]>) => {
-    atualizarMensagensDeOrigemRef.current(origin, update);
-  }, []);
-  const alternarPainelRef = useRef(alternarPainel);
-  alternarPainelRef.current = alternarPainel;
-  const alternarSplitEstavel = useCallback(() => alternarPainelRef.current("split"), []);
-  const abrirGitEstavel = useCallback(() => alternarPainelRef.current("git"), []);
+  const onSpotlightVerifyQuality = useCallback(() => {
+    if (projetoAtual) void abrir(projetoAtual).then(() => window.dispatchEvent(new Event("agork:open-quality")));
+  }, [projetoAtual]);
+  const onSpotlightViewQuality = useCallback(() => {
+    if (!projetoAtual) return;
+    const gate = acoesDeQualidade(quality.results).find(g => g.projectRoot === projetoAtual.root);
+    if (gate) setQualityGateId(gate.fixGateId ?? gate.id);
+    else void abrir(projetoAtual).then(() => window.dispatchEvent(new Event("agork:open-quality")));
+  }, [projetoAtual, quality.results]);
 
   return (
     <I18nProvider language={preferencias.language}>
     <ConfirmacaoProvider>
-    <Box inert={!bancoVerificado || Boolean(avisoBancoAtual)} style={{ height: "100dvh" }}>
       <SudoPrompt />
     <UpdateModal
-      opened={updateModalOpen && !avisoBancoAtual}
+      opened={updateModalOpen}
       onClose={() => setUpdateModalOpen(false)}
       currentVersion={appVersion}
       updateVersion={updateVersion}
@@ -1860,8 +2004,12 @@ export default function App() {
           branchAtual={branchAtual}
           projetos={projetos}
           modoChatAtivo={chatOnly}
+          repositorios={repositorios}
+          reposDaConversa={reposUsados}
+          onAbrirRepositorio={abrirRepositorio}
+          qualityResults={quality.results}
+          onOpenQuality={setQualityGateId}
           onAbrirProjeto={(projeto) => void abrir(projeto)}
-          onEditarProjeto={editarConfiguracaoProjeto}
           painelAberto={painelAberto}
           onAlternarPainel={alternarPainel}
           onAbrirAtividade={() => window.dispatchEvent(new Event("agork:activity-open"))}
@@ -1896,7 +2044,7 @@ export default function App() {
 
       <AppShell.Main pt="var(--agork-titlebar-height)" pb={0} style={{ position: "relative", height: "100dvh", boxSizing: "border-box", minHeight: 0, overflow: "hidden" }}>
         <Suspense fallback={null}>
-        <Box className={`app-content-frame${painelAberto && !skillEditor ? ` app-content-frame--panel-${ladoPainel}${maximizado ? " app-content-frame--maximized" : ""}${painelAberto === "terminal" || painelAberto === "thread" || painelAberto === "git" || painelAberto === "tasks" || painelAberto === "split" ? " app-content-frame--terminal" : ""}` : ""}`} style={{ position: "relative", width: "100%", height: "100%", minWidth: 0, minHeight: 0 }}>
+        <Box className={`app-content-frame${painelAberto && !skillEditor ? ` app-content-frame--panel-${ladoPainel}${maximizado ? " app-content-frame--maximized" : ""}${painelAberto === "terminal" || painelAberto === "revisar" || painelAberto === "git" || painelAberto === "tasks" ? " app-content-frame--terminal" : ""}` : ""}`} style={{ position: "relative", width: "100%", height: "100%", minWidth: 0, minHeight: 0 }}>
           <Box className={`workspace-main${painelAberto && !skillEditor && !maximizado ? " workspace-main--split" : ""}`} style={{
             minWidth: 0,
             height: "100%",
@@ -1908,6 +2056,11 @@ export default function App() {
               {erro !== null && (
                 <Alert className="agork-top-alert" color="red" variant="light" withCloseButton onClose={() => setErro(null)} mb="sm">
                   <TextoDoErro erro={erro} />
+                </Alert>
+              )}
+              {skillsSyncWarning && (
+                <Alert className="agork-top-alert" color="yellow" variant="light" withCloseButton onClose={() => setSkillsSyncWarning(false)} mb="sm">
+                  {traduzir(preferencias.language, "Não foi possível atualizar as skills padrão. As skills locais disponíveis foram preservadas. Verifique o acesso ao repositório em Módulos.")}
                 </Alert>
               )}
               <Box className="chat-central" style={{ flex: 1, minHeight: 0, display: workflowAtivo ? "flex" : "none", flexDirection: "column" }}>
@@ -1932,32 +2085,8 @@ export default function App() {
                   onUpdateSteps={(id, steps) => {
                     setInboxItems((atual) => atual.map((i) => (i.id === id ? { ...i, steps, updatedAt: Date.now() } : i)));
                   }}
-                  onApprove={(item, editedSteps) => {
-                    setInboxItems((atual) => atual.map((i) => (
-                      i.id === item.id
-                        ? { ...i, status: "approved", read: true, steps: editedSteps ?? i.steps, updatedAt: Date.now() }
-                        : i
-                    )));
-                    window.dispatchEvent(new CustomEvent("agork:inbox-decision", {
-                      detail: { item, approved: true, editedSteps, feedback: "" },
-                    }));
-                    setInboxAtivo(false);
-                    const proj = projetos.find((p) => p.root === item.projectRoot);
-                    if (proj && projetoAtual?.root !== proj.root) void abrir(proj);
-                  }}
-                  onReject={(item, feedbackText) => {
-                    setInboxItems((atual) => atual.map((i) => (
-                      i.id === item.id
-                        ? { ...i, status: "rejected", read: true, feedback: feedbackText, updatedAt: Date.now() }
-                        : i
-                    )));
-                    window.dispatchEvent(new CustomEvent("agork:inbox-decision", {
-                      detail: { item, approved: false, feedback: feedbackText },
-                    }));
-                    setInboxAtivo(false);
-                    const proj = projetos.find((p) => p.root === item.projectRoot);
-                    if (proj && projetoAtual?.root !== proj.root) void abrir(proj);
-                  }}
+                  onApprove={(item, editedSteps) => void decidirItemInbox(item, true, "", editedSteps)}
+                  onReject={(item, feedbackText) => void decidirItemInbox(item, false, feedbackText)}
                   onOpenInChat={(item) => {
                     setInboxAtivo(false);
                     const proj = projetos.find((p) => p.root === item.projectRoot);
@@ -1965,30 +2094,88 @@ export default function App() {
                       void abrirThreadDoProjeto(proj, item.threadId);
                     }
                   }}
+                  onQualityAction={(item, action) => {
+                    if (!item.gateId) return;
+                    void (async () => {
+                      const gate = await getQualityGate(item.gateId!);
+                      if (!gate) throw new Error("Verificação não encontrada.");
+                      if (action === "accept") {
+                        const profile = await lerPerfil();
+                        await acceptQualityGate(gate.id, profile.name);
+                        return;
+                      }
+                      const project = projetosRef.current.find((p) => p.root === item.projectRoot);
+                      if (!project) throw new Error("Projeto não encontrado.");
+                      const cycle = gate.originRunId ? await getQualityFixCycle(gate.originRunId, gate.repoPath) : null;
+                      if (cycle && ["review", "exhausted", "interrupted"].includes(cycle.state)) {
+                        await continueQualityFix(gate.id);
+                        setInboxAtivo(false);
+                        await abrirThreadDoProjeto(project, item.threadId);
+                        return;
+                      }
+                      setInboxAtivo(false);
+                      await abrirThreadDoProjeto(project, item.threadId);
+                      const prompt = gate.checks.filter((c) => ["failed", "timed_out"].includes(c.status))
+                        .map((c) => `${c.label}\n${c.output}`).join("\n\n");
+                      window.dispatchEvent(new CustomEvent("agork:thread-send", { detail: {
+                        threadId: item.threadId, text: prompt, direct: true, preserveDraft: true, qualityCorrection: "Quality Gate",
+                      } }));
+                    })().catch(setErro);
+                  }}
                   onDelete={(id) => {
                     setInboxItems((atual) => atual.filter((i) => i.id !== id));
                     setInboxSelecionadoId((atual) => (atual === id ? null : atual));
                   }}
                 />
               )}
-              <Box style={{ flex: 1, minHeight: 0, display: !inboxAtivo && !workflowAtivo && !skillsAtivo && !skillEditor ? "flex" : "none", flexDirection: "column" }}>
-                <ChatCentral
+              {reportArtifactProject && projetoAtual?.root === reportArtifactProject.root && !inboxAtivo && !workflowAtivo && !skillsAtivo && !skillEditor && (
+                <Suspense fallback={null}>
+                  <Box style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
+                    <ProjectReportDashboard
+                      project={reportArtifactProject}
+                      qualityResults={quality.results}
+                      threads={threadsPorProjeto[reportArtifactProject.root] ?? []}
+                      messages={mensagensPorProjeto[reportArtifactProject.root] ?? []}
+                      loaded={relatorioCompleto === reportArtifactProject.root}
+                      onOpenThread={(id) => { sairDasTelas(); void abrirThreadDoProjeto(reportArtifactProject, id); }}
+                      onOpenChat={() => { sairDasTelas(); setPainelAberto(null); setThreadSelecionadaId(null); setChatOnly(false); }}
+                      onConnectGitHub={() => { setSettingsInitialSection("projects"); abrirSettings(); }}
+                    />
+                  </Box>
+                </Suspense>
+              )}
+              <Box style={{ flex: 1, minHeight: 0, display: !threadNaTela && !reportArtifactProject && !inboxAtivo && !workflowAtivo && !skillsAtivo && !skillEditor ? "flex" : "none", flexDirection: "column" }}>
+                <ChatCentralConectado
                   key="main-chat"
                   projetoAtual={chatOnly ? null : projetoAtual}
                   chatOnly={chatOnly}
                   chatId={chatOnly ? chatAtualId : null}
-                  onUpdateOriginMessages={atualizarOrigemEstavel}
-                  messageStoreKey={mainMessageStoreKey}
-                  messages={mainMessagesSeed}
-                  setMessages={chatOnly ? atualizarMensagensChat : atualizarMensagensProjeto}
+                  onUpdateOriginMessages={atualizarMensagensDeOrigem}
+                  messageKey={chatOnly ? chaveChat(chatAtualId) : chaveProjeto(projetoAtual?.root)}
                   tasks={chatOnly ? undefined : quadroTarefas.tasks}
                   keepToolActivityInChat={preferencias.keepToolActivityInChat !== false}
-                  splitAberto={painelAberto === "split"}
-                  onAlternarSplit={alternarSplitEstavel}
+                  acoesCabecalho={botoesDoChat}
                   branchAtual={chatOnly ? null : branchAtual}
-                  onAbrirGit={chatOnly ? undefined : abrirGitEstavel}
+                  onAbrirGit={chatOnly ? undefined : () => alternarPainel("git")}
                 />
               </Box>
+              {threadNaTela && (
+                <Box style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+                  <ChatCentralConectado
+                    key={`thread:${threadNaTela}`}
+                    compact
+                    threadViewId={threadNaTela}
+                    messageKey={chatOnly ? chaveChat(chatAtualId) : chaveProjeto(projetoAtual?.root)}
+                    externalRunning={threadStatusPorId[threadNaTela] === "running"}
+                    projetoAtual={chatOnly ? null : projetoAtual}
+                    chatOnly={chatOnly}
+                    keepToolActivityInChat={preferencias.keepToolActivityInChat !== false}
+                    acoesCabecalho={botoesDaThread}
+                    onVoltarAoChat={voltarAoChat}
+                    onRevisar={abrirRevisao}
+                  />
+                </Box>
+              )}
               {inboxAtivo || workflowAtivo ? null : skillsAtivo ? (
                 <SkillsMarketplaceWorkspace
                   installedSkills={skillsLista}
@@ -2005,16 +2192,17 @@ export default function App() {
               ) : null}
           </Box>
           {painel}
+          {painelDoTerminal}
         </Box>
         </Suspense>
       </AppShell.Main>
 
       <Suspense fallback={null}>
-      <NovoProjetoModal aberto={novoAberto && !avisoBancoAtual} onFechar={() => { fecharNovo(); setProjetoParaEditar(null); }} onCriado={aoCriar} projetoParaEditar={projetoParaEditar} />
+      <NovoProjetoModal aberto={novoAberto} onFechar={() => { fecharNovo(); setProjetoParaEditar(null); }} onCriado={aoCriar} projetoParaEditar={projetoParaEditar} />
       </Suspense>
       <Suspense fallback={null}>
       <InitialSetupWizard
-        opened={setupInicial && !avisoBancoAtual}
+        opened={setupInicial}
         rtkStatus={rtkStatus}
         onCheckRtk={verificarRtkNovamente}
         preferences={preferencias}
@@ -2024,37 +2212,59 @@ export default function App() {
       </Suspense>
       <Suspense fallback={null}>
       <SettingsModal
-        opened={settingsAberto && !avisoBancoAtual}
+        opened={settingsAberto}
         onClose={fecharSettings}
         editAgentId={agenteWorkflowParaEditar}
         onAgentEditHandled={() => setAgenteWorkflowParaEditar(null)}
         preferences={preferencias}
         onPreferencesChange={setPreferencias}
         projects={projetos.filter((project) => project.kind !== "google-drive")}
+        onEditProject={(project) => {
+          fecharSettings();
+          editarConfiguracaoProjeto(project);
+        }}
+        onNewProject={() => {
+          fecharSettings();
+          abrirNovo();
+        }}
         initialSection={settingsInitialSection}
       />
       </Suspense>
       <Suspense fallback={null}>
       <NovaSkillModal
-        opened={novaSkillAberto && !avisoBancoAtual}
+        opened={novaSkillAberto}
         onClose={() => setNovaSkillAberto(false)}
         onCreated={editarSkill}
       />
       </Suspense>
     </AppShell>
-    {bancoVerificado && !avisoBancoAtual && <GlobalSpotlight
+    <Modal opened={Boolean(qualityGateId)} onClose={() => setQualityGateId(null)} title="Quality Gate" size="lg">
+      {qualityGateId && <CartaoQualityGate ids={[qualityGateId]} showOpen={false} onOpen={() => {}}
+        onAddGate={(id) => setQualityGateId(id)} onFix={(prompt, label, gate) => {
+          const project = projetosRef.current.find((p) => p.root === gate.projectRoot);
+          if (!project || !gate.threadId) return;
+          setQualityGateId(null);
+          void abrirThreadDoProjeto(project, gate.threadId).then(() => {
+            window.dispatchEvent(new CustomEvent("agork:thread-send", { detail: {
+              threadId: gate.threadId, text: prompt, direct: true, preserveDraft: true, qualityCorrection: label,
+            } }));
+          }).catch(setErro);
+        }} />}
+    </Modal>
+    <GlobalSpotlight
       projetos={projetos}
       threadsPorProjeto={threadsPorProjeto}
       mensagensPorProjeto={mensagensPorProjeto}
       chats={chats}
+      onCarregarHistorico={carregarHistoricoBusca}
       skills={skillsLista}
-      onAbrirProjeto={abrirProjetoNoSpotlight}
-      onAbrirThread={abrirThreadNoSpotlight}
-      onAbrirChat={abrirChatNoSpotlight}
-      onAbrirSkill={abrirSkillNoSpotlight}
-    />}
-    </Box>
-    <AvisoBancoEmMemoria aviso={avisoBancoAtual} />
+      onAbrirProjeto={onSpotlightAbrirProjeto}
+      onAbrirThread={onSpotlightAbrirThread}
+      onAbrirChat={onSpotlightAbrirChat}
+      onAbrirSkill={onSpotlightAbrirSkill}
+      onVerifyQuality={projetoAtual ? onSpotlightVerifyQuality : undefined}
+      onViewQuality={projetoAtual ? onSpotlightViewQuality : undefined}
+    />
     </ConfirmacaoProvider>
     </I18nProvider>
   );
@@ -2070,6 +2280,9 @@ const GlobalSpotlight = memo(function GlobalSpotlight({
   onAbrirThread,
   onAbrirChat,
   onAbrirSkill,
+  onVerifyQuality,
+  onViewQuality,
+  onCarregarHistorico,
 }: {
   projetos: ProjectInfo[];
   threadsPorProjeto: Record<string, ProjectThreadItem[]>;
@@ -2080,10 +2293,17 @@ const GlobalSpotlight = memo(function GlobalSpotlight({
   onAbrirThread: (projeto: ProjectInfo, threadId: string) => void;
   onAbrirChat: (chat: ChatSession) => void;
   onAbrirSkill: (skill: SkillInfo) => void;
+  onVerifyQuality?: () => void;
+  onViewQuality?: () => void;
+  onCarregarHistorico: () => void;
 }) {
   const t = useT();
   const grupos = useMemo<SpotlightActionGroupData[]>(() => {
   const grupos: SpotlightActionGroupData[] = [];
+  if (onVerifyQuality && onViewQuality) grupos.push({ group: t("Quality Gate"), actions: [
+    { id: "quality:verify", label: t("Verificar código do projeto"), onClick: onVerifyQuality },
+    { id: "quality:failures", label: t("Ver falhas do Quality Gate"), onClick: onViewQuality },
+  ] });
   if (projetos.length > 0) {
     grupos.push({
       group: t("Projetos"),
@@ -2119,7 +2339,6 @@ const GlobalSpotlight = memo(function GlobalSpotlight({
     const projectName = projeto.appearance?.displayName || projeto.name;
     return msgs
       .filter((msg) => msg.text.trim().length > 0 && (msg.threadId || msg.id))
-      .slice(-120)
       .reverse()
       .map((msg, idx) => {
         const targetThreadId = msg.threadId ?? msg.id!;
@@ -2139,7 +2358,6 @@ const GlobalSpotlight = memo(function GlobalSpotlight({
   const chatMessageActions = chats.flatMap((chat) =>
     chat.messages
       .filter((msg) => msg.text.trim().length > 0)
-      .slice(-60)
       .reverse()
       .map((msg, idx) => {
         const chatTitle = chat.title || t("Novo chat");
@@ -2184,10 +2402,11 @@ const GlobalSpotlight = memo(function GlobalSpotlight({
     });
   }
   return grupos;
-  }, [projetos, threadsPorProjeto, mensagensPorProjeto, chats, skills, t, onAbrirProjeto, onAbrirThread, onAbrirChat, onAbrirSkill]);
+  }, [projetos, threadsPorProjeto, mensagensPorProjeto, chats, skills, t, onAbrirProjeto, onAbrirThread, onAbrirChat, onAbrirSkill, onVerifyQuality, onViewQuality]);
   return (
     <Spotlight
       actions={grupos}
+      onQueryChange={query => { if (query.trim()) onCarregarHistorico(); }}
       shortcut={["mod + K", "/"]}
       nothingFound={t("Nenhum resultado")}
       scrollable

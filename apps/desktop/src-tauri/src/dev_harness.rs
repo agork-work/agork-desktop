@@ -5,13 +5,16 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use agork_adapters::process::{configure_process_group, terminate_process_group};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use tauri::Emitter;
 
 use crate::erro::ErroApp;
 
@@ -171,83 +174,182 @@ pub fn detect_project_dev_checks(project_root: String) -> Result<DevStackDetecti
     Ok(detect_checks_in_dir(&path))
 }
 
+fn dev_check_cancellations() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
+    static MAP: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 #[tauri::command]
-pub fn run_project_dev_checks(
+pub fn cancel_project_dev_checks(project_root: String) -> Result<(), ErroApp> {
+    let key = project_root.trim().to_string();
+    if let Ok(map) = dev_check_cancellations().lock() {
+        if let Some(flag) = map.get(&key) {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn run_project_dev_checks(
+    app: tauri::AppHandle,
     project_root: String,
     checks: Vec<DevCheckCommand>,
 ) -> Result<Vec<DevCheckResult>, ErroApp> {
-    let root = PathBuf::from(project_root.trim());
-    if !root.is_dir() {
-        return Err(ErroApp::new(
-            "dev_harness.invalid_project",
-            "diretório do projeto não encontrado",
-        ));
-    }
-
-    let mut results = Vec::with_capacity(checks.len());
-    for check in checks {
-        let cwd = match &check.working_dir {
-            Some(rel) if !rel.trim().is_empty() => root.join(rel),
-            _ => root.clone(),
-        };
-        let started = Instant::now();
-        let outcome = Command::new(&check.command)
-            .args(&check.args)
-            .current_dir(&cwd)
-            .output();
-        let duration_ms = started.elapsed().as_millis() as u64;
-
-        match outcome {
-            Ok(out) => {
-                let passed = out.status.success();
-                let exit_code = out.status.code().unwrap_or(-1);
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                let combined = match (stdout.trim().is_empty(), stderr.trim().is_empty()) {
-                    (false, false) => format!("{}\n{}", stdout.trim(), stderr.trim()),
-                    (false, true) => stdout.trim().to_string(),
-                    (true, false) => stderr.trim().to_string(),
-                    (true, true) => String::new(),
-                };
-                // Limita saída a 8000 caracteres para não sobrecarregar a UI ou o prompt.
-                let truncated = if combined.chars().count() > 8000 {
-                    let tail: String = combined
-                        .chars()
-                        .rev()
-                        .take(8000)
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev()
-                        .collect();
-                    format!("…(saída truncada)…\n{tail}")
-                } else {
-                    combined
-                };
-                results.push(DevCheckResult {
-                    id: check.id,
-                    label: check.label,
-                    kind: check.kind,
-                    passed,
-                    exit_code,
-                    duration_ms,
-                    output: truncated,
-                });
-            }
-            Err(err) => {
-                results.push(DevCheckResult {
-                    id: check.id,
-                    label: check.label,
-                    kind: check.kind,
-                    passed: false,
-                    exit_code: -1,
-                    duration_ms,
-                    output: format!("Falha ao executar '{}': {err}", check.command),
-                });
-            }
+    let key = project_root.trim().to_string();
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    if let Ok(mut map) = dev_check_cancellations().lock() {
+        if let Some(prev) = map.insert(key.clone(), Arc::clone(&cancel_flag)) {
+            prev.store(true, Ordering::Relaxed);
         }
     }
 
-    Ok(results)
+    let key_cleanup = key.clone();
+    let flag_for_run = Arc::clone(&cancel_flag);
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let root = PathBuf::from(project_root.trim());
+        if !root.is_dir() {
+            return Err(ErroApp::new(
+                "dev_harness.invalid_project",
+                "diretório do projeto não encontrado",
+            ));
+        }
+
+        let mut results = Vec::with_capacity(checks.len());
+        for check in checks {
+            if flag_for_run.load(Ordering::Relaxed) {
+                break;
+            }
+            let cwd = match &check.working_dir {
+                Some(rel) if !rel.trim().is_empty() => root.join(rel),
+                _ => root.clone(),
+            };
+            let started = Instant::now();
+            let mut command = Command::new(&check.command);
+            command
+                .args(&check.args)
+                .current_dir(&cwd)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            configure_process_group(&mut command);
+            let spawn_res = command.spawn();
+
+            let check_result = match spawn_res {
+                Ok(mut child) => {
+                    let stdout = child.stdout.take().map(crate::quality_gate::drain_output);
+                    let stderr = child.stderr.take().map(crate::quality_gate::drain_output);
+
+                    let mut cancelled = false;
+                    let status = loop {
+                        if flag_for_run.load(Ordering::Relaxed) {
+                            terminate_process_group(&mut child);
+                            cancelled = true;
+                            break None;
+                        }
+                        match child.try_wait() {
+                            Ok(Some(st)) => {
+                                #[cfg(unix)]
+                                terminate_process_group(&mut child);
+                                break Some(st);
+                            }
+                            Ok(None) => thread::sleep(Duration::from_millis(50)),
+                            Err(_) => {
+                                terminate_process_group(&mut child);
+                                break None;
+                            }
+                        }
+                    };
+
+                    let duration_ms = started.elapsed().as_millis() as u64;
+                    let collect = |receiver: std::sync::mpsc::Receiver<Vec<u8>>| {
+                        receiver
+                            .recv_timeout(Duration::from_secs(1))
+                            .unwrap_or_default()
+                    };
+                    let stdout_bytes = stdout.map(collect).unwrap_or_default();
+                    let stderr_bytes = stderr.map(collect).unwrap_or_default();
+
+                    if cancelled {
+                        DevCheckResult {
+                            id: check.id,
+                            label: check.label,
+                            kind: check.kind,
+                            passed: false,
+                            exit_code: -1,
+                            duration_ms,
+                            output: "Execução cancelada pelo usuário.".to_string(),
+                        }
+                    } else {
+                        let passed = status.as_ref().is_some_and(|s| s.success());
+                        let exit_code = status.and_then(|s| s.code()).unwrap_or(-1);
+                        let stdout = String::from_utf8_lossy(&stdout_bytes);
+                        let stderr = String::from_utf8_lossy(&stderr_bytes);
+                        let combined = match (stdout.trim().is_empty(), stderr.trim().is_empty()) {
+                            (false, false) => format!("{}\n{}", stdout.trim(), stderr.trim()),
+                            (false, true) => stdout.trim().to_string(),
+                            (true, false) => stderr.trim().to_string(),
+                            (true, true) => String::new(),
+                        };
+                        let combined =
+                            agork_adapters::tool_sanitize::redact_common_secrets(&combined);
+                        let truncated = if combined.chars().count() > 8000 {
+                            let tail: String = combined
+                                .chars()
+                                .rev()
+                                .take(8000)
+                                .collect::<Vec<_>>()
+                                .into_iter()
+                                .rev()
+                                .collect();
+                            format!("…(saída truncada)…\n{tail}")
+                        } else {
+                            combined
+                        };
+                        DevCheckResult {
+                            id: check.id,
+                            label: check.label,
+                            kind: check.kind,
+                            passed,
+                            exit_code,
+                            duration_ms,
+                            output: truncated,
+                        }
+                    }
+                }
+                Err(err) => {
+                    let duration_ms = started.elapsed().as_millis() as u64;
+                    DevCheckResult {
+                        id: check.id,
+                        label: check.label,
+                        kind: check.kind,
+                        passed: false,
+                        exit_code: -1,
+                        duration_ms,
+                        output: format!("Falha ao executar '{}': {err}", check.command),
+                    }
+                }
+            };
+
+            let _ = app.emit("dev-checks-progress", &check_result);
+            results.push(check_result);
+        }
+
+        Ok(results)
+    })
+    .await
+    .map_err(|e| ErroApp::new("dev_harness.checks_failed", e.to_string()))?;
+
+    if let Ok(mut map) = dev_check_cancellations().lock() {
+        if map
+            .get(&key_cleanup)
+            .is_some_and(|current| Arc::ptr_eq(current, &cancel_flag))
+        {
+            map.remove(&key_cleanup);
+        }
+    }
+
+    result
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -295,27 +397,17 @@ fn git_worktree_output(dir: &Path, args: &[&str]) -> Result<Vec<u8>, ErroApp> {
 }
 
 fn validated_worktree(project_root: &str, worktree_path: &str) -> Result<PathBuf, ErroApp> {
-    let root = fs::canonicalize(project_root.trim()).map_err(|e| {
-        ErroApp::new(
-            "dev_harness.invalid_project",
-            format!("diretório do projeto não encontrado: {e}"),
-        )
-    })?;
     let target = fs::canonicalize(worktree_path.trim()).map_err(|e| {
         ErroApp::new(
             "dev_harness.invalid_worktree",
             format!("worktree não encontrada: {e}"),
         )
     })?;
-    if target == root {
-        return Err(ErroApp::new(
-            "dev_harness.cannot_remove_main",
-            "não é permitido remover a worktree principal do projeto",
-        ));
-    }
-    let registered = list_task_worktrees(root.to_string_lossy().into_owned())?;
-    if !registered
+    let worktrees = list_task_worktrees_sync(project_root.to_owned())?;
+    // A primeira entrada é a worktree principal do repositório.
+    if !worktrees
         .iter()
+        .skip(1)
         .any(|wt| fs::canonicalize(&wt.path).ok().as_ref() == Some(&target))
     {
         return Err(ErroApp::new(
@@ -355,6 +447,7 @@ fn removal_preview(target: &Path) -> Result<WorktreeRemovalPreview, ErroApp> {
     ] {
         hash.update(git_worktree_output(target, &args)?);
     }
+    // Inclui o conteúdo dos arquivos fora do índice, inclusive os ignorados que serão apagados.
     for args in [
         vec!["ls-files", "--others", "--exclude-standard", "-z"],
         vec![
@@ -413,12 +506,16 @@ fn removal_preview(target: &Path) -> Result<WorktreeRemovalPreview, ErroApp> {
 }
 
 #[tauri::command]
-pub fn task_worktree_removal_preview(
+pub async fn task_worktree_removal_preview(
     project_root: String,
     worktree_path: String,
 ) -> Result<WorktreeRemovalPreview, ErroApp> {
-    let target = validated_worktree(&project_root, &worktree_path)?;
-    removal_preview(&target)
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = validated_worktree(&project_root, &worktree_path)?;
+        removal_preview(&target)
+    })
+    .await
+    .map_err(|e| ErroApp::new("dev_harness.git_failed", e.to_string()))?
 }
 
 fn sanitize_branch_slug(name: &str) -> String {
@@ -484,7 +581,13 @@ fn parse_worktree_porcelain(raw: &str, main_root: &Path) -> Vec<TaskWorktreeInfo
 }
 
 #[tauri::command]
-pub fn list_task_worktrees(project_root: String) -> Result<Vec<TaskWorktreeInfo>, ErroApp> {
+pub async fn list_task_worktrees(project_root: String) -> Result<Vec<TaskWorktreeInfo>, ErroApp> {
+    tauri::async_runtime::spawn_blocking(move || list_task_worktrees_sync(project_root))
+        .await
+        .map_err(|e| ErroApp::new("dev_harness.git_failed", e.to_string()))?
+}
+
+fn list_task_worktrees_sync(project_root: String) -> Result<Vec<TaskWorktreeInfo>, ErroApp> {
     let root = PathBuf::from(project_root.trim());
     if !root.is_dir() {
         return Err(ErroApp::new(
@@ -515,7 +618,18 @@ pub fn list_task_worktrees(project_root: String) -> Result<Vec<TaskWorktreeInfo>
 }
 
 #[tauri::command]
-pub fn create_task_worktree(
+pub async fn create_task_worktree(
+    project_root: String,
+    branch_name: String,
+) -> Result<TaskWorktreeInfo, ErroApp> {
+    tauri::async_runtime::spawn_blocking(move || {
+        create_task_worktree_sync(project_root, branch_name)
+    })
+    .await
+    .map_err(|e| ErroApp::new("dev_harness.git_failed", e.to_string()))?
+}
+
+fn create_task_worktree_sync(
     project_root: String,
     branch_name: String,
 ) -> Result<TaskWorktreeInfo, ErroApp> {
@@ -588,38 +702,55 @@ pub fn create_task_worktree(
 }
 
 #[tauri::command]
-pub fn remove_task_worktree(
+pub async fn remove_task_worktree(
+    project_root: String,
+    worktree_path: String,
+    force: Option<bool>,
+    confirmation_snapshot: Option<String>,
+) -> Result<(), ErroApp> {
+    tauri::async_runtime::spawn_blocking(move || {
+        remove_task_worktree_sync(project_root, worktree_path, force, confirmation_snapshot)
+    })
+    .await
+    .map_err(|e| ErroApp::new("dev_harness.git_failed", e.to_string()))?
+}
+
+fn remove_task_worktree_sync(
     project_root: String,
     worktree_path: String,
     force: Option<bool>,
     confirmation_snapshot: Option<String>,
 ) -> Result<(), ErroApp> {
     let root = PathBuf::from(project_root.trim());
-    if !root.is_dir() {
-        return Err(ErroApp::new(
-            "dev_harness.invalid_project",
-            "diretório do projeto não encontrado",
-        ));
-    }
     let target = validated_worktree(&project_root, &worktree_path)?;
-    let preview = removal_preview(&target)?;
     let allow_force = force.unwrap_or(false);
+    let status = git_worktree_output(
+        &target,
+        &[
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+            "--ignored=matching",
+        ],
+    )?;
     if allow_force {
+        let preview = removal_preview(&target)?;
         if confirmation_snapshot.as_deref() != Some(preview.snapshot.as_str()) {
             return Err(ErroApp::new(
                 "dev_harness.worktree_changed",
                 "A worktree mudou desde a confirmação. Revise as alterações antes de remover.",
             ));
         }
-    } else if !preview.status_lines.is_empty() {
+    } else if !status.is_empty() {
         return Err(ErroApp::new(
             "dev_harness.worktree_dirty",
             format!(
                 "A worktree exige confirmação:\n{}",
-                preview.status_lines.join("\n")
+                String::from_utf8_lossy(&status)
             ),
         ));
     }
+
     let mut args = vec!["worktree", "remove"];
     if allow_force {
         args.push("--force");
@@ -629,6 +760,7 @@ pub fn remove_task_worktree(
         .to_str()
         .ok_or_else(|| ErroApp::new("dev_harness.invalid_worktree", "caminho inválido"))?;
     args.push(target_str);
+
     let out = Command::new("git")
         .args(args)
         .current_dir(&root)
@@ -649,7 +781,15 @@ pub fn remove_task_worktree(
 }
 
 #[tauri::command]
-pub fn task_worktree_diff_summary(worktree_path: String) -> Result<WorktreeDiffSummary, ErroApp> {
+pub async fn task_worktree_diff_summary(
+    worktree_path: String,
+) -> Result<WorktreeDiffSummary, ErroApp> {
+    tauri::async_runtime::spawn_blocking(move || task_worktree_diff_summary_sync(worktree_path))
+        .await
+        .map_err(|e| ErroApp::new("dev_harness.git_failed", e.to_string()))?
+}
+
+fn task_worktree_diff_summary_sync(worktree_path: String) -> Result<WorktreeDiffSummary, ErroApp> {
     let dir = PathBuf::from(worktree_path.trim());
     if !dir.is_dir() {
         return Err(ErroApp::new(
@@ -811,8 +951,13 @@ pub fn start_project_dev_server(
         ));
     }
 
-    // Encerra instância anterior se existir
-    let _ = stop_project_dev_server(project_root.clone());
+    // Serializa a substituição para que dois inícios simultâneos não deixem processos órfãos.
+    let mut servers = dev_servers()
+        .lock()
+        .map_err(|_| ErroApp::new("dev_harness.lock", "erro interno ao registrar dev server"))?;
+    if let Some(mut previous) = servers.remove(project_root.trim()) {
+        terminate_process_group(&mut previous.child);
+    }
 
     #[cfg(target_os = "windows")]
     let mut cmd = {
@@ -826,6 +971,8 @@ pub fn start_project_dev_server(
         c.args(["-lc", clean_cmd]);
         c
     };
+
+    configure_process_group(&mut cmd);
 
     let mut child = cmd
         .current_dir(&root)
@@ -859,10 +1006,7 @@ pub fn start_project_dev_server(
         });
     }
 
-    let mut map = dev_servers()
-        .lock()
-        .map_err(|_| ErroApp::new("dev_harness.lock", "erro interno ao registrar dev server"))?;
-    map.insert(
+    servers.insert(
         project_root.trim().to_string(),
         RunningDevServer {
             command_line: clean_cmd.to_string(),
@@ -882,14 +1026,22 @@ pub fn start_project_dev_server(
     })
 }
 
+/// Encerra todos os dev servers ativos (chamado ao fechar o app, #88).
+pub fn stop_all_dev_servers() {
+    if let Ok(mut map) = dev_servers().lock() {
+        for (_, mut entry) in map.drain() {
+            terminate_process_group(&mut entry.child);
+        }
+    }
+}
+
 #[tauri::command]
 pub fn stop_project_dev_server(project_root: String) -> Result<(), ErroApp> {
     let mut map = dev_servers()
         .lock()
         .map_err(|_| ErroApp::new("dev_harness.lock", "erro interno ao parar dev server"))?;
     if let Some(mut entry) = map.remove(project_root.trim()) {
-        let _ = entry.child.kill();
-        let _ = entry.child.wait();
+        terminate_process_group(&mut entry.child);
     }
     Ok(())
 }
@@ -898,8 +1050,106 @@ pub fn stop_project_dev_server(project_root: String) -> Result<(), ErroApp> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    static DEV_SERVER_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[cfg(unix)]
     #[test]
-    fn remocao_exige_previa_atual_e_preserva_worktree_ate_confirmacao() {
+    fn parar_dev_server_encerra_descendentes_e_saida_limpa_registro() {
+        let _guard = DEV_SERVER_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(
+            temp.path().join("server.sh"),
+            "sh -c 'trap \"echo stopped > stopped; exit 0\" TERM; echo ready > ready; while :; do :; done' &\nwait\n",
+        )
+        .unwrap();
+        let root = temp.path().to_string_lossy().into_owned();
+        start_project_dev_server(root.clone(), "sh server.sh".into()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !temp.path().join("ready").exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        stop_project_dev_server(root.clone()).unwrap();
+        assert!(temp.path().join("ready").exists());
+        assert!(temp.path().join("stopped").exists());
+        assert!(!get_project_dev_server_status(root).unwrap().running);
+        saida_do_app_encerra_dev_servers();
+    }
+
+    #[cfg(unix)]
+    fn saida_do_app_encerra_dev_servers() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(
+            temp.path().join("server.sh"),
+            "sh -c 'trap \"echo stopped > stopped; exit 0\" TERM; echo ready > ready; while :; do :; done' &\nwait\n",
+        )
+        .unwrap();
+        let root = temp.path().to_string_lossy().into_owned();
+        start_project_dev_server(root.clone(), "sh server.sh".into()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !temp.path().join("ready").exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        stop_all_dev_servers();
+        assert!(temp.path().join("ready").exists());
+        assert!(temp.path().join("stopped").exists());
+        assert!(!get_project_dev_server_status(root).unwrap().running);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "servidor auxiliar iniciado pelo teste de porta"]
+    fn servidor_tcp_auxiliar() {
+        if std::env::var_os("AGORK_DEV_SERVER_TEST_CHILD").is_none() {
+            return;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        fs::write("address", listener.local_addr().unwrap().to_string()).unwrap();
+        loop {
+            thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parar_dev_server_libera_porta() {
+        let _guard = DEV_SERVER_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        match std::net::TcpListener::bind("127.0.0.1:0") {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                eprintln!("teste de porta indisponível neste ambiente: {error}");
+                return;
+            }
+            Err(error) => panic!("falha ao testar porta local: {error}"),
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let executable = std::env::current_exe().unwrap();
+        let quoted = executable.to_string_lossy().replace('\'', "'\\''");
+        let command = format!(
+            "AGORK_DEV_SERVER_TEST_CHILD=1 '{quoted}' --ignored --exact dev_harness::tests::servidor_tcp_auxiliar"
+        );
+        let root = temp.path().to_string_lossy().into_owned();
+        start_project_dev_server(root.clone(), command).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let address_file = temp.path().join("address");
+        while !address_file.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let address = fs::read_to_string(address_file).ok();
+        let listening = address
+            .as_deref()
+            .is_some_and(|addr| std::net::TcpStream::connect(addr).is_ok());
+        stop_project_dev_server(root).unwrap();
+        assert!(listening);
+        assert!(std::net::TcpStream::connect(address.unwrap()).is_err());
+    }
+
+    #[test]
+    fn remocao_exige_previa_atual_e_preserva_worktrees_ate_confirmacao() {
         let temp =
             std::env::temp_dir().join(format!("agork-worktree-test-{}", uuid::Uuid::new_v4()));
         let root = temp.join("repo");
@@ -914,18 +1164,24 @@ mod tests {
                 .args(args)
                 .current_dir(dir)
                 .output()
-                .expect("executa git de teste");
+                .expect("git de teste");
             assert!(
                 output.status.success(),
                 "{}",
                 String::from_utf8_lossy(&output.stderr)
             );
+            String::from_utf8(output.stdout)
+                .expect("saída UTF-8")
+                .trim()
+                .to_owned()
         };
         git(&root, &["init"]);
-        fs::write(root.join("tracked.txt"), "original").expect("grava arquivo tracked");
-        fs::write(root.join(".gitignore"), "ignored.txt\n").expect("grava gitignore");
+        fs::write(root.join("tracked.txt"), "original").expect("grava arquivo");
+        fs::write(root.join(".gitignore"), "ignored.txt\n").expect("grava ignore");
         git(&root, &["add", "."]);
-        git(&root, &["commit", "-m", "fixture"]);
+        let tree = git(&root, &["write-tree"]);
+        let commit = git(&root, &["commit-tree", &tree, "-m", "fixture"]);
+        git(&root, &["update-ref", "HEAD", &commit]);
         git(
             &root,
             &[
@@ -936,52 +1192,46 @@ mod tests {
                 "HEAD",
             ],
         );
-
         let root_str = root.display().to_string();
         let wt_str = wt.display().to_string();
         assert!(validated_worktree(&root_str, &root_str).is_err());
-        fs::write(wt.join("tracked.txt"), "mudança 1").expect("edita tracked");
-        fs::write(wt.join("new.txt"), "novo").expect("cria untracked");
-        fs::write(wt.join("ignored.txt"), "local").expect("cria ignored");
-
-        let preview = removal_preview(&fs::canonicalize(&wt).expect("caminho canônico"))
-            .expect("gera prévia");
+        fs::write(wt.join("tracked.txt"), "mudança 1").expect("edita");
+        fs::write(wt.join("new.txt"), "novo").expect("cria");
+        fs::write(wt.join("ignored.txt"), "local").expect("cria ignorado");
+        let canonica = fs::canonicalize(&wt).expect("worktree canônica");
+        let preview = removal_preview(&canonica).expect("prévia");
         assert!(preview
             .status_lines
             .iter()
-            .any(|line| line.contains("tracked.txt")));
+            .any(|s| s.contains("tracked.txt")));
+        assert!(preview.status_lines.iter().any(|s| s.contains("new.txt")));
         assert!(preview
             .status_lines
             .iter()
-            .any(|line| line.contains("new.txt")));
-        assert!(preview
-            .status_lines
-            .iter()
-            .any(|line| line.contains("ignored.txt")));
-        assert!(remove_task_worktree(root_str.clone(), wt_str.clone(), Some(false), None).is_err());
-        assert!(remove_task_worktree(root_str.clone(), wt_str.clone(), Some(true), None).is_err());
-
-        fs::write(wt.join("tracked.txt"), "mudança 2").expect("altera depois da prévia");
-        assert!(remove_task_worktree(
+            .any(|s| s.contains("ignored.txt")));
+        assert!(
+            remove_task_worktree_sync(root_str.clone(), wt_str.clone(), Some(false), None).is_err()
+        );
+        assert!(
+            remove_task_worktree_sync(root_str.clone(), wt_str.clone(), Some(true), None).is_err()
+        );
+        fs::write(wt.join("tracked.txt"), "mudança 2").expect("edita novamente");
+        assert!(remove_task_worktree_sync(
             root_str.clone(),
             wt_str.clone(),
             Some(true),
-            Some(preview.snapshot),
+            Some(preview.snapshot)
         )
         .is_err());
         assert!(wt.join("tracked.txt").exists());
-
-        let current = removal_preview(&fs::canonicalize(&wt).expect("caminho canônico"))
-            .expect("atualiza prévia");
-        remove_task_worktree(
+        let atual = removal_preview(&canonica).expect("nova prévia");
+        remove_task_worktree_sync(
             root_str.clone(),
             wt_str.clone(),
             Some(true),
-            Some(current.snapshot),
+            Some(atual.snapshot),
         )
-        .expect("remove após confirmação atual");
-        assert!(!wt.exists());
-
+        .expect("remove fixture confirmada");
         git(
             &root,
             &[
@@ -992,9 +1242,9 @@ mod tests {
                 "HEAD",
             ],
         );
-        remove_task_worktree(root_str, wt_str, Some(false), None)
-            .expect("remove worktree limpa sem force");
-        fs::remove_dir_all(temp).expect("limpa fixture");
+        remove_task_worktree_sync(root_str, wt_str, Some(false), None)
+            .expect("remove fixture limpa");
+        fs::remove_dir_all(temp).expect("limpa somente a fixture");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type Dispatch, type SetStateAction } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type Dispatch, type SetStateAction } from "react";
 import {
   ActionIcon,
   Alert,
@@ -22,8 +22,6 @@ import {
   UnstyledButton,
 } from "@mantine/core";
 import {
-  IconArrowsMaximize,
-  IconArrowsMinimize,
   IconAt,
   IconCircleCheck,
   IconCheck,
@@ -34,8 +32,6 @@ import {
   IconGitBranch,
   IconListCheck,
   IconLayoutSidebarLeftExpand,
-  IconLayoutSidebarRightCollapse,
-  IconLayoutSidebarRightExpand,
   IconPaperclip,
   IconPin,
   IconPinFilled,
@@ -44,7 +40,6 @@ import {
   IconPlayerStop,
   IconPlus,
   IconSend2,
-  IconServer,
   IconShieldCheck,
   IconSlash,
   IconCpu,
@@ -52,9 +47,18 @@ import {
   IconX,
   IconTrash,
   IconArrowBackUp,
+  IconArrowLeft,
   IconMessageCircle,
 } from "@tabler/icons-react";
-import { ToolActivityCard } from "./ToolActivityCard";
+import { ToolActivitySequence } from "./ToolActivitySequence";
+import { completarEdicoes, marcarEdicoesRevertidas } from "./activity-edits";
+import { appendTextPart, appendToolPart } from "./response-parts";
+import { RespostaDoAgente } from "./RespostaDoAgente";
+import { atualizarExecucaoThread, estadoDaThread, motivoDaThread } from "./estado-thread";
+import { EstadoThreadBarra, IconeEstadoThread, rotuloEstadoThread } from "./EstadoThreadBarra";
+import { CartaoQualityGate, ThreadQualityStatus } from "./CartaoQualityGate";
+import { alvoDaFerramenta, categoriaDaFerramenta, ehAlteracaoDeArquivo, iconeDaCategoria, verboDaFerramenta } from "./ferramentas";
+import { hasMarkdownSyntax } from "./composerMarkdown";
 import { DevelopmentProgressCard, summarizeLatestDevelopmentBatch } from "./DevelopmentProgressCard";
 import {
   analyzeContextUsage,
@@ -68,17 +72,25 @@ import {
   extrairPlanoPorPassos,
   montarPromptPasso,
   montarPromptPlanejamentoPorPassos,
-  type PlannedStep,
   type StepPlanExecution,
 } from "./step-plan";
-import { carregarInboxItems, formatarInboxItemParaAgente, type InboxItem } from "./inbox-types";
+import { carregarInboxItems, formatarInboxItemParaAgente } from "./inbox-types";
 import { invoke } from "@tauri-apps/api/core";
 import { lerImagemDoProjeto, listarDiretorio, restaurarArquivos } from "../api/project";
+import { armazenarDiff, carregarDiff } from "../api/messages_db";
 import { listarSkills, type SkillInfo } from "../api/skills";
 import { cancelarExecucao, cancelarSubagente, decidirPlano, iniciarExecucao, ouvirRunEvent, salvarImagemColada } from "../api/run";
 import { lerPerfil } from "../api/settings";
 import { FERRAMENTAS, type Agent, type FileChange, type FileEntry, type ProjectInfo, type RunEvent, type WorkflowTask } from "../api/types";
 import { lerPermissoesAntigravityAgente, listarAgentes, salvarPermissoesAntigravityAgente } from "../api/agents";
+import {
+  orchestratorEnqueue,
+  orchestratorGetState,
+  orchestratorRemoveQueued,
+  orchestratorResolveDelegation,
+  orchestratorSetStepPlan,
+  type OrchestratorStepPlanState,
+} from "../api/orchestrator";
 import { RealignmentCard } from "./RealignmentCard";
 import { lerPadroesAgente } from "../api/settings";
 import { AgentAvatarGlyph } from "./agentAvatars";
@@ -87,11 +99,17 @@ import { useConfirmar } from "./Confirmacao";
 import { CodeDiffViewer, type DiffLineComment } from "./CodeDiffViewer";
 import { DevChecksModal } from "./DevChecksModal";
 import { ImportLocalSessionModal } from "./ImportLocalSessionModal";
-import { detectarDevChecks, executarDevChecks, type TaskWorktreeInfo } from "../api/dev_harness";
-import { getProjectEnvironments, setActiveEnvironment, type ProjectEnvironments } from "../api/vault";
+import type { TaskWorktreeInfo } from "../api/dev_harness";
+import { stopQualityFixes, waitQualityDelivery, continueQualityFix, acceptQualityFix, cancelDeliveryGate, deliveryGeneration, finishDeliveryGate, registerDeliveryGate, getQualityGate, invalidateUnfingerprintedQualityGates, qualityGateRepositories, listenQualityGates, loadQualityPreferences, previewQualityGate, saveQualityPreferences, startQualityGate, cancelQualityGate, type GateRequest } from "../api/quality-gate";
 import type { ReactNode } from "react";
-import { avatarGuardavel, type ChatMessage } from "./chat-types";
-import { getChatMessages, initializeChatMessages, subscribeChatMessages } from "./chat-message-store";
+import { avatarGuardavel, type ChatMessage, type ToolActivityItem } from "./chat-types";
+import { concluirAprovacao, useRunApprovals } from "./run-approvals";
+import { consumirDecisaoPassos, iniciarPlanoUmaVez, useStepDecisions } from "./inbox-decisions";
+import { definirWorktreeThread, obterWorktreeThread } from "./thread-worktrees";
+import { separarLinks, prsDeFerramenta, prsParaMensagem } from "./links";
+import { LinkExterno } from "./LinkExterno";
+import { CartaoPullRequest, DetectarPullRequests } from "./CartaoPullRequest";
+import { PrsDaConversa } from "./PrsDaConversa";
 
 interface Props {
   projetoAtual: ProjectInfo | null;
@@ -106,20 +124,21 @@ interface Props {
   threadViewId?: string | null;
   externalRunning?: boolean;
   extraContext?: string;
-  messageStoreKey?: string | null;
   messages: ChatMessage[];
   setMessages: Dispatch<SetStateAction<ChatMessage[]>>;
+  hasOlder?: boolean;
+  loadingOlder?: boolean;
+  onLoadOlder?: () => Promise<void>;
   tasks?: WorkflowTask[];
   keepToolActivityInChat?: boolean;
-  splitAberto?: boolean;
-  onAlternarSplit?: () => void;
+  /** Botões dos painéis ao lado da conversa. */
+  acoesCabecalho?: ReactNode;
+  onVoltarAoChat?: () => void;
+  onRevisar?: () => void;
   branchAtual?: string | null;
   onAbrirGit?: () => void;
   sidebarAberta?: boolean;
   onExpandirSidebar?: () => void;
-  maximizado?: boolean;
-  onAlternarMaximizado?: () => void;
-  onFechar?: () => void;
 }
 
 interface PedidoEnfileirado {
@@ -131,20 +150,32 @@ interface PedidoEnfileirado {
   threadId: string;
   runId: string;
   origin?: { chatOnly: boolean; projectRoot: string | null; chatId: string | null };
+  worktreePath?: string | null;
 }
 
 function agruparThreads(messages: ChatMessage[]) {
   const threads: { id: string; messages: ChatMessage[] }[] = [];
+  const porId = new Map<string, (typeof threads)[number]>();
   for (const [index, message] of messages.entries()) {
     if (message.developmentBatch) {
-      threads.push({ id: message.id ?? `dev-${index}`, messages: [message] });
+      const thread = { id: message.id ?? `dev-${index}`, messages: [message] };
+      threads.push(thread);
+      porId.set(thread.id, thread);
     } else if (message.role === "user" && !message.threadId) {
-      threads.push({ id: message.id ?? `legacy-${index}`, messages: [message] });
+      const thread = { id: message.id ?? `legacy-${index}`, messages: [message] };
+      threads.push(thread);
+      porId.set(thread.id, thread);
     } else {
       const id = message.threadId ?? threads.at(-1)?.id;
       if (!id) continue;
-      const thread = threads.find((item) => item.id === id);
-      if (thread) thread.messages.push(message);
+      let thread = porId.get(id);
+      if (!thread && message.threadId) {
+        // A raiz pode estar em uma página anterior do histórico.
+        thread = { id, messages: [] };
+        threads.push(thread);
+        porId.set(id, thread);
+      }
+      thread?.messages.push(message);
     }
   }
   return threads;
@@ -216,9 +247,29 @@ function textoComMencoes(text: string, agents: Agent[], comoBadge = false): Reac
   return partes;
 }
 
-function formatarInline(text: string, temProjeto: boolean, agents: Agent[] = []): ReactNode[] {
+function formatarInline(text: string, temProjeto: boolean, agents: Agent[] = [], streaming = false): ReactNode[] {
+  const links: { url: string; texto: string }[] = [];
+  const protectedText = separarLinks(text, streaming).map((part) => {
+    if (part.tipo === "texto") return part.texto;
+    const index = links.push(part) - 1;
+    return `\uE000${index}\uE001`;
+  }).join("");
+  const renderText = (value: string): ReactNode[] => {
+    const nodes: ReactNode[] = [];
+    let last = 0;
+    for (const match of value.matchAll(/\uE000(\d+)\uE001/g)) {
+      const index = match.index ?? 0;
+      nodes.push(...textoComMencoes(value.slice(last, index), agents, true));
+      const link = links[Number(match[1])];
+      if (link) nodes.push(<LinkExterno key={index} url={link.url}>{link.texto}</LinkExterno>);
+      else nodes.push(match[0]);
+      last = index + match[0].length;
+    }
+    nodes.push(...textoComMencoes(value.slice(last), agents, true));
+    return nodes;
+  };
   // Capture links even when the model inserts spaces inside `file://` or the path.
-  const partes = text.split(/(!?\[[^\]]*\]\([^\n]*?\)|`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|\*[^*]+\*|_[^_]+_|\[[^\]]+\]\([^)]+\))/gi);
+  const partes = protectedText.split(/(!?\[[^\]]*\]\([^\n]*?\)|`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|\*[^*]+\*|_[^_]+_|\[[^\]]+\]\([^)]+\))/gi);
   return partes.map((part, index) => {
     const image = part.match(/^!?\[([^\]]*)\]\((.*?)(?:\s+"[^"]*")?\)$/s);
     if (image) {
@@ -250,11 +301,11 @@ function formatarInline(text: string, temProjeto: boolean, agents: Agent[] = [])
       if (agents.some((agent) => `@${agent.name}`.toLowerCase() === inner.trim().toLowerCase())) {
         return <Fragment key={index}>{textoComMencoes(inner, agents, true)}</Fragment>;
       }
-      return <code key={index}>{inner}</code>;
+      return <code key={index}>{renderText(inner)}</code>;
     }
-    if ((part.startsWith("**") && part.endsWith("**")) || (part.startsWith("__") && part.endsWith("__"))) return <strong key={index}>{textoComMencoes(part.slice(2, -2), agents, true)}</strong>;
+    if ((part.startsWith("**") && part.endsWith("**")) || (part.startsWith("__") && part.endsWith("__"))) return <strong key={index}>{renderText(part.slice(2, -2))}</strong>;
     if (part.startsWith("~~") && part.endsWith("~~")) return <del key={index}>{part.slice(2, -2)}</del>;
-    if ((part.startsWith("*") && part.endsWith("*")) || (part.startsWith("_") && part.endsWith("_"))) return <em key={index}>{textoComMencoes(part.slice(1, -1), agents, true)}</em>;
+    if ((part.startsWith("*") && part.endsWith("*")) || (part.startsWith("_") && part.endsWith("_"))) return <em key={index}>{renderText(part.slice(1, -1))}</em>;
     const link = part.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
     if (link) {
       if (/^file:\/\//i.test(link[2]) && /\.(png|jpe?g|gif|webp|bmp|avif)(?:\?.*)?$/i.test(link[2])) {
@@ -263,7 +314,7 @@ function formatarInline(text: string, temProjeto: boolean, agents: Agent[] = [])
       const href = link[2].trim();
       const allowedExternal = /^(https?:\/\/|mailto:)/i.test(href);
       if (allowedExternal) {
-        return <a key={index} href={href} target="_blank" rel="noreferrer" onClick={(event) => { event.preventDefault(); void invoke("open_external_url", { url: href }).catch(() => {}); }}>{link[1]}</a>;
+        return <LinkExterno key={index} url={href}>{link[1]}</LinkExterno>;
       }
       const allowedLocal = /^(file:\/\/|\/|\.\.?\/|[a-zA-Z0-9._-]+\/)/i.test(href);
       if (allowedLocal) {
@@ -283,7 +334,7 @@ function formatarInline(text: string, temProjeto: boolean, agents: Agent[] = [])
       }
       return part;
     }
-    return <Fragment key={index}>{textoComMencoes(part, agents, true)}</Fragment>;
+    return <Fragment key={index}>{renderText(part)}</Fragment>;
   });
 }
 
@@ -355,31 +406,34 @@ function MiniaturaAnexo({ path, tamanho = 120, projeto = false }: { path: string
   return <ImagemCarregavel source={path} alt={path.split(/[\\/]/).at(-1) ?? t("Imagem anexada")} escopo={projeto || !absoluto ? "projeto" : "externa"} miniatura={tamanho === 120} tamanho={tamanho} />;
 }
 
-const ElapsedTimer = memo(function ElapsedTimer({ running, resetKey }: { running: boolean; resetKey: string | null }) {
+const ElapsedTimer = memo(function ElapsedTimer({ running, resetKey, startedAt, finishedAt }: {
+  running: boolean; resetKey: string | null; startedAt?: number; finishedAt?: number;
+}) {
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   useEffect(() => {
     if (!running) {
       setElapsedSeconds(0);
       return;
     }
-    const started = Date.now();
+    const started = startedAt ?? Date.now();
     setElapsedSeconds(0);
     const interval = window.setInterval(() => {
       setElapsedSeconds(Math.floor((Date.now() - started) / 1000));
     }, 1000);
     return () => window.clearInterval(interval);
-  }, [running, resetKey]);
-  if (elapsedSeconds <= 0) return null;
+  }, [running, resetKey, startedAt]);
+  const seconds = startedAt && finishedAt ? Math.max(0, Math.floor((finishedAt - startedAt) / 1000)) : elapsedSeconds;
+  if (seconds <= 0) return null;
   return (
     <Text size="xs" c="dimmed" style={{ fontVariantNumeric: "tabular-nums" }}>
-      {elapsedSeconds >= 60
-        ? `${Math.floor(elapsedSeconds / 60)}m ${String(elapsedSeconds % 60).padStart(2, "0")}s`
-        : `${elapsedSeconds}s`}
+      {seconds >= 60
+        ? `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`
+        : `${seconds}s`}
     </Text>
   );
 });
 
-const TextoFormatado = memo(function TextoFormatado({ text, temProjeto, agents = [] }: { text: string; temProjeto: boolean; agents?: Agent[] }) {
+const TextoFormatado = memo(function TextoFormatado({ text, temProjeto, agents = [], streaming = false }: { text: string; temProjeto: boolean; agents?: Agent[]; streaming?: boolean }) {
   const linhas = textoVisivelDaResposta(text).replace(/\r\n?/g, "\n").split("\n");
   const ehSeparadorTabela = (linha: string) =>
     /^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(linha)
@@ -402,7 +456,7 @@ const TextoFormatado = memo(function TextoFormatado({ text, temProjeto, agents =
     const heading = line.match(/^\s{0,3}(#{1,6})\s+(.+)$/);
     if (heading) {
       const level = Math.min(heading[1].length, 4);
-      const content = formatarInline(heading[2], temProjeto, agents);
+      const content = formatarInline(heading[2], temProjeto, agents, streaming && index === linhas.length - 1);
       if (level === 1) blocos.push(<h2 key={index}>{content}</h2>);
       else if (level === 2) blocos.push(<h3 key={index}>{content}</h3>);
       else if (level === 3) blocos.push(<h4 key={index}>{content}</h4>);
@@ -490,7 +544,7 @@ const TextoFormatado = memo(function TextoFormatado({ text, temProjeto, agents =
     // pode interromper o parágrafo, senão o loop não avança e trava a janela.
     while (index < linhas.length && linhas[index].trim() && !ehInicioTabela(index) && !/^\s*(#{1,6}\s|```|>|[-*+]\s+|\d+[.)]\s+)/.test(linhas[index])) paragraph.push(linhas[index++]);
     const partesDoParagrafo = paragraph.map((value) => value.replace(/(?: {2,}|\\)$/, ""));
-    blocos.push(<p key={`p-${index}`}>{partesDoParagrafo.map((parte, i) => <Fragment key={i}>{formatarInline(parte, temProjeto, agents)}{i < partesDoParagrafo.length - 1 && <br />}</Fragment>)}</p>);
+    blocos.push(<p key={`p-${index}`}>{partesDoParagrafo.map((parte, i) => <Fragment key={i}>{formatarInline(parte, temProjeto, agents, streaming && index === linhas.length && i === partesDoParagrafo.length - 1)}{i < partesDoParagrafo.length - 1 && <br />}</Fragment>)}</p>);
   }
   return <div className="chat-formatted">{blocos}</div>;
 });
@@ -541,6 +595,8 @@ function ChangesCard({
   const [undoing, setUndoing] = useState(false);
   const [undoingPath, setUndoingPath] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [diffError, setDiffError] = useState(false);
+  const [loadingDiff, setLoadingDiff] = useState(false);
   const visibleChanges = expanded ? changes : changes.slice(0, CHANGES_PREVIEW_LIMIT);
   const hiddenCount = changes.length - visibleChanges.length;
   const additions = changes.reduce((sum, change) => sum + change.additions, 0);
@@ -555,16 +611,28 @@ function ChangesCard({
       setUndoingPath(null);
     }
   };
+  const openDiff = async (change: FileChange | undefined) => {
+    if (!change || loadingDiff) return;
+    setLoadingDiff(true);
+    setDiffError(false);
+    try {
+      setSelected(await carregarDiff(change));
+    } catch {
+      setDiffError(true);
+    } finally {
+      setLoadingDiff(false);
+    }
+  };
   return (
     <Paper className="chat-changes" withBorder radius="md" mt="sm">
       <Group justify="space-between" px="md" py="xs" wrap="nowrap">
         <Text size="sm" fw={500}>{t("Edited {count} files", { count: changes.length })}</Text>
         <UnstyledButton
           onClick={() => void undo()}
-          disabled={undoing || changes.some((change) => change.diffAvailable === false)}
+          disabled={undoing || changes.some((change) => change.diffAvailable === false || change.redacted)}
           style={{
-            opacity: undoing || changes.some((change) => change.diffAvailable === false) ? 0.45 : 1,
-            cursor: undoing || changes.some((change) => change.diffAvailable === false) ? "default" : "pointer",
+            opacity: undoing || changes.some((change) => change.diffAvailable === false || change.redacted) ? 0.45 : 1,
+            cursor: undoing || changes.some((change) => change.diffAvailable === false || change.redacted) ? "default" : "pointer",
           }}
         >
           <Text size="sm" c="dimmed" fw={500}>{t("Undo")}</Text>
@@ -572,6 +640,7 @@ function ChangesCard({
       </Group>
       <Divider />
       <Stack gap={2} px="md" py="xs">
+        {diffError && <Alert color="red">{t("Could not load the diff.")}</Alert>}
         <ScrollArea.Autosize mah={260} type="auto">
           <Stack gap={6}>
             {visibleChanges.map((change) => {
@@ -579,7 +648,7 @@ function ChangesCard({
               return (
                 <UnstyledButton
                   key={change.path}
-                  onClick={() => setSelected(change)}
+                  onClick={() => void openDiff(change)}
                   title={change.path}
                   style={{
                     width: "100%",
@@ -596,8 +665,8 @@ function ChangesCard({
                     <Text size="sm" truncate>{fileName}</Text>
                   </Group>
                   <Group gap={8} wrap="nowrap" style={{ flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
-                    {change.additions > 0 && <Text size="sm" c="green.7">+{change.additions}</Text>}
-                    {change.deletions > 0 && <Text size="sm" c="red.7">-{change.deletions}</Text>}
+                    {change.additions > 0 && <Text size="sm" c="green">+{change.additions}</Text>}
+                    {change.deletions > 0 && <Text size="sm" c="red">-{change.deletions}</Text>}
                   </Group>
                 </UnstyledButton>
               );
@@ -617,14 +686,14 @@ function ChangesCard({
           </UnstyledButton>
         )}
         <UnstyledButton
-          onClick={() => setSelected(changes[0] ?? null)}
+          onClick={() => void openDiff(changes[0])}
           pt={4}
           style={{ display: "inline-flex", alignItems: "center", gap: 10, cursor: "pointer" }}
         >
           <Text size="sm" fw={500}>{t("View changes")}</Text>
           <Group gap={8} wrap="nowrap" style={{ fontVariantNumeric: "tabular-nums" }}>
-            <Text size="sm" c="green.7">+{additions}</Text>
-            <Text size="sm" c="red.7">-{deletions}</Text>
+            <Text size="sm" c="green">+{additions}</Text>
+            <Text size="sm" c="red">-{deletions}</Text>
           </Group>
         </UnstyledButton>
       </Stack>
@@ -641,7 +710,7 @@ function ChangesCard({
                 color="gray"
                 leftSection={<IconArrowBackUp size={13} />}
                 loading={undoingPath === selected.path}
-                disabled={selected.diffAvailable === false || undoing}
+                disabled={selected.diffAvailable === false || selected.redacted || undoing}
                 onClick={() => void undoOne(selected)}
               >
                 {t("Reverter arquivo")}
@@ -679,36 +748,37 @@ function usuarioPediuThread(texto: string): boolean {
 }
 
 interface AtividadeThreadSnapshot {
-  atividade: { titulo: string; detalhe?: string } | null;
+  atividade: { titulo: string; detalhe?: string; toolName?: string } | null;
   arquivos: string[];
 }
 
 const atividadePorThread = new Map<string, AtividadeThreadSnapshot>();
 
-const MemoizedMessageRow = memo(function MemoizedMessageRow({ children }: {
+const ChatMessageRow = memo(function ChatMessageRow({
+  id,
+  role,
+  children,
+}: {
+  id: string;
+  role: ChatMessage["role"];
   children: ReactNode;
-  message: ChatMessage;
-  threadTail: ChatMessage | undefined;
-  revision: object;
 }) {
-  return <>{children}</>;
-}, (previous, next) => previous.message === next.message
-  && previous.threadTail === next.threadTail
-  && previous.revision === next.revision);
-
-export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOriginMessages, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messageStoreKey = null, messages: initialMessages, setMessages: setMessagesProp, tasks = [], keepToolActivityInChat = true, splitAberto = false, onAlternarSplit, branchAtual = null, onAbrirGit, sidebarAberta = true, onExpandirSidebar, maximizado = false, onAlternarMaximizado, onFechar }: Props) {
-  if (messageStoreKey) initializeChatMessages(messageStoreKey, initialMessages);
-  const subscribe = useCallback((listener: () => void) => messageStoreKey ? subscribeChatMessages(messageStoreKey, listener) : () => {}, [messageStoreKey]);
-  const getSnapshot = useCallback(() => messageStoreKey ? getChatMessages(messageStoreKey) : initialMessages, [messageStoreKey, initialMessages]);
-  const storedMessages = useSyncExternalStore(
-    subscribe,
-    getSnapshot,
-    getSnapshot,
+  return (
+    <Paper component="blockquote" id={id} className={`chat-message chat-message--${role}`}>
+      {children}
+    </Paper>
   );
-  const messages = threadViewId
-    ? storedMessages.filter((message) => message.id === threadViewId || message.threadId === threadViewId)
-    : storedMessages;
-  const setMessages = setMessagesProp;
+});
+
+export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOriginMessages, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, hasOlder, loadingOlder, onLoadOlder, tasks = [], keepToolActivityInChat = true, acoesCabecalho, onVoltarAoChat, onRevisar, branchAtual = null, onAbrirGit, sidebarAberta = true, onExpandirSidebar }: Props) {
+  const [pullHosts, setPullHosts] = useState<string[]>([]);
+  useEffect(() => {
+    let live = true;
+    setPullHosts([]);
+    if (projetoAtual?.root && !chatOnly) void invoke<string[]>("github_project_pull_hosts")
+      .then((hosts) => { if (live) setPullHosts(hosts); }).catch(() => {});
+    return () => { live = false; };
+  }, [projetoAtual?.root, chatOnly]);
   const t = useT();
   const confirmar = useConfirmar();
   const idioma = useLanguage();
@@ -746,7 +816,7 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
   const runEmExecucao = useRef<string | null>(null);
   const chatOnlyExecucao = useRef(false);
   const [running, setRunning] = useState(externalRunning);
-  const [atividadeExecucao, setAtividadeExecucao] = useState<{ titulo: string; detalhe?: string } | null>(() => {
+  const [atividadeExecucao, setAtividadeExecucao] = useState<{ titulo: string; detalhe?: string; toolName?: string } | null>(() => {
     if (threadViewId) {
       const snapshot = atividadePorThread.get(threadViewId);
       if (snapshot?.atividade) return snapshot.atividade;
@@ -762,16 +832,23 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
   const [error, setError] = useState<string | null>(null);
   const [suggestion, setSuggestion] = useState<"file" | "skill" | null>(null);
   const [suggestionIndex, setSuggestionIndex] = useState(0);
-  const [pendingPlan, setPendingPlan] = useState<string | null>(null);
-  const [pendingApprovalRunId, setPendingApprovalRunId] = useState<string | null>(null);
-  const [pendingApprovalThreadId, setPendingApprovalThreadId] = useState<string | null>(null);
+  const aprovacoes = useRunApprovals();
+  const aprovacao = aprovacoes.find((item) => item.kind === "plan" && (
+    threadViewId ? item.threadId === threadViewId
+      : Boolean(item.threadId && messages.some((message) => message.id === item.threadId || message.threadId === item.threadId))
+  ));
+  const pendingPlan = aprovacao?.plan ?? null;
+  const pendingApprovalRunId = aprovacao?.runId ?? null;
+  const pendingApprovalThreadId = aprovacao?.threadId ?? null;
   const [showRejectInput, setShowRejectInput] = useState(false);
-  const [pendingStepApproval, setPendingStepApproval] = useState(false);
-  const [pendingApprovalId, setPendingApprovalId] = useState<string | null>(null);
+  const pendingStepApproval = Boolean(aprovacao?.stepApproval);
+  const pendingApprovalId = aprovacao?.approvalId ?? null;
   const [feedback, setFeedback] = useState("");
   const [deciding, setDeciding] = useState(false);
   const [modoPorPassos, setModoPorPassos] = useState(false);
+  const [modoPlano, setModoPlano] = useState(false);
   const [stepPlan, setStepPlan] = useState<StepPlanExecution | null>(null);
+  const decisoesPassos = useStepDecisions();
   const stepPlanRef = useRef<StepPlanExecution | null>(null);
   stepPlanRef.current = stepPlan;
   const planningRunIdRef = useRef<{ runId: string; planThreadId: string; originalRequest: string; selectedAgentId?: string; attachments: string[] } | null>(null);
@@ -780,60 +857,128 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
   const [taskFormOpen, setTaskFormOpen] = useState(false);
   const [importSessionOpen, setImportSessionOpen] = useState(false);
   const [devChecksOpen, setDevChecksOpen] = useState(false);
+  useEffect(() => {
+    // O chat principal continua montado atrás da thread; só um dos dois atende.
+    const open = (event: Event) => {
+      const alvo = (event as CustomEvent<{ threadId?: string } | null>).detail?.threadId ?? null;
+      if (alvo === threadViewId) setDevChecksOpen(true);
+    };
+    window.addEventListener("agork:open-quality", open);
+    return () => window.removeEventListener("agork:open-quality", open);
+  }, [threadViewId]);
   const [activeWorktree, setActiveWorktree] = useState<TaskWorktreeInfo | null>(null);
   const activeWorktreeRef = useRef<TaskWorktreeInfo | null>(null);
   activeWorktreeRef.current = activeWorktree;
-  const wasRunningRef = useRef(false);
-
+  const threadWorktreeId = threadViewId ?? threadRespostaId ?? threadAbertaId;
   useEffect(() => {
-    const acabouDeFinalizar = wasRunningRef.current && !running;
-    wasRunningRef.current = running;
-    if (!acabouDeFinalizar || chatOnly || !projetoAtual?.root) return;
-    let autoGateAtivo = false;
-    try {
-      autoGateAtivo = localStorage.getItem("agork.devHarness.autoGate") === "true";
-    } catch {
-      return;
-    }
-    if (!autoGateAtivo) return;
-    const alvoDir = activeWorktreeRef.current?.path || projetoAtual.root;
-    void detectarDevChecks(alvoDir)
-      .then((det) => (det.checks.length > 0 ? executarDevChecks(alvoDir, det.checks) : []))
-      .then((results) => {
-        const falhas = results.filter((r) => !r.passed);
-        if (falhas.length === 0) return;
-        const blocos = falhas.map((r) => `### Falha em \`${r.label}\` (exit ${r.exitCode})\n\`\`\`\n${r.output || "(sem saída)"}\n\`\`\``);
-        const prompt = `[Auto-gate] Os seguintes checks falharam após a última entrega. Corrija os erros:\n\n${blocos.join("\n\n")}`;
-        atualizarDraft((current) => [current.trim(), prompt].filter(Boolean).join("\n\n"), true);
-        composerRef.current?.focus();
-      })
-      .catch(() => {});
-  }, [running, chatOnly, projetoAtual?.root]);
-  const [projectEnvs, setProjectEnvs] = useState<ProjectEnvironments | null>(null);
-
-  useEffect(() => {
-    if (chatOnly || !projetoAtual?.root) {
-      setProjectEnvs(null);
-      return;
-    }
-    let ativo = true;
-    getProjectEnvironments(projetoAtual.root)
-      .then((envs) => {
-        if (ativo) setProjectEnvs(envs);
-      })
-      .catch(() => {
-        if (ativo) setProjectEnvs(null);
-      });
-    return () => {
-      ativo = false;
-    };
-  }, [chatOnly, projetoAtual?.root]);
+    setActiveWorktree(projetoAtual?.root && threadWorktreeId
+      ? obterWorktreeThread(projetoAtual.root, threadWorktreeId) : null);
+  }, [projetoAtual?.root, threadWorktreeId]);
+  const selecionarWorktree = (worktree: TaskWorktreeInfo | null) => {
+    setActiveWorktree(worktree);
+    if (projetoAtual?.root && threadWorktreeId) definirWorktreeThread(projetoAtual.root, threadWorktreeId, worktree);
+  };
   const [taskTitle, setTaskTitle] = useState("");
   const [taskGoal, setTaskGoal] = useState("");
   const [taskDoneWhen, setTaskDoneWhen] = useState("");
   const imagensAntesDaExecucao = useRef<{ root: string; paths: Set<string>; chatOnly: boolean; threadId: string | null; runId: string } | null>(null);
   const filaExecucao = useRef<PedidoEnfileirado[]>([]);
   const [queuedMessages, setQueuedMessages] = useState<Array<{ runId: string; preview: string; agentName?: string }>>([]);
+  const orchestratorScope = chatOnly ? `chat:${chatId ?? "default"}` : (projetoAtual?.root ?? "global");
+  const orchestratorScopeRef = useRef(orchestratorScope);
+  orchestratorScopeRef.current = orchestratorScope;
+  const orchestratorHydratedScopeRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    let ativo = true;
+    orchestratorHydratedScopeRef.current = null;
+    void orchestratorGetState(orchestratorScope)
+      .then((state) => {
+        if (!ativo) return;
+        orchestratorHydratedScopeRef.current = orchestratorScope;
+        if (state.queue.length > 0 && filaExecucao.current.length === 0) {
+          filaExecucao.current = state.queue.map((item) => ({
+            request: item.prompt,
+            selectedAgentId: item.selectedAgentId ?? undefined,
+            chatOnly: item.chatOnly,
+            planMode: item.planMode,
+            attachments: item.attachments ?? [],
+            threadId: item.threadId ?? "",
+            runId: item.id,
+            origin: {
+              chatOnly: item.chatOnly,
+              projectRoot: item.originProjectRoot ?? (item.chatOnly ? null : (projetoAtualRef.current?.root ?? null)),
+              chatId: item.originChatId ?? (item.chatOnly ? (chatIdAtualRef.current ?? null) : null),
+            },
+          }));
+          sincronizarFilaVisivel();
+        }
+        if (state.activeStepPlan && !stepPlanRef.current) {
+          const restored = state.activeStepPlan;
+          const stepThreadIds: Record<string, string> = {};
+          const completedStepIds: string[] = [];
+          const steps = restored.steps.map((s) => {
+            const stepId = `step-${s.index + 1}`;
+            if (s.threadId) stepThreadIds[stepId] = s.threadId;
+            if (s.status === "done") completedStepIds.push(stepId);
+            return {
+              id: stepId,
+              title: s.title,
+              prompt: s.prompt || s.description,
+            };
+          });
+          setStepPlan({
+            planThreadId: restored.planThreadId,
+            originalRequest: restored.originalRequest,
+            summary: "",
+            selectedAgentId: restored.selectedAgentId ?? undefined,
+            attachments: restored.attachments ?? [],
+            steps,
+            currentIndex: restored.currentIndex,
+            status: restored.status === "draft" ? "awaiting_approval" : restored.status,
+            stepThreadIds,
+            completedStepIds,
+            changedFiles: [],
+          });
+        }
+      })
+      .catch(() => {
+        if (ativo) orchestratorHydratedScopeRef.current = orchestratorScope;
+      });
+    return () => {
+      ativo = false;
+    };
+  }, [orchestratorScope]);
+
+  useEffect(() => {
+    if (orchestratorHydratedScopeRef.current !== orchestratorScope) return;
+    const payload: OrchestratorStepPlanState | null = stepPlan
+      ? {
+          planThreadId: stepPlan.planThreadId,
+          originalRequest: stepPlan.originalRequest,
+          selectedAgentId: stepPlan.selectedAgentId ?? null,
+          attachments: stepPlan.attachments,
+          steps: stepPlan.steps.map((s, index) => ({
+            index,
+            title: s.title,
+            description: s.prompt,
+            prompt: s.prompt,
+            acceptance: [],
+            pauseAfter: false,
+            threadId: stepPlan.stepThreadIds[s.id] ?? null,
+            status: stepPlan.completedStepIds.includes(s.id)
+              ? "done"
+              : index === stepPlan.currentIndex && stepPlan.status === "running"
+                ? "running"
+                : "pending",
+          })),
+          currentIndex: stepPlan.currentIndex,
+          status: stepPlan.status,
+          pausedAfterIndex: null,
+        }
+      : null;
+    void orchestratorSetStepPlan(orchestratorScope, payload).catch(() => {});
+  }, [orchestratorScope, stepPlan]);
   const sincronizarFilaVisivel = () => {
     setQueuedMessages(
       filaExecucao.current.map((item) => {
@@ -860,14 +1005,44 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
             chatId: pedido.chatOnly ? (chatIdAtualRef.current ?? null) : null,
           },
         };
+    if (!pedido.chatOnly && comOrigem.worktreePath === undefined) {
+      const root = comOrigem.origin?.projectRoot;
+      const selected = root ? obterWorktreeThread(root, pedido.threadId) ?? activeWorktreeRef.current : null;
+      comOrigem.worktreePath = selected?.path ?? null;
+      if (root && selected) definirWorktreeThread(root, pedido.threadId, selected);
+    }
+    if (comOrigem.origin?.projectRoot) {
+      cancelDeliveryGate(comOrigem.origin.projectRoot);
+      void stopQualityFixes(comOrigem.origin.projectRoot).catch(console.error);
+    }
     filaExecucao.current.push(comOrigem);
+    void orchestratorEnqueue(orchestratorScopeRef.current, {
+      id: comOrigem.runId,
+      prompt: comOrigem.request,
+      selectedAgentId: comOrigem.selectedAgentId ?? null,
+      threadId: comOrigem.threadId || null,
+      planMode: comOrigem.planMode,
+      chatOnly: comOrigem.chatOnly,
+      attachments: comOrigem.attachments,
+      originProjectRoot: comOrigem.origin?.projectRoot ?? null,
+      originChatId: comOrigem.origin?.chatId ?? null,
+    }).catch(() => {});
+    if (comOrigem.threadId && runEmExecucao.current && ![...activeRunsRef.current.values()].some(run => run.threadId === comOrigem.threadId)) {
+      window.dispatchEvent(new CustomEvent("agork:thread-status", { detail: { threadId: comOrigem.threadId, status: "queued" } }));
+    }
     sincronizarFilaVisivel();
   };
   const removerDaFila = (runId: string) => {
+    const removed = filaExecucao.current.find(item => item.runId === runId);
     filaExecucao.current = filaExecucao.current.filter((item) => item.runId !== runId);
+    void orchestratorRemoveQueued(orchestratorScopeRef.current, runId).catch(() => {});
+    if (removed?.threadId && !filaExecucao.current.some(item => item.threadId === removed.threadId)
+      && ![...activeRunsRef.current.values()].some(run => run.threadId === removed.threadId)) {
+      window.dispatchEvent(new CustomEvent("agork:thread-status", { detail: { threadId: removed.threadId, status: "idle" } }));
+    }
     sincronizarFilaVisivel();
   };
-  const iniciarPedidoRef = useRef<(prompt: string, selectedAgentId?: string, chatOnly?: boolean, planMode?: boolean, attachments?: string[], runId?: string) => Promise<void>>(async () => {});
+  const iniciarPedidoRef = useRef<(prompt: string, selectedAgentId?: string, chatOnly?: boolean, planMode?: boolean, attachments?: string[], runId?: string, threadId?: string, worktreePath?: string | null) => Promise<void>>(async () => {});
   const proximoDaFilaRef = useRef<() => void>(() => {});
   const mensagensAtuais = useRef(messages);
   mensagensAtuais.current = messages;
@@ -891,6 +1066,7 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
         origin: { chatOnly: boolean; projectRoot: string | null; chatId: string | null };
         messageId: string | null;
         agentName: string | null;
+        startedAt: number;
       }
     >
   >(new Map());
@@ -898,6 +1074,28 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
     a: { chatOnly: boolean; projectRoot: string | null; chatId: string | null },
     b: { chatOnly: boolean; projectRoot: string | null; chatId: string | null },
   ) => a.chatOnly === b.chatOnly && a.projectRoot === b.projectRoot && a.chatId === b.chatId;
+  const pararExecucaoVisivel = () => {
+    const origin = {
+      chatOnly,
+      projectRoot: chatOnly ? null : (projetoAtual?.root ?? null),
+      chatId: chatOnly ? chatId : null,
+    };
+    const threadId = threadViewId ?? threadRespostaId;
+    const active = [...activeRunsRef.current.values()].reverse().find((run) =>
+      mesmaOrigem(run.origin, origin) && (!threadId || run.threadId === threadId));
+    if (!active) return;
+    filaExecucao.current = filaExecucao.current.filter((item) => {
+      const itemOrigin = item.origin ?? {
+        chatOnly: item.chatOnly,
+        projectRoot: item.chatOnly ? null : (projetoAtual?.root ?? null),
+        chatId: item.chatOnly ? chatId : null,
+      };
+      return !mesmaOrigem(itemOrigin, origin) || item.threadId !== active.threadId;
+    });
+    sincronizarFilaVisivel();
+    setAtividadeExecucao({ titulo: "Cancelando…" });
+    void cancelarExecucao(active.runId).catch((error) => setError(textoDoErro(error)));
+  };
   const haExecucaoNaMesmaThreadEMesmoAgente = (
     origin: { chatOnly: boolean; projectRoot: string | null; chatId: string | null },
     threadId: string | null,
@@ -929,6 +1127,8 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
       atualizarMensagensAtuais.current(update);
     }
   };
+  const contextoResposta = useMemo(() => ({ agents, root: projetoAtual?.root, keepToolActivityInChat, t }),
+    [agents, projetoAtual?.root, keepToolActivityInChat, t]);
   const agentesAtuais = useRef(agents);
   agentesAtuais.current = agents;
   const agenteExecucaoAtual = useRef<string | null>(null);
@@ -947,8 +1147,30 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
   const agentsRenderedInComposer = useRef(agents);
   const composicaoTecladoAtiva = useRef(false);
   const scrollViewportRef = useRef<HTMLDivElement>(null);
+  const seguirFimDoHistorico = useRef(true);
+  const paginaAnteriorAnchor = useRef<{ height: number; top: number; count: number } | null>(null);
+  const [erroPaginaAnterior, setErroPaginaAnterior] = useState(false);
+  useLayoutEffect(() => {
+    const anchor = paginaAnteriorAnchor.current;
+    const viewport = scrollViewportRef.current;
+    if (!anchor || !viewport || messages.length <= anchor.count) return;
+    viewport.scrollTop = anchor.top + viewport.scrollHeight - anchor.height;
+    paginaAnteriorAnchor.current = null;
+  }, [messages]);
+  const carregarMaisAntigas = async () => {
+    if (!onLoadOlder) return;
+    const viewport = scrollViewportRef.current;
+    seguirFimDoHistorico.current = false;
+    paginaAnteriorAnchor.current = viewport
+      ? { height: viewport.scrollHeight, top: viewport.scrollTop, count: messages.length } : null;
+    setErroPaginaAnterior(false);
+    try { await onLoadOlder(); }
+    catch { paginaAnteriorAnchor.current = null; setErroPaginaAnterior(true); }
+  };
+  useEffect(() => { seguirFimDoHistorico.current = true; }, [threadViewId, projetoAtual?.root, chatId]);
   const fimDoHistorico = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    if (!seguirFimDoHistorico.current) return;
     const viewport = scrollViewportRef.current;
     if (viewport) {
       requestAnimationFrame(() => {
@@ -959,94 +1181,8 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
       fimDoHistorico.current?.scrollIntoView({ block: "end" });
     }
   }, [messages, running, atividadeExecucao, arquivosEmEdicao, pendingPlan, threadViewId]);
-  useEffect(() => {
-    const onInboxDecision = (event: Event) => {
-      const detail = (event as CustomEvent<{
-        item: InboxItem;
-        approved: boolean;
-        editedSteps?: PlannedStep[];
-        feedback: string;
-      }>).detail;
-      if (!detail?.item) return;
-      if (detail.item.kind === "workflow-approval" && detail.item.approvalId) {
-        void decidirPlano(detail.approved, detail.feedback || "", detail.item.approvalId).catch(() => {});
-        setPendingPlan(null);
-        setPendingApprovalId(null);
-        setPendingApprovalRunId(null);
-        setPendingApprovalThreadId(null);
-        return;
-      }
-      if (detail.item.kind === "step-plan") {
-        const current = stepPlanRef.current;
-        if (!current || current.planThreadId !== detail.item.threadId) return;
-        if (detail.approved) {
-          const stepsFinais = detail.editedSteps && detail.editedSteps.length > 0 ? detail.editedSteps : current.steps;
-          atualizarMensagensAtuais.current((msgs) =>
-            msgs.map((msg) => (msg.id === current.planThreadId ? { ...msg, threadStatus: "done" } : msg)),
-          );
-          executarProximoPassoRef.current({ ...current, steps: stepsFinais, status: "running" }, 0);
-        } else {
-          setStepPlan(null);
-          const novoRunId = crypto.randomUUID();
-          planningRunIdRef.current = {
-            runId: novoRunId,
-            planThreadId: current.planThreadId,
-            originalRequest: current.originalRequest,
-            selectedAgentId: current.selectedAgentId,
-            attachments: current.attachments,
-          };
-          const promptRevisao = montarPromptPlanejamentoPorPassos(
-            `${current.originalRequest}\n\nAjustes solicitados pelo usuário no plano [${detail.item.id}]:\n${detail.feedback}`,
-          );
-          enfileirarPedido({
-            request: promptRevisao,
-            selectedAgentId: current.selectedAgentId,
-            chatOnly: false,
-            planMode: false,
-            attachments: current.attachments,
-            threadId: current.planThreadId,
-            runId: novoRunId,
-          });
-          if (!runEmExecucao.current) {
-            setRunning(true);
-            threadEmExecucao.current = current.planThreadId;
-            chatOnlyExecucao.current = false;
-            proximoDaFilaRef.current();
-          }
-        }
-      }
-    };
-    window.addEventListener("agork:inbox-decision", onInboxDecision);
-    return () => window.removeEventListener("agork:inbox-decision", onInboxDecision);
-  }, []);
+  // Ouvinte de `agork:inbox-decision` permanece único no bloco abaixo (#85).
 
-  useEffect(() => {
-    const sincronizarAprovacao = (event: Event) => {
-      const detail = (event as CustomEvent<{
-        plan: string;
-        stepApproval: boolean;
-        approvalId: string;
-        runId?: string | null;
-        threadId?: string | null;
-      } | null>).detail;
-      if (!detail) {
-        setPendingPlan(null);
-        setPendingStepApproval(false);
-        setPendingApprovalId(null);
-        setPendingApprovalRunId(null);
-        setPendingApprovalThreadId(null);
-        setFeedback("");
-      } else {
-        setPendingPlan(detail.plan);
-        setPendingStepApproval(detail.stepApproval);
-        setPendingApprovalId(detail.approvalId);
-        setPendingApprovalRunId(detail.runId ?? null);
-        setPendingApprovalThreadId(detail.threadId ?? null);
-      }
-    };
-    window.addEventListener("agork:approval-state", sincronizarAprovacao);
-    return () => window.removeEventListener("agork:approval-state", sincronizarAprovacao);
-  }, []);
 
   useEffect(() => {
     if (threadViewId) return;
@@ -1079,47 +1215,6 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
       setArquivosEmEdicao([]);
     }
   }, [externalRunning, threadViewId]);
-
-  useEffect(() => {
-    if (!threadViewId) return;
-    const sincronizarStatusThread = (event: Event) => {
-      const detail = (event as CustomEvent<{ threadId?: string; status?: "running" | "done" | "error" | "completed" | "idle" }>).detail;
-      if (!detail || detail.threadId !== threadViewId) return;
-      if (detail.status === "running") {
-        setRunning(true);
-        const snapshot = atividadePorThread.get(threadViewId);
-        if (snapshot?.atividade) {
-          setAtividadeExecucao(snapshot.atividade);
-          setArquivosEmEdicao(snapshot.arquivos);
-        } else {
-          setAtividadeExecucao((atual) => atual ?? { titulo: t("Agente trabalhando…") });
-        }
-      } else if (!runEmExecucao.current) {
-        setRunning(false);
-        setAtividadeExecucao(null);
-        setArquivosEmEdicao([]);
-      }
-    };
-    const sincronizarAtividadeThread = (event: Event) => {
-      const detail = (event as CustomEvent<{ threadId?: string; atividade?: { titulo: string; detalhe?: string } | null; arquivos?: string[] }>).detail;
-      if (!detail || detail.threadId !== threadViewId) return;
-      setAtividadeExecucao(detail.atividade ?? null);
-      setArquivosEmEdicao(detail.arquivos ?? []);
-    };
-    const sincronizarSubagentes = (event: Event) => {
-      const detail = (event as CustomEvent<{ threadId?: string; items?: Array<{ subagentRunId: string; agentId: string; agentName: string; task: string; status: "running" | "completed" | "failed" | "cancelled" }> }>).detail;
-      if (!detail || (detail.threadId && detail.threadId !== threadViewId)) return;
-      setSubagentesAtivos(detail.items ?? []);
-    };
-    window.addEventListener("agork:thread-status", sincronizarStatusThread);
-    window.addEventListener("agork:thread-activity", sincronizarAtividadeThread);
-    window.addEventListener("agork:subagent-status", sincronizarSubagentes);
-    return () => {
-      window.removeEventListener("agork:thread-status", sincronizarStatusThread);
-      window.removeEventListener("agork:thread-activity", sincronizarAtividadeThread);
-      window.removeEventListener("agork:subagent-status", sincronizarSubagentes);
-    };
-  }, [threadViewId]);
 
   useEffect(() => {
     if (compact && threadViewId !== null) return;
@@ -1180,18 +1275,11 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
     window.addEventListener("agork:thread-close", fecharThread);
     window.addEventListener("agork:thread-agent-started", anunciarInicioTarefa);
     window.addEventListener("agork:thread-agent-finished", anunciarFimTarefa);
-    const limparAprovacao = () => {
-      setPendingPlan(null);
-      setPendingApprovalId(null);
-      setFeedback("");
-    };
-    window.addEventListener("agork:approval-decided", limparAprovacao);
     return () => {
       window.removeEventListener("agork:activity-open", abrirAtividade);
       window.removeEventListener("agork:thread-close", fecharThread);
       window.removeEventListener("agork:thread-agent-started", anunciarInicioTarefa);
       window.removeEventListener("agork:thread-agent-finished", anunciarFimTarefa);
-      window.removeEventListener("agork:approval-decided", limparAprovacao);
     };
   }, [compact, threadViewId]);
   const agentsById = useMemo(() => new Map(agents.map((agent) => [agent.id, agent])), [agents]);
@@ -1213,10 +1301,6 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
   const imagensRecentes = useMemo(
     () => [...messages].reverse().flatMap((message) => message.images?.filter((image) => image.root === "chat" || image.root === "attachment" || image.root === projetoAtual?.root).map((image) => ({ ...image, threadId: message.threadId ?? message.id })) ?? []),
     [messages, projetoAtual?.root],
-  );
-  const messageRowRevision = useMemo(
-    () => ({ agents, projectRoot: projetoAtual?.root, idioma, keepToolActivityInChat, running, threadAbertaId, selectedAgentId }),
-    [agents, projetoAtual?.root, idioma, keepToolActivityInChat, running, threadAbertaId, selectedAgentId],
   );
   // Imagens de avatar não ficam na mensagem (ver avatarGuardavel): vêm do perfil ou do agente.
   const agenteDaMensagem = (message: ChatMessage) =>
@@ -1314,6 +1398,9 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
     let unlisten: (() => void) | undefined;
     let cancelado = false;
     const deltaBuffers = new Map<string, { deltas: string; textoDelta: string; threadId?: string }>();
+    const prsCriados = new Map<string, ReturnType<typeof prsDeFerramenta>>();
+    const chamadasPr = new Map<string, { name: string; input?: string; summary: string }>();
+    const toolMessagesByRun = new Map<string, Set<string>>();
     let frameDelta: number | null = null;
     const acrescentarParaRun = (runId: string | undefined, texto: string, separador = "\n", threadIdHint?: string) => {
       if (!texto) return;
@@ -1335,7 +1422,7 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
         }
         if (activeIndex >= 0) {
           return current.map((message, index) => index === activeIndex
-            ? { ...message, text: `${message.text}${message.text ? separador : ""}${texto}` }
+            ? appendTextPart(message, texto, separador)
             : message);
         }
         const isChatOnlyRun = activeRun ? activeRun.chatOnly : chatOnlyAtual.current;
@@ -1353,6 +1440,7 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
             threadId: fallbackThreadId,
             role: "assistant",
             text: texto,
+            partes: [{ tipo: "texto", texto }],
             name: activeAgent ?? "Agork",
           },
         ];
@@ -1379,6 +1467,7 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
       }
     };
     ouvirRunEvent((event: RunEvent) => {
+      if (event.qualityFix) return;
       const runKey = event.runId ?? "__default__";
       let activeRun = event.runId ? activeRunsRef.current.get(event.runId) : undefined;
       const effectiveThreadId = event.threadId ?? activeRun?.threadId ?? threadEmExecucao.current ?? undefined;
@@ -1398,6 +1487,7 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
           },
           messageId: null,
           agentName: null,
+          startedAt: Date.now(),
         };
         activeRunsRef.current.set(event.runId, activeRun);
       }
@@ -1450,13 +1540,14 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
         acrescentarParaRun(event.runId, textoDoAvisoAtual.current(event), "\n", effectiveThreadId);
       } else if (event.kind === "agent") {
         flushDeltas(event.runId);
+        const previousMessageId = activeRun?.messageId;
         const buf = deltaBuffers.get(runKey);
         if (buf) buf.textoDelta = "";
         agenteExecucaoAtual.current = event.name;
         agenteIdExecucaoAtual.current = event.id;
         const atividadeAgente = {
           titulo: tAtual.current("{name} está trabalhando", { name: event.name }),
-          detalhe: event.model ? `${event.model} · aguardando resposta…` : "Aguardando resposta do modelo…",
+          detalhe: event.model ? `${event.model} · ${tAtual.current("aguardando resposta…")}` : tAtual.current("Aguardando resposta do modelo…"),
         };
         if (effectiveThreadId) {
           const prev = atividadePorThread.get(effectiveThreadId);
@@ -1473,14 +1564,44 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
           activeRun.agentName = event.name;
           if (!activeRun.agentId) activeRun.agentId = event.id;
         }
-        atualizarMensagensParaRun(event.runId, (current) => [...current, { id: messageId, threadId: effectiveThreadId, role: "assistant", text: "", agentId: event.id, name: event.name, avatar: avatarGuardavel(event.avatar), model: event.model, tool: event.tool, agentRole: event.role }]);
+        atualizarMensagensParaRun(event.runId, (current) => [
+          ...current.map(message => previousMessageId && message.id === previousMessageId
+            ? { ...message, finishedAt: Date.now() } : message),
+          { id: messageId, threadId: effectiveThreadId, role: "assistant", text: "", startedAt: Date.now(), agentId: event.id, name: event.name, avatar: avatarGuardavel(event.avatar), model: event.model, tool: event.tool, agentRole: event.role },
+        ]);
       } else if (event.kind === "tool-use") {
+        let toolMessages = toolMessagesByRun.get(runKey ?? "__default__");
+        if (!toolMessages) { toolMessages = new Set(); toolMessagesByRun.set(runKey ?? "__default__", toolMessages); }
+        const currentToolMessages = toolMessages;
+        const callKey = `${event.runId ?? "__default__"}:${event.callId ?? event.name}`;
+        const previousCall = chamadasPr.get(callKey);
+        const call = { name: event.name || previousCall?.name || "", input: event.input ?? previousCall?.input,
+          summary: event.summary || previousCall?.summary || "" };
+        chamadasPr.set(callKey, call);
+        const created = prsDeFerramenta(call.name, call.input, call.summary, event.output);
+        if (created.length) {
+          const key = event.runId ?? "__default__";
+          const combined = [...(prsCriados.get(key) ?? []), ...created];
+          prsCriados.set(key, [...new Map(combined.map((pr) => [`${pr.owner}/${pr.repo}#${pr.numero}`.toLowerCase(), pr])).values()]);
+        }
         flushDeltas(event.runId);
         const agenteAtivo = activeRun?.agentName ?? agenteExecucaoAtual.current;
-        const atividadeTool = { titulo: agenteAtivo ? tAtual.current("{name} está usando {tool}", { name: agenteAtivo, tool: event.name }) : tAtual.current("Executando {tool}", { tool: event.name }), detalhe: event.summary || undefined };
+        const categoriaTool = categoriaDaFerramenta(event.name);
+        const alvoTool = alvoDaFerramenta(
+          { callId: event.callId ?? "", name: event.name, summary: event.summary, input: event.input },
+          projetoAtual?.root,
+        );
+        const verboTool = verboDaFerramenta(categoriaTool, true, tAtual.current);
+        const atividadeTool = {
+          titulo: agenteAtivo
+            ? `${agenteAtivo} · ${verboTool}`
+            : verboTool,
+          detalhe: alvoTool || event.summary || undefined,
+          toolName: event.name,
+        };
         setAtividadeExecucao(atividadeTool);
-        const caminhoEditado = /^(?:edit|write|multiedit|notebookedit|file_change|apply_patch|replace_file_content|write_to_file|patch|str_replace)$/i.test(event.name.trim())
-          ? event.summary.trim()
+        const caminhoEditado = ehAlteracaoDeArquivo(event.name)
+          ? alvoTool
           : "";
         if (effectiveThreadId) {
           const prev = atividadePorThread.get(effectiveThreadId);
@@ -1512,34 +1633,40 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
             }
           }
           const now = Date.now();
+          const generatedCallId = event.callId || crypto.randomUUID();
+          const incomingStatus = event.status ?? "unknown";
           if (targetIdx < 0) {
             const novoId = crypto.randomUUID();
             mensagemAgenteAtual.current = novoId;
+            currentToolMessages.add(novoId);
             return [...current, {
               id: novoId,
               threadId: effectiveThreadId,
               role: "assistant",
               text: "",
+              partes: [{ tipo: "ferramentas", callIds: [generatedCallId] }],
               agentId: agenteIdExecucaoAtual.current ?? undefined,
               name: agenteExecucaoAtual.current ?? "Agork",
               tools: [{
-                callId: event.callId,
+                callId: generatedCallId,
                 name: event.name,
                 summary: event.summary,
-                status: event.status ?? "completed",
+                status: incomingStatus,
                 input: event.input,
                 output: event.output,
+                edits: event.edits,
                 startedAt: now,
-                finishedAt: event.status === "running" ? undefined : now,
+                finishedAt: incomingStatus === "running" ? undefined : now,
               }],
             }];
           }
           const alvo = current[targetIdx];
+          if (alvo.id) currentToolMessages.add(alvo.id);
           const prevTools = alvo.tools ?? [];
           const existingIdx = event.callId
             ? prevTools.findIndex((item) => item.callId === event.callId)
             : -1;
-          const nextTools = existingIdx >= 0
+          const nextTools: ToolActivityItem[] = existingIdx >= 0
             ? prevTools.map((item, idx) => idx === existingIdx ? {
                 ...item,
                 name: event.name || item.name,
@@ -1547,90 +1674,77 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
                 status: event.status ?? item.status,
                 input: event.input ?? item.input,
                 output: event.output ?? item.output,
+                edits: event.edits?.length ? event.edits : item.edits,
                 finishedAt: event.status && event.status !== "running" ? now : item.finishedAt,
               } : item)
             : [
                 ...prevTools,
                 {
-                  callId: event.callId,
+                  callId: generatedCallId,
                   name: event.name,
                   summary: event.summary,
-                  status: event.status ?? "completed",
+                  status: incomingStatus,
                   input: event.input,
                   output: event.output,
+                  edits: event.edits,
                   startedAt: now,
-                  finishedAt: event.status === "running" ? undefined : now,
+                  finishedAt: incomingStatus === "running" ? undefined : now,
                 },
               ];
-          return current.map((item, idx) => (idx === targetIdx ? { ...alvo, tools: nextTools } : item));
+          return current.map((item, idx) => (idx === targetIdx
+            ? { ...(existingIdx >= 0 ? alvo : appendToolPart(alvo, generatedCallId)), tools: nextTools } : item));
         });
       } else if (event.kind === "usage") {
-        flushDeltas();
-        atualizarMensagensDaExecucao((current) => {
-          const alvoId = mensagemAgenteAtual.current;
-          let idx = alvoId ? current.findIndex((item) => item.id === alvoId) : -1;
-          if (idx >= 0 && event.tool && current[idx]?.tool && current[idx]?.tool !== event.tool) {
-            idx = -1;
-          }
-          if (idx < 0 && event.tool) {
-            for (let i = current.length - 1; i >= 0; i -= 1) {
-              const item = current[i];
-              if (item.role === "assistant" && item.tool === event.tool && (!threadEmExecucao.current || item.threadId === threadEmExecucao.current)) {
-                idx = i;
-                break;
-              }
-            }
-          }
-          if (idx < 0) {
-            for (let i = current.length - 1; i >= 0; i -= 1) {
-              const item = current[i];
-              if (item.role === "assistant" && (!threadEmExecucao.current || item.threadId === threadEmExecucao.current)) {
-                idx = i;
-                break;
-              }
-            }
-          }
+        flushDeltas(event.runId);
+        const alvoId = activeRun?.messageId ?? (!event.runId ? mensagemAgenteAtual.current : null);
+        atualizarMensagensParaRun(event.runId, (current) => {
+          const idx = alvoId ? current.findIndex((item) => item.id === alvoId) : -1;
           if (idx < 0 || current[idx]?.role !== "assistant") return current;
           const alvo = current[idx];
           const anterior = alvo.usage ?? { inputTokens: 0, outputTokens: 0 };
+          // `usage` acumula o consumo total da resposta (#140); a ocupação da janela chega em `context-window`.
+          const nextInputTokens =
+            event.mode === "delta"
+              ? anterior.inputTokens + event.inputTokens
+              : Math.max(anterior.inputTokens, event.inputTokens);
+          const nextOutputTokens =
+            event.mode === "delta"
+              ? anterior.outputTokens + event.outputTokens
+              : Math.max(anterior.outputTokens, event.outputTokens);
           return current.map((item, i) => i === idx ? {
             ...item,
             usage: {
-              inputTokens: event.mode === "delta" ? anterior.inputTokens + event.inputTokens : event.inputTokens,
-              outputTokens: event.mode === "delta" ? anterior.outputTokens + event.outputTokens : event.outputTokens,
+              inputTokens: nextInputTokens,
+              outputTokens: nextOutputTokens,
             },
           } : item);
         });
+      } else if (event.kind === "context-window") {
+        flushDeltas(event.runId);
+        const alvoId = activeRun?.messageId ?? (!event.runId ? mensagemAgenteAtual.current : null);
+        atualizarMensagensParaRun(event.runId, (current) => {
+          const idx = alvoId ? current.findIndex((item) => item.id === alvoId) : -1;
+          if (idx < 0 || current[idx]?.role !== "assistant") return current;
+          const alvo = current[idx];
+          const prev = alvo.contextWindow;
+          const usedTokens = event.usedTokens > 0 ? event.usedTokens : (prev?.usedTokens ?? 0);
+          const limitTokens = event.limitTokens ?? prev?.limitTokens ?? null;
+          return current.map((item, i) =>
+            i === idx ? { ...item, contextWindow: { usedTokens, limitTokens } } : item,
+          );
+        });
       } else if (event.kind === "approval") {
         flushDeltas(event.runId);
-        setPendingApprovalId(event.approvalId);
-        setPendingApprovalRunId(event.runId ?? null);
-        setPendingApprovalThreadId(effectiveThreadId ?? null);
+        if (event.runId && effectiveThreadId) atualizarMensagensParaRun(event.runId, current =>
+          atualizarExecucaoThread(current, effectiveThreadId, event.runId!, {
+            pendencia: event.plan.trimStart().startsWith("[PERGUNTAS]") ? "pergunta" : event.stepApproval ? "autorizacao" : "aprovacao",
+          }));
         setShowRejectInput(false);
         setAtividadeExecucao({
           titulo: event.stepApproval ? tAtual.current("Aguardando autorização do especialista") : tAtual.current("Aguardando sua aprovação"),
           detalhe: event.stepApproval ? tAtual.current("Autorize o agente a iniciar a tarefa.") : tAtual.current("Revise o plano para a execução continuar."),
         });
-        setPendingStepApproval(Boolean(event.stepApproval));
-        setPendingPlan(event.plan);
         setFeedback("");
-        if (!event.plan.trimStart().startsWith("[PERGUNTAS]")) {
-          window.dispatchEvent(new CustomEvent("agork:inbox-add", {
-            detail: {
-              kind: "workflow-approval",
-              status: "pending",
-              title: event.stepApproval ? tAtual.current("Autorização de etapa") : tAtual.current("Plano aguardando aprovação"),
-              summary: event.plan.slice(0, 240),
-              body: event.plan,
-              projectRoot: projetoAtual?.root ?? "",
-              projectName: projetoAtual?.appearance?.displayName || projetoAtual?.name || "Chat",
-              threadId: effectiveThreadId ?? "",
-              agentName: agenteExecucaoAtual.current ?? undefined,
-              approvalId: event.approvalId,
-              autoOpen: true,
-            },
-          }));
-        }
       } else if (event.kind === "subagent-status") {
         setSubagentesAtivos((atual) => {
           const idx = atual.findIndex((item) => item.subagentRunId === event.subagentRunId);
@@ -1668,9 +1782,39 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
         });
       } else {
         flushDeltas();
+        const finalMessageId = activeRun?.messageId ?? mensagemAgenteAtual.current;
+        if (finalMessageId) atualizarMensagensParaRun(event.runId, current => current.map(message =>
+          message.id === finalMessageId ? { ...message, finishedAt: Date.now() } : message));
+        const toolMessages = toolMessagesByRun.get(runKey ?? "__default__");
+        toolMessagesByRun.delete(runKey ?? "__default__");
+        if (toolMessages) atualizarMensagensParaRun(event.runId, current => current.map(message =>
+          message.id != null && toolMessages.has(message.id) && message.tools?.some(tool => tool.status === "running")
+            ? { ...message, tools: message.tools.map(tool => tool.status === "running"
+              ? { ...tool, status: event.status === "completed" ? "unknown" as const : "interrupted" as const, finishedAt: Date.now() }
+              : tool) } : message));
         const paiId = agenteIdExecucaoAtual.current;
         const paiNome = agenteExecucaoAtual.current;
-        const mensagemFinalId = mensagemAgenteAtual.current;
+        const mensagemFinalId = activeRun?.messageId ?? mensagemAgenteAtual.current;
+        const created = prsCriados.get(event.runId ?? "__default__") ?? [];
+        prsCriados.delete(event.runId ?? "__default__");
+        for (const key of chamadasPr.keys()) if (key.startsWith(`${event.runId ?? "__default__"}:`)) chamadasPr.delete(key);
+        if (created.length || activeRun?.startedAt) {
+          atualizarMensagensParaRun(event.runId, (current) => {
+            const parent = [...current].reverse().find((m) => m.role === "assistant"
+              && m.threadId === effectiveThreadId && (!paiId || m.agentId === paiId));
+            const target = parent?.id ?? mensagemFinalId;
+            return current.map((m) => m.id === target ? { ...m,
+              ...(created.length ? { pullRequests: created } : {}),
+              pullRequestRunStartedAt: activeRun?.startedAt,
+            } : m);
+          });
+          if (created.length) window.dispatchEvent(new CustomEvent("agork:pull-request-created", { detail: created }));
+          else {
+            const finalText = mensagensAtuais.current.find((m) => m.id === mensagemFinalId)?.text ?? event.text ?? "";
+            const mentioned = prsParaMensagem(finalText, undefined, pullHosts);
+            if (mentioned.length) window.dispatchEvent(new CustomEvent("agork:pull-request-created", { detail: mentioned }));
+          }
+        }
         if (event.status === "completed" && !chatOnlyExecucao.current && paiId && threadEmExecucao.current) {
           const respostaPai =
             mensagensAtuais.current.find((m) => m.id === mensagemFinalId)?.text?.trim() ||
@@ -1679,36 +1823,61 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
           const filhos = agentesAtuais.current.filter((a) => a.parentId === paiId);
           if (filhos.length > 0 && respostaPai) {
             delegacaoVisitados.current.add(paiId);
-            const mencionados = filhos.filter((filho) => {
-              if (delegacaoVisitados.current.has(filho.id)) return false;
-              const escaped = filho.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-              return new RegExp(`(?:^|[\\s*_\`(\\[])@${escaped}(?=$|[\\s,!?;:.)\\]*_\`])`, "i").test(respostaPai);
-            });
-            for (const filho of mencionados) {
-              delegacaoVisitados.current.add(filho.id);
-              enfileirarPedido({
-                request: `Solicitação original do usuário:\n${ultimoPromptExecucao.current}\n\nDelegação de @${paiNome ?? paiId}:\n${respostaPai}`,
-                selectedAgentId: filho.id,
-                chatOnly: false,
-                planMode: false,
-                attachments: ultimosAnexosExecucao.current,
-                threadId: threadEmExecucao.current,
-                runId: crypto.randomUUID(),
-              });
-            }
+            const threadDestino = threadEmExecucao.current;
+            const promptOriginal = ultimoPromptExecucao.current;
+            const anexosAtuais = ultimosAnexosExecucao.current;
+            const idsFilhos = new Set(filhos.map((f) => f.id));
+            void orchestratorResolveDelegation(respostaPai, [...delegacaoVisitados.current])
+              .then((matched) => {
+                if (!matched || !idsFilhos.has(matched.agentId)) return;
+                if (delegacaoVisitados.current.has(matched.agentId)) return;
+                delegacaoVisitados.current.add(matched.agentId);
+                enfileirarPedido({
+                  request: `Solicitação original do usuário:\n${promptOriginal}\n\nDelegação de @${paiNome ?? paiId}:\n${respostaPai}`,
+                  selectedAgentId: matched.agentId,
+                  chatOnly: false,
+                  planMode: false,
+                  attachments: anexosAtuais,
+                  threadId: threadDestino,
+                  runId: crypto.randomUUID(),
+                });
+                if (activeRunsRef.current.size === 0) {
+                  proximoDaFilaRef.current();
+                }
+              })
+              .catch(() => {});
           }
         }
-        setPendingPlan(null);
-        setAtividadeExecucao(null);
-        setArquivosEmEdicao([]);
-        setSubagentesAtivos([]);
-        window.dispatchEvent(new CustomEvent("agork:subagent-status", {
-          detail: { threadId: effectiveThreadId, items: [] },
-        }));
-        agenteExecucaoAtual.current = null;
-        agenteIdExecucaoAtual.current = null;
-        mensagemAgenteAtual.current = null;
-        if (effectiveThreadId) {
+        const outrasExecucoes = [...activeRunsRef.current.values()].filter((run) => run.runId !== event.runId);
+        const outraNaThread = outrasExecucoes.some((run) => run.threadId === effectiveThreadId);
+        if (!outraNaThread && !filaExecucao.current.some(item => item.threadId === effectiveThreadId)) {
+          if (event.runId && effectiveThreadId) {
+            const question = event.status === "completed" && event.text.trimStart().startsWith("[PERGUNTAS]")
+              ? event.text.trimStart().replace(/^\[PERGUNTAS\]\s*/, "") : undefined;
+            atualizarMensagensParaRun(event.runId, current => atualizarExecucaoThread(current, effectiveThreadId, event.runId!, {
+              status: event.status, terminadaEm: Date.now(), agente: activeRun?.agentName ?? undefined,
+              erro: event.error?.message, pendencia: undefined, pergunta: question,
+            }));
+            if (question) window.dispatchEvent(new CustomEvent("agork:inbox-add", { detail: {
+              kind: "question", status: "pending", title: tAtual.current("O agente tem perguntas para você"),
+              summary: question.slice(0, 240), body: question, projectRoot: activeRun?.origin.projectRoot ?? "",
+              projectName: projetoAtualRef.current?.name ?? "Chat", threadId: effectiveThreadId,
+              runId: event.runId, agentName: activeRun?.agentName ?? undefined,
+            } }));
+          }
+        }
+        if (!outrasExecucoes.length) {
+          setAtividadeExecucao(null);
+          setArquivosEmEdicao([]);
+          setSubagentesAtivos([]);
+          agenteExecucaoAtual.current = null;
+          agenteIdExecucaoAtual.current = null;
+          mensagemAgenteAtual.current = null;
+        }
+        if (effectiveThreadId && !outraNaThread) {
+          window.dispatchEvent(new CustomEvent("agork:subagent-status", {
+            detail: { threadId: effectiveThreadId, items: [] },
+          }));
           atividadePorThread.delete(effectiveThreadId);
           window.dispatchEvent(new CustomEvent("agork:thread-activity", {
             detail: { threadId: effectiveThreadId, atividade: null, arquivos: [] },
@@ -1757,14 +1926,38 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
         }
         // Conclusão normal anexa alterações na própria mensagem do agente; cancelamento, falha e avisos criam aviso.
         const changes = chatOnlyExecucao.current ? [] : event.changes;
+        let idMensagemEntrega = mensagemFinalId;
+        const origin = activeRun?.origin ?? runOriginRef.current;
+        const updateOrigin = onUpdateOriginMessagesRef.current;
+        const updateCurrent = atualizarMensagensAtuais.current;
+        const compactarAlteracoes = (messageId: string) => {
+          void Promise.all(changes.map(armazenarDiff)).then((compactadas) => {
+            const update: SetStateAction<ChatMessage[]> = (current) => current.map((item) =>
+              item.id === messageId && item.changes === changes ? { ...item, changes: compactadas } : item);
+            if (origin && updateOrigin) updateOrigin(origin, update);
+            else updateCurrent(update);
+          }).catch((error: unknown) => console.error("agork: não foi possível armazenar o diff", error));
+        };
         if (event.status === "completed" && event.warnings.length === 0 && changes.length > 0 && mensagemFinalId) {
+          const fallbackId = crypto.randomUUID();
+          if (!mensagemFinalId) idMensagemEntrega = fallbackId;
           atualizarMensagensDaExecucao((current) => {
             const idx = current.findIndex((item) => item.id === mensagemFinalId);
             if (idx >= 0) {
-              return current.map((item, i) => (i === idx ? { ...item, changes } : item));
+              return current.map((item, i) => {
+                if (i !== idx) return item;
+                const tools = completarEdicoes(item.tools ?? [], changes);
+                let completed = item;
+                for (const tool of tools) {
+                  if (tool.callId.startsWith("command-change:")) completed = appendToolPart(completed, tool.callId);
+                }
+                return { ...completed, changes, tools };
+              });
             }
-            return [...current, { id: crypto.randomUUID(), threadId: effectiveThreadId, role: "assistant", text: "", name: "Agork", changes }];
+            return [...current, { id: fallbackId, threadId: effectiveThreadId, role: "assistant", text: "", name: "Agork", changes }];
           });
+          compactarAlteracoes(mensagemFinalId);
+          compactarAlteracoes(fallbackId);
         } else if (event.status !== "completed" || event.warnings.length > 0 || changes.length > 0) {
           const traduzir = tAtual.current;
           let texto = event.status === "completed" && changes.length > 0 && event.warnings.length === 0
@@ -1775,7 +1968,10 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
               ? traduzir("Execução cancelada")
               : traduzir("Execução falhou: {reason}", { reason: event.error ? textoDoErroAtual.current(event.error) : event.text });
           if (event.warnings.length > 0) texto += ` ${traduzir("(avisos: {warnings})", { warnings: event.warnings.join("; ") })}`;
-          atualizarMensagensDaExecucao((current) => [...current, { id: crypto.randomUUID(), threadId: effectiveThreadId, role: "assistant", text: texto, name: "Agork", changes: changes.length ? changes : undefined }]);
+          const messageId = crypto.randomUUID();
+          idMensagemEntrega = messageId;
+          atualizarMensagensDaExecucao((current) => [...current, { id: messageId, threadId: effectiveThreadId, role: "assistant", text: texto, name: "Agork", changes: changes.length ? changes : undefined }]);
+          if (changes.length) compactarAlteracoes(messageId);
         }
         if (event.runId) {
           activeRunsRef.current.delete(event.runId);
@@ -1786,6 +1982,9 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
           runEmExecucao.current = remaining?.runId ?? null;
           runOriginRef.current = remaining?.origin ?? null;
         }
+        const qualityDelivery = origin?.projectRoot && !origin.chatOnly && event.runId
+          ? processarEntrega(origin, effectiveThreadId ?? null, event.runId, event.status, changes, idMensagemEntrega)
+          : Promise.resolve([] as string[]);
         if (planningRunIdRef.current && (!event.runId || event.runId === planningRunIdRef.current.runId)) {
           const meta = planningRunIdRef.current;
           planningRunIdRef.current = null;
@@ -1796,7 +1995,7 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
               "";
             const parsed = extrairPlanoPorPassos(respostaPlano);
             if (parsed && parsed.steps.length > 0) {
-              setStepPlan({
+              const plan: StepPlanExecution = {
                 planThreadId: meta.planThreadId,
                 originalRequest: meta.originalRequest,
                 summary: parsed.summary,
@@ -1808,7 +2007,10 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
                 stepThreadIds: {},
                 completedStepIds: [],
                 changedFiles: [],
-              });
+              };
+              const planRoot = activeRun?.origin.projectRoot ?? projetoAtualRef.current?.root ?? "";
+              const currentProject = projetoAtualRef.current?.root === planRoot ? projetoAtualRef.current : null;
+              if (currentProject) setStepPlan(plan);
               window.dispatchEvent(new CustomEvent("agork:inbox-add", {
                 detail: {
                   kind: "step-plan",
@@ -1816,11 +2018,12 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
                   title: meta.originalRequest.slice(0, 80) || "Plano por passos",
                   summary: parsed.summary,
                   body: respostaPlano,
-                  projectRoot: projetoAtual?.root ?? "",
-                  projectName: projetoAtual?.appearance?.displayName || projetoAtual?.name || "Projeto",
+                  projectRoot: planRoot,
+                  projectName: currentProject?.appearance?.displayName || currentProject?.name || planRoot || "Projeto",
                   threadId: meta.planThreadId,
                   agentName: paiNome ?? undefined,
                   steps: parsed.steps,
+                  stepPlan: plan,
                   autoOpen: true,
                 },
               }));
@@ -1848,7 +2051,17 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
                   changedFiles: novosArquivos,
                   currentIndex: nextIndex,
                 };
-                executarProximoPassoRef.current(updatedPlan, nextIndex);
+                setStepPlan(updatedPlan);
+                void qualityDelivery.then(waitQualityDelivery).then((blocked) => {
+                  const current = stepPlanRef.current;
+                  if (!current || current.planThreadId !== updatedPlan.planThreadId || current.status !== "running") return;
+                  if (blocked || filaExecucao.current.some((item) => item.origin?.projectRoot === origin?.projectRoot)) {
+                    setStepPlan({ ...updatedPlan, status: "paused", qualityBlockedGateId: blocked ?? undefined });
+                  } else executarProximoPassoRef.current(updatedPlan, nextIndex);
+                }).catch((error: unknown) => {
+                  console.error(error);
+                  setStepPlan({ ...updatedPlan, status: "paused" });
+                });
               } else {
                 setStepPlan({
                   ...currentPlan,
@@ -2072,11 +2285,61 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
         (_match, prefix: string) => `${prefix}[[agent:${agent.id}]]`,
       );
     }
+    const appendFormattedPlainText = (target: DocumentFragment, plain: string) => {
+      const lines = plain.split("\n");
+      lines.forEach((line, lineIdx) => {
+        if (lineIdx > 0) target.append(document.createTextNode("\n"));
+        if (!line) return;
+
+        const headingMatch = line.match(/^(#{1,6}\s+)(.*)$/);
+        if (headingMatch) {
+          const span = document.createElement("span");
+          span.className = "chat-composer-heading";
+          span.textContent = line;
+          target.append(span);
+          return;
+        }
+
+        const quoteMatch = line.match(/^(>\s?)(.*)$/);
+        if (quoteMatch) {
+          const span = document.createElement("span");
+          span.className = "chat-composer-quote";
+          span.textContent = line;
+          target.append(span);
+          return;
+        }
+
+        let rest = line;
+        const listMatch = line.match(/^(\s*(?:[-*+]|\d+\.)\s+)(.*)$/);
+        if (listMatch) {
+          const marker = document.createElement("span");
+          marker.className = "chat-composer-list-marker";
+          marker.textContent = listMatch[1];
+          target.append(marker);
+          rest = listMatch[2];
+        }
+
+        const inlineRe = /(\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g;
+        let lastInline = 0;
+        for (const m of rest.matchAll(inlineRe)) {
+          const idx = m.index ?? 0;
+          if (idx > lastInline) target.append(document.createTextNode(rest.slice(lastInline, idx)));
+          const token = m[0];
+          const span = document.createElement("span");
+          span.className = token.startsWith("**") ? "chat-composer-bold" : "chat-composer-italic";
+          span.textContent = token;
+          target.append(span);
+          lastInline = idx + token.length;
+        }
+        if (lastInline < rest.length) target.append(document.createTextNode(rest.slice(lastInline)));
+      });
+    };
+
     const tokenRegex = /```[\s\S]*?```|`[^`\n]+`|\[\[agent:([^\]]+)\]\]/g;
     let ultimo = 0;
     for (const match of valorRenderizado.matchAll(tokenRegex)) {
       const index = match.index ?? 0;
-      if (index > ultimo) fragment.append(document.createTextNode(valorRenderizado.slice(ultimo, index)));
+      if (index > ultimo) appendFormattedPlainText(fragment, valorRenderizado.slice(ultimo, index));
       const full = match[0];
       if (full.startsWith("```") && full.endsWith("```") && full.length >= 6) {
         const block = document.createElement("span");
@@ -2101,7 +2364,7 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
       }
       ultimo = index + full.length;
     }
-    if (ultimo < valorRenderizado.length) fragment.append(document.createTextNode(valorRenderizado.slice(ultimo)));
+    if (ultimo < valorRenderizado.length) appendFormattedPlainText(fragment, valorRenderizado.slice(ultimo));
     return fragment;
   };
 
@@ -2116,13 +2379,20 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
 
   const pasteImages = async (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const imageItems = Array.from(event.clipboardData.items).filter((item) => item.kind === "file" && item.type.startsWith("image/"));
-    if (!imageItems.length) return;
+    if (!imageItems.length) {
+      const plain = event.clipboardData.getData("text/plain");
+      if (!plain) return;
+      event.preventDefault();
+      const textToInsert = plain.replace(/\r\n?/g, "\n");
+      document.execCommand("insertText", false, textToInsert);
+      atualizarDraftComposer();
+      return;
+    }
     event.preventDefault();
     const pastedText = event.clipboardData.getData("text/plain");
     if (pastedText) {
-      const selection = window.getSelection();
-      const cursor = selection?.anchorOffset ?? draftRef.current.length;
-      atualizarDraft((current) => `${current.slice(0, cursor)}${pastedText}${current.slice(cursor)}`, true);
+      document.execCommand("insertText", false, pastedText.replace(/\r\n?/g, "\n"));
+      atualizarDraftComposer();
     }
     try {
       const added: string[] = [];
@@ -2143,12 +2413,119 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
     }
   };
 
-  iniciarPedidoRef.current = async (prompt, agentId, isChatOnly, isPlanMode, attachments, runId = crypto.randomUUID()) => {
+  const entregasPendentes = useRef(new Map<string, Map<string, Set<string>>>());
+  const processarEntrega = async (
+    origin: { chatOnly: boolean; projectRoot: string | null; chatId: string | null },
+    threadId: string | null, runId: string, status: string, changes: FileChange[], messageId: string | null,
+  ) => {
+    const projectRoot = origin.projectRoot;
+    if (!projectRoot) return [];
+    if (changes.length) {
+      void invalidateUnfingerprintedQualityGates(projectRoot)
+        .then(() => window.dispatchEvent(new Event("agork:quality-code-changed"))).catch(console.error);
+    }
+    if (status !== "completed") {
+      entregasPendentes.current.delete(projectRoot);
+      return [];
+    }
+    const groups = entregasPendentes.current.get(projectRoot) ?? new Map<string, Set<string>>();
+    for (const change of changes) {
+      const root = change.workspaceRoot || projectRoot;
+      const files = groups.get(root) ?? new Set<string>();
+      files.add(change.path);
+      groups.set(root, files);
+    }
+    entregasPendentes.current.set(projectRoot, groups);
+    if (filaExecucao.current.some((item) => item.origin?.projectRoot === projectRoot)
+      || [...activeRunsRef.current.values()].some((run) => run.origin.projectRoot === projectRoot)) return [];
+    entregasPendentes.current.delete(projectRoot);
+    const generation = deliveryGeneration(projectRoot);
+    const vincular = (id: string) => {
+      const update: SetStateAction<ChatMessage[]> = (current) => {
+        const target = current.find((message) => message.id === messageId)
+          ?? [...current].reverse().find((message) => message.role === "assistant" && message.threadId === threadId);
+        if (!target) return [...current, { id: crypto.randomUUID(), threadId: threadId ?? undefined,
+          role: "assistant", text: "", name: "Agork", qualityGateIds: [id] }];
+        return current.map((message) => message === target
+          ? { ...message, qualityGateIds: [...new Set([...(message.qualityGateIds ?? []), id])] } : message);
+      };
+      if (onUpdateOriginMessagesRef.current) onUpdateOriginMessagesRef.current(origin, update);
+      else atualizarMensagensAtuais.current(update);
+    };
+    return (async () => {
+      const ids: string[] = [];
+      for (const [workspaceRoot, files] of groups) {
+        const base: GateRequest = {
+          root: workspaceRoot, projectRoot, threadId, runId, trigger: "delivery",
+          changedFiles: [...files], customChecks: [],
+        };
+        const repositories = await qualityGateRepositories(base);
+        for (const repository of repositories) {
+          if (deliveryGeneration(projectRoot) !== generation) return ids;
+          const preferences = await loadQualityPreferences(projectRoot);
+          if (preferences.autoEnabled === false) continue;
+          let request: GateRequest = { ...base, ...repository, customChecks: preferences.customChecks };
+          let plan;
+          try { plan = await previewQualityGate(request); }
+          catch (error) {
+            window.dispatchEvent(new CustomEvent("agork:inbox-add", { detail: {
+              kind: "quality-gate", status: "completed", title: "Regras do Quality Gate inválidas",
+              summary: String((error as { message?: string })?.message ?? error), body: "",
+              projectRoot, projectName: projetoAtualRef.current?.name ?? projectRoot, threadId, autoOpen: false,
+            } }));
+            continue;
+          }
+          if (!plan.checks.length || deliveryGeneration(projectRoot) !== generation) continue;
+          if (preferences.approvedSignatures?.[repository.root] !== plan.signature) {
+            const approved = await confirmar({
+              titulo: tAtual.current("Verificar o código depois de cada entrega?"),
+              texto: tAtual.current("O Agork executará os comandos abaixo neste projeto.") + "\n\n"
+                + (plan.approvalCommands?.length ? plan.approvalCommands : plan.checks.map((check) => `${check.cwd}: ${check.command} ${check.args.join(" ")}`)).join("\n"),
+              acao: tAtual.current("Ativar"),
+            });
+            if (!approved || deliveryGeneration(projectRoot) !== generation) continue;
+            await saveQualityPreferences(projectRoot, {
+              ...preferences, approvedSignatures: { ...preferences.approvedSignatures, [repository.root]: plan.signature },
+            });
+          }
+          if (deliveryGeneration(projectRoot) !== generation) return ids;
+          const id = await startQualityGate({ ...request, approvedSignature: plan.signature });
+          if (deliveryGeneration(projectRoot) !== generation) {
+            await cancelQualityGate(id);
+            return ids;
+          }
+          registerDeliveryGate(projectRoot, id);
+          ids.push(id);
+          vincular(id);
+          let stopTracking: (() => void) | undefined;
+          stopTracking = await listenQualityGates((event) => {
+            if (event.gateId !== id || event.kind !== "finished") return;
+            finishDeliveryGate(projectRoot, id);
+            stopTracking?.();
+          });
+          const current = await getQualityGate(id);
+          if (current?.finishedAt) { finishDeliveryGate(projectRoot, id); stopTracking(); }
+        }
+      }
+      return ids;
+    })().catch((error: unknown) => {
+      console.error("agork: quality gate", error);
+      const update: SetStateAction<ChatMessage[]> = (current) => [...current, {
+        id: crypto.randomUUID(), threadId: threadId ?? undefined, role: "assistant", name: "Agork",
+        text: tAtual.current("Não foi possível concluir a verificação de qualidade"),
+      }];
+      if (onUpdateOriginMessagesRef.current) onUpdateOriginMessagesRef.current(origin, update);
+      else atualizarMensagensAtuais.current(update);
+      throw error;
+    });
+  };
+
+  iniciarPedidoRef.current = async (prompt, agentId, isChatOnly, isPlanMode, attachments, runId = crypto.randomUUID(), threadId, worktreePath) => {
     runEmExecucao.current = runId;
     imagensAntesDaExecucao.current = isChatOnly
-      ? { root: "chat", paths: new Set((await invoke<FileEntry[]>("list_chat_images")).map((image) => image.path)), chatOnly: true, threadId: threadEmExecucao.current, runId }
+      ? { root: "chat", paths: new Set((await invoke<FileEntry[]>("list_chat_images")).map((image) => image.path)), chatOnly: true, threadId: threadId ?? null, runId }
       : projetoAtual
-        ? { root: "chat", paths: new Set((await invoke<FileEntry[]>("list_chat_images")).map((image) => image.path)), chatOnly: false, threadId: threadEmExecucao.current, runId }
+        ? { root: "chat", paths: new Set((await invoke<FileEntry[]>("list_chat_images")).map((image) => image.path)), chatOnly: false, threadId: threadId ?? null, runId }
         : null;
     const instructions = !isPlanMode
       ? "Responda como uma conversa direta. Não crie um plano de execução nem aguarde aprovação, a menos que o usuário peça claramente para planejar."
@@ -2174,17 +2551,59 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
           .map((item) => formatarInboxItemParaAgente(item))
           .join("\n\n---\n\n")
       : "";
-    const contextoWorktree = activeWorktreeRef.current
-      ? `[Worktree ativa: trabalhe exclusivamente no diretório "${activeWorktreeRef.current.path}" (branch "${activeWorktreeRef.current.branch}")]`
-      : "";
-    const contextualPrompt = [extraContextAtual.current, contextoWorktree, instructions, contextoSubagentes, contextoInbox, prompt].filter(Boolean).join("\n\n");
-    if (threadEmExecucao.current) {
+    // A worktree ativa vira o diretório de trabalho da execução (`worktreePath`), em vez de
+    // aparecer apenas no texto do prompt (#89).
+    const contextualPrompt = [extraContextAtual.current, instructions, contextoSubagentes, contextoInbox, prompt].filter(Boolean).join("\n\n");
+    if (threadId) {
+      atualizarMensagensDaExecucao(current => atualizarExecucaoThread(current, threadId, runId, {
+        status: "running", iniciadaEm: Date.now(), terminadaEm: undefined, erro: undefined, pergunta: undefined, pendencia: undefined,
+      }));
       window.dispatchEvent(new CustomEvent("agork:thread-status", {
-        detail: { threadId: threadEmExecucao.current, status: "running" },
+        detail: { threadId, status: "running" },
       }));
     }
-    await iniciarExecucao(contextualPrompt, agentId, isChatOnly, isPlanMode, attachments, threadEmExecucao.current ?? undefined, runId);
+    await iniciarExecucao(contextualPrompt, agentId, isChatOnly, isPlanMode, attachments, threadId, runId, worktreePath ?? undefined);
   };
+
+  useEffect(() => {
+    if (threadViewId || chatOnly || activeStepRunRef.current || planningRunIdRef.current) return;
+    const pending = decisoesPassos.find(({ item }) =>
+      item.projectRoot === projetoAtual?.root && messages.some((message) => message.id === item.threadId));
+    if (!pending) return;
+    const decision = consumirDecisaoPassos(pending.item.id);
+    if (!decision) return;
+    const { item, approved, feedback, steps } = decision;
+    const plan: StepPlanExecution = item.stepPlan ?? {
+      planThreadId: item.threadId, originalRequest: item.title, summary: item.summary,
+      steps: item.steps ?? [], attachments: [], currentIndex: 0, status: "awaiting_approval",
+      stepThreadIds: {}, completedStepIds: [], changedFiles: [],
+    };
+    if (approved) {
+      if (!iniciarPlanoUmaVez(plan.planThreadId)) return;
+      const updated = { ...plan, steps: steps ?? plan.steps, status: "running" as const };
+      atualizarMensagensAtuais.current((current) =>
+        current.map((message) => message.id === plan.planThreadId ? { ...message, threadStatus: "done" } : message));
+      const alreadyRunning = Boolean(runEmExecucao.current);
+      executarProximoPassoRef.current(updated, 0);
+      if (!alreadyRunning) return;
+    } else {
+      if (stepPlanRef.current?.planThreadId === plan.planThreadId) setStepPlan(null);
+      const runId = crypto.randomUUID();
+      planningRunIdRef.current = {
+        runId, planThreadId: plan.planThreadId, originalRequest: plan.originalRequest,
+        selectedAgentId: plan.selectedAgentId, attachments: plan.attachments,
+      };
+      atualizarMensagensAtuais.current((current) => [...current, {
+        id: crypto.randomUUID(), threadId: plan.planThreadId, role: "user", text: feedback,
+      }]);
+      enfileirarPedido({
+        request: montarPromptPlanejamentoPorPassos(`${plan.originalRequest}\n\nAjustes solicitados:\n${feedback}`),
+        selectedAgentId: plan.selectedAgentId, chatOnly: false, planMode: false,
+        attachments: plan.attachments, threadId: plan.planThreadId, runId,
+      });
+    }
+    proximoDaFilaRef.current();
+  }, [decisoesPassos, projetoAtual?.root, chatOnly, threadViewId, messages, stepPlan, running]);
 
   executarProximoPassoRef.current = (plan, stepIndex) => {
     if (stepIndex >= plan.steps.length) {
@@ -2266,6 +2685,9 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
       return !haExecucaoNaMesmaThreadEMesmoAgente(origin, item.threadId, item.selectedAgentId ?? null);
     });
     const next = idxDisponivel >= 0 ? filaExecucao.current.splice(idxDisponivel, 1)[0] : undefined;
+    if (next) {
+      void orchestratorRemoveQueued(orchestratorScopeRef.current, next.runId).catch(() => {});
+    }
     sincronizarFilaVisivel();
     if (!next) {
       if (activeRunsRef.current.size === 0) {
@@ -2346,9 +2768,13 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
       origin,
       messageId: null,
       agentName: null,
+      startedAt: Date.now(),
     });
     setAtividadeExecucao({ titulo: t("Iniciando agente…"), detalhe: next.attachments.length ? t("Preparando {count} arquivo(s) anexado(s)", { count: next.attachments.length }) : undefined });
-    void iniciarPedidoRef.current(prompt, next.selectedAgentId, next.chatOnly, next.planMode, [...new Set([...next.attachments, ...anexosDaConversa, ...imagensDaConversa])], next.runId).catch((failure) => {
+    void iniciarPedidoRef.current(prompt, next.selectedAgentId, next.chatOnly, next.planMode, [...new Set([...next.attachments, ...anexosDaConversa, ...imagensDaConversa])], next.runId, next.threadId, next.worktreePath).catch((failure) => {
+      atualizarMensagensDaExecucao(current => atualizarExecucaoThread(current, next.threadId, next.runId, {
+        status: "failed", terminadaEm: Date.now(), erro: textoDoErroAtual.current(failure),
+      }));
       activeRunsRef.current.delete(next.runId);
       if (runEmExecucao.current === next.runId) {
         const remaining = activeRunsRef.current.values().next().value;
@@ -2375,6 +2801,8 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
       await decidirPlano(approved, comment, pendingApprovalId, pendingApprovalRunId ?? undefined);
       const activeRun = pendingApprovalRunId ? activeRunsRef.current.get(pendingApprovalRunId) : undefined;
       const baseThreadId = pendingApprovalThreadId ?? threadViewId ?? activeRun?.threadId ?? threadEmExecucao.current ?? undefined;
+      if (pendingApprovalRunId) atualizarMensagensParaRun(pendingApprovalRunId, current =>
+        atualizarExecucaoThread(current, baseThreadId, pendingApprovalRunId, { pendencia: undefined }));
       const ehEntrevista = Boolean(pendingPlan?.trimStart().startsWith("[PERGUNTAS]"));
       const texto = approved ? t("Plano aprovado.") : ehEntrevista ? comment : `${t("Plano reprovado:")}\n${comment}`;
       setMessages((current) => {
@@ -2385,11 +2813,7 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
         if (!resolvedThreadId) return current;
         return [...current, { id: crypto.randomUUID(), threadId: resolvedThreadId, role: "user", text: texto, avatar: avatarGuardavel(profile.avatar), name: profile.name }];
       });
-      setPendingPlan(null);
-      setPendingStepApproval(false);
-      setPendingApprovalId(null);
-      setPendingApprovalRunId(null);
-      setPendingApprovalThreadId(null);
+      concluirAprovacao(pendingApprovalId);
       setShowRejectInput(false);
       setFeedback("");
       setError(null);
@@ -2397,11 +2821,10 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
         detail: {
           approvalId: pendingApprovalId,
           threadId: baseThreadId,
-          kind: "workflow-approval",
-          status: approved ? "approved" : "rejected",
+          kind: ehEntrevista ? "question" : "workflow-approval",
+          status: ehEntrevista ? "completed" : approved ? "approved" : "rejected",
         },
       }));
-      window.dispatchEvent(new CustomEvent("agork:approval-state", { detail: null }));
     } catch (e) {
       setError(textoDoErro(e));
     } finally {
@@ -2409,7 +2832,7 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
     }
   };
 
-  const submit = async (override?: { text: string; threadId: string; attachments?: string[]; selectedAgentId?: string; direct?: boolean }) => {
+  const submit = async (override?: { text: string; threadId: string; attachments?: string[]; selectedAgentId?: string; direct?: boolean; qualityCorrection?: string }) => {
     const draftAtual = override?.text ?? draftRef.current;
     if (threadViewId && !override) {
       if (!draftAtual.trim() && files.length === 0) return;
@@ -2423,6 +2846,9 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
     const parentThreadId = override?.threadId ?? threadRespostaId;
     const text = textoDoDraft(draftAtual).trim();
     if (!text && (override ? !override.attachments?.length : files.length === 0)) return;
+    if (parentThreadId && text) window.dispatchEvent(new CustomEvent("agork:inbox-resolve", {
+      detail: { threadId: parentThreadId, kind: "question", status: "completed" },
+    }));
     if (pendingPlan !== null && text && !override?.direct && (!threadViewId || !pendingApprovalThreadId || threadViewId === pendingApprovalThreadId)) {
       const ehEntrevista = pendingPlan.trimStart().startsWith("[PERGUNTAS]");
       const normalizado = text.toLowerCase().replace(/[.!?]+$/g, "").trim();
@@ -2455,10 +2881,8 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
     const anexos = override ? [...(override.attachments ?? [])] : [...files];
     const request = [text, anexos.length ? `\n\n${t("Arquivos anexados:")}\n${anexos.map((file) => `- ${file}`).join("\n")}` : ""].join("").trim();
     const usarModoPorPassos = modoPorPassos && !chatOnly && !parentThreadId && !override?.direct;
-    // Perguntas e comandos operacionais respondem diretamente sem travar em aprovação de plano;
-    // o fluxo de aprovação de plano só entra quando o usuário pedir explicitamente.
-    const pediuPlano = /\b(?:plano|planej\w*|proposta|especific\w*|arquitet\w*)\b/i.test(text);
-    const usarPlano = !usarModoPorPassos && !override?.direct && !chatOnly && pediuPlano;
+    // O modo plano só é ativado explicitamente pelo botão "Modo plano" (#102).
+    const usarPlano = modoPlano && !usarModoPorPassos && !override?.direct && !chatOnly;
     const promptExecucao = usarModoPorPassos ? montarPromptPlanejamentoPorPassos(request) : request;
     const threadId = parentThreadId ?? crypto.randomUUID();
     const runId = crypto.randomUUID();
@@ -2476,11 +2900,16 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
       ? contextoThread.flatMap((message) => message.images ?? []).filter((image) => image.root === "chat").map((image) => image.path)
       : [];
     const imagensAnexadas = anexos.filter((path) => /\.(?:png|jpe?g|gif|webp|bmp|avif)$/i.test(path)).map((path) => ({ root: "attachment", path }));
-    setMessages((current) => [...current, { id: parentThreadId ? crypto.randomUUID() : threadId, threadId: parentThreadId ?? undefined, role: "user", text: request, avatar: avatarGuardavel(profile.avatar), name: profile.name, images: imagensAnexadas.length ? imagensAnexadas : undefined, attachments: anexos.length ? anexos : undefined }]);
+    setMessages((current) => [...current, { id: parentThreadId ? crypto.randomUUID() : threadId, threadId: parentThreadId ?? undefined, role: "user", text: request, qualityCorrection: override?.qualityCorrection ? { label: override.qualityCorrection } : undefined, avatar: avatarGuardavel(profile.avatar), name: profile.name, images: imagensAnexadas.length ? imagensAnexadas : undefined, attachments: anexos.length ? anexos : undefined }]);
     if (!override) {
       setThreadRespostaId(null);
       atualizarDraft("", true);
       setFiles([]);
+    }
+    // "Por passos" continua no chat principal, onde fica o andamento das etapas.
+    if (!parentThreadId && !override && !chatOnly && !disableThreads && !threadViewId && !usarModoPorPassos) {
+      setThreadAbertaId(threadId);
+      window.dispatchEvent(new CustomEvent("agork:thread-open", { detail: threadId }));
     }
     setError(null);
     const agenteAtualObj = agenteDaThread ? agents.find((a) => a.id === agenteDaThread) : undefined;
@@ -2507,8 +2936,9 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
         ...mensagensThread.flatMap((m) => m.changes?.map((c) => c.path) ?? []),
         ...mensagensThread.flatMap((m) =>
           (m.tools ?? [])
-            .filter((tl) => /^(?:edit|write|multiedit|file_change|apply_patch|write_file|replace_file_content|patch)$/i.test(tl.name.trim()) && tl.summary.trim())
-            .map((tl) => tl.summary.trim()),
+            .filter((tl) => ehAlteracaoDeArquivo(tl.name) && (tl.summary.trim() || tl.input?.trim()))
+            .map((tl) => alvoDaFerramenta(tl, projetoAtual?.root))
+            .filter(Boolean),
         ),
       ])].slice(0, 30);
       const entregasRecentes = mensagensThread
@@ -2609,94 +3039,7 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
     }
   };
 
-  useEffect(() => {
-    const onInboxDecision = (event: Event) => {
-      const detail = (event as CustomEvent<{
-        item: InboxItem;
-        approved: boolean;
-        editedSteps?: PlannedStep[];
-        feedback: string;
-      }>).detail;
-      if (!detail?.item) return;
-      if (detail.item.kind === "workflow-approval" && detail.item.approvalId) {
-        void decidirPlano(detail.approved, detail.feedback || "", detail.item.approvalId).catch(() => {});
-        setPendingPlan(null);
-        setPendingApprovalId(null);
-        setPendingApprovalRunId(null);
-        setPendingApprovalThreadId(null);
-        return;
-      }
-      if (detail.item.kind === "step-plan") {
-        const current = stepPlanRef.current;
-        if (!current || current.planThreadId !== detail.item.threadId) return;
-        if (detail.approved) {
-          const stepsFinais = detail.editedSteps && detail.editedSteps.length > 0 ? detail.editedSteps : current.steps;
-          atualizarMensagensAtuais.current((msgs) =>
-            msgs.map((msg) => (msg.id === current.planThreadId ? { ...msg, threadStatus: "done" } : msg)),
-          );
-          executarProximoPassoRef.current({ ...current, steps: stepsFinais, status: "running" }, 0);
-        } else {
-          setStepPlan(null);
-          const novoRunId = crypto.randomUUID();
-          planningRunIdRef.current = {
-            runId: novoRunId,
-            planThreadId: current.planThreadId,
-            originalRequest: current.originalRequest,
-            selectedAgentId: current.selectedAgentId,
-            attachments: current.attachments,
-          };
-          const promptRevisao = montarPromptPlanejamentoPorPassos(
-            `${current.originalRequest}\n\nAjustes solicitados pelo usuário no plano [${detail.item.id}]:\n${detail.feedback}`,
-          );
-          enfileirarPedido({
-            request: promptRevisao,
-            selectedAgentId: current.selectedAgentId,
-            chatOnly: false,
-            planMode: false,
-            attachments: current.attachments,
-            threadId: current.planThreadId,
-            runId: novoRunId,
-          });
-          if (!runEmExecucao.current) {
-            setRunning(true);
-            threadEmExecucao.current = current.planThreadId;
-            chatOnlyExecucao.current = false;
-            proximoDaFilaRef.current();
-          }
-        }
-      }
-    };
-    window.addEventListener("agork:inbox-decision", onInboxDecision);
-    return () => window.removeEventListener("agork:inbox-decision", onInboxDecision);
-  }, []);
-
-  useEffect(() => {
-    const sincronizarAprovacao = (event: Event) => {
-      const detail = (event as CustomEvent<{
-        plan: string;
-        stepApproval: boolean;
-        approvalId?: string;
-        runId?: string | null;
-        threadId?: string | null;
-      } | null>).detail;
-      if (!detail) {
-        setPendingPlan(null);
-        setPendingStepApproval(false);
-        setPendingApprovalId(null);
-        setPendingApprovalRunId(null);
-        setPendingApprovalThreadId(null);
-        setFeedback("");
-      } else {
-        setPendingPlan(detail.plan);
-        setPendingStepApproval(detail.stepApproval);
-        if (detail.approvalId) setPendingApprovalId(detail.approvalId);
-        setPendingApprovalRunId(detail.runId ?? null);
-        setPendingApprovalThreadId(detail.threadId ?? null);
-      }
-    };
-    window.addEventListener("agork:approval-state", sincronizarAprovacao);
-    return () => window.removeEventListener("agork:approval-state", sincronizarAprovacao);
-  }, []);
+  // Ouvinte de `agork:inbox-decision` permanece único no bloco abaixo (#85).
 
   useEffect(() => {
     if (threadViewId) return;
@@ -2751,7 +3094,7 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
       }
     };
     const sincronizarAtividadeThread = (event: Event) => {
-      const detail = (event as CustomEvent<{ threadId?: string; atividade?: { titulo: string; detalhe?: string } | null; arquivos?: string[] }>).detail;
+      const detail = (event as CustomEvent<{ threadId?: string; atividade?: { titulo: string; detalhe?: string; toolName?: string } | null; arquivos?: string[] }>).detail;
       if (!detail || detail.threadId !== threadViewId) return;
       setAtividadeExecucao(detail.atividade ?? null);
       setArquivosEmEdicao(detail.arquivos ?? []);
@@ -2774,14 +3117,14 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
   useEffect(() => {
     if (compact && threadViewId !== null) return;
     const enviarNaThread = (event: Event) => {
-      const { threadId, text, attachments, selectedAgentId, direct } = (event as CustomEvent<{ threadId: string; text: string; attachments?: string[]; selectedAgentId?: string; direct?: boolean }>).detail ?? {};
+      const { threadId, text, attachments, selectedAgentId, direct, preserveDraft, qualityCorrection } = (event as CustomEvent<{ threadId: string; text: string; attachments?: string[]; selectedAgentId?: string; direct?: boolean; preserveDraft?: boolean; qualityCorrection?: string }>).detail ?? {};
       if (!threadId || (!text?.trim() && !attachments?.length)) return;
       setThreadAbertaId(threadId);
-      if (threadViewId === threadId) {
+      if (threadViewId === threadId && !preserveDraft) {
         atualizarDraft("", true);
         setFiles([]);
       }
-      void submit({ threadId, text, attachments, selectedAgentId, direct });
+      void submit({ threadId, text, attachments, selectedAgentId, direct, qualityCorrection });
     };
     window.addEventListener("agork:thread-send", enviarNaThread);
     return () => window.removeEventListener("agork:thread-send", enviarNaThread);
@@ -2969,9 +3312,34 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
     composerRef.current?.focus();
   };
 
+  const comentarLinha = (payload: DiffLineComment) => {
+    const snippet = payload.lineText.trim();
+    const formatted = [
+      `Revisão inline em \`${payload.path}:${payload.lineNumber}\`:`,
+      snippet ? `\`\`\`\n${snippet}\n\`\`\`` : "",
+      payload.comment,
+    ].filter(Boolean).join("\n");
+    atualizarDraft((current) => [current.trim(), formatted].filter(Boolean).join("\n\n"), true);
+    composerRef.current?.focus();
+  };
+  const comentarLinhaRef = useRef(comentarLinha);
+  comentarLinhaRef.current = comentarLinha;
+  useEffect(() => {
+    if (!threadViewId) return;
+    const comentar = (event: Event) => {
+      const { threadId, payload } = (event as CustomEvent<{ threadId: string; payload: DiffLineComment }>).detail;
+      if (threadId === threadViewId) comentarLinhaRef.current(payload);
+    };
+    window.addEventListener("agork:thread-comment", comentar);
+    return () => window.removeEventListener("agork:thread-comment", comentar);
+  }, [threadViewId]);
+  const raizDaThread = threadViewId ? messages.find((message) => message.id === threadViewId) : undefined;
+  const tituloDaThread = raizDaThread
+    ? raizDaThread.threadTitle?.trim() || textoVisivelDaMensagem(raizDaThread.text).split("\n", 1)[0].trim().slice(0, 120) : "";
+
   return (
     <Box
-      className={compact ? "chat-central chat-central--embedded" : "chat-central"}
+      className={threadViewId ? "chat-central chat-central--embedded chat-central--thread" : compact ? "chat-central chat-central--embedded" : "chat-central"}
     >
       <Modal opened={atividadeAberta} onClose={() => setAtividadeAberta(false)} title={t("Alterações recentes nas threads")} size="lg" centered>
         <Stack gap="lg">
@@ -3017,7 +3385,7 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
               flexShrink: 0,
             }}
           >
-            <Group gap="xs" align="center" wrap="nowrap" miw={0} data-tauri-drag-region>
+            <Group gap="xs" align="center" wrap="nowrap" miw={0} style={{ flex: "1 1 auto" }} data-tauri-drag-region>
               {!sidebarAberta && onExpandirSidebar && (
                 <Tooltip label={t("Expandir sidebar")} position="bottom" withArrow>
                   <ActionIcon
@@ -3032,7 +3400,12 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
                 </Tooltip>
               )}
               {threadViewId ? (
-                <Text size="xs" fw={600} lh={1} truncate="end">{t("Thread")}</Text>
+                <>
+                  {onVoltarAoChat && <Button size="compact-sm" variant="default" leftSection={<IconArrowLeft size={14} />} onClick={onVoltarAoChat} style={{ flexShrink: 0 }}>
+                    {t(chatOnly ? "Voltar ao chat" : "Chat principal")}
+                  </Button>}
+                  <Text size="sm" fw={600} truncate="end" title={tituloDaThread}>{tituloDaThread || t("Thread")}</Text>
+                </>
               ) : chatOnly || !projetoAtual ? (
                 <Text size="xs" fw={600} lh={1} truncate="end">{t("Chat")}</Text>
               ) : (
@@ -3069,65 +3442,22 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
                         tt="none"
                         rightSection={<IconX size={10} />}
                         style={{ cursor: "pointer" }}
-                        onClick={() => setActiveWorktree(null)}
+                        onClick={() => selecionarWorktree(null)}
                       >
                         WT: {activeWorktree.branch}
                       </Badge>
                     </Tooltip>
                   )}
-                  {projectEnvs && projectEnvs.environments.length > 0 && (
-                    <Menu position="bottom-start" shadow="md" radius="md" withinPortal>
-                      <Menu.Target>
-                        <Badge
-                          component="button"
-                          type="button"
-                          aria-label={t("Selecionar ambiente do projeto")}
-                          size="xs"
-                          variant="light"
-                          color="teal"
-                          radius="xl"
-                          tt="none"
-                          leftSection={<IconServer size={11} />}
-                          style={{ cursor: "pointer" }}
-                        >
-                          {projectEnvs.environments.find((e) => e.id === projectEnvs.activeId)?.name ?? t("Ambiente")}
-                        </Badge>
-                      </Menu.Target>
-                      <Menu.Dropdown>
-                        <Menu.Label>{t("Environment")}</Menu.Label>
-                        {projectEnvs.environments.map((env) => (
-                          <Menu.Item
-                            key={env.id}
-                            rightSection={env.id === projectEnvs.activeId ? <IconCheck size={13} /> : undefined}
-                            onClick={() => {
-                              if (!projetoAtual?.root) return;
-                              void setActiveEnvironment(env.id, projetoAtual.root)
-                                .then(() => setProjectEnvs((cur) => (cur ? { ...cur, activeId: env.id } : cur)))
-                                .catch(() => {});
-                            }}
-                          >
-                            {env.name}
-                          </Menu.Item>
-                        ))}
-                      </Menu.Dropdown>
-                    </Menu>
-                  )}
                 </>
               )}
             </Group>
-            <Group gap={8} wrap="nowrap">
-              {!chatOnly && projetoAtual && !threadViewId && (
-                <Tooltip label={t("Quality Gate · Modo Desenvolvedor (Beta)")} withinPortal>
-                  <ActionIcon
-                    variant="subtle"
-                    color="gray"
-                    size="sm"
-                    aria-label={t("Quality Gate · Modo Desenvolvedor (Beta)")}
-                    onClick={() => setDevChecksOpen(true)}
-                  >
-                    <IconShieldCheck size={15} />
-                  </ActionIcon>
-                </Tooltip>
+            <Group gap={8} wrap="nowrap" style={{ flexShrink: 0 }}>
+              {acoesCabecalho}
+              {!threadViewId && !chatOnly && projetoAtual && (
+                <Button size="compact-xs" variant="subtle" color="gray"
+                  leftSection={<IconShieldCheck size={15} />} onClick={() => setDevChecksOpen(true)}>
+                  Quality Gate
+                </Button>
               )}
               {!threadViewId && (() => {
                 const pinnedMessages = messages
@@ -3205,7 +3535,7 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
                   </Menu>
                 );
               })()}
-              <ContextUsageBar
+              <Box className="cabecalho-contexto"><ContextUsageBar
                 analysis={contextAnalysis}
                 canCompact={canCompactContext}
                 canReport={canGenerateReport}
@@ -3214,47 +3544,22 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
                 onNewContext={iniciarNovoContexto}
                 onGenerateReport={gerarReportDeTodosContextos}
                 t={t}
-              />
-            {onAlternarSplit && (
-              <Tooltip label={splitAberto ? t("Fechar painel dividido") : t("Abrir painel dividido")} withinPortal>
-                <ActionIcon
-                  variant={splitAberto ? "light" : "subtle"}
-                  color={splitAberto ? "blue" : "gray"}
-                  size="sm"
-                  onClick={onAlternarSplit}
-                  aria-label={splitAberto ? t("Fechar painel dividido") : t("Abrir painel dividido")}
-                  aria-pressed={splitAberto}
-                >
-                  {splitAberto ? <IconLayoutSidebarRightCollapse size={16} stroke={1.6} /> : <IconLayoutSidebarRightExpand size={16} stroke={1.6} />}
-                </ActionIcon>
-              </Tooltip>
-            )}
-            {onAlternarMaximizado && (
-              <Tooltip label={maximizado ? t("Restaurar drawer") : t("Maximizar drawer")} withinPortal>
-                <ActionIcon
-                  variant={maximizado ? "light" : "subtle"}
-                  color={maximizado ? "blue" : "gray"}
-                  size="sm"
-                  aria-label={maximizado ? t("Restaurar drawer") : t("Maximizar drawer")}
-                  aria-pressed={maximizado}
-                  onClick={onAlternarMaximizado}
-                >
-                  {maximizado ? <IconArrowsMinimize size={16} stroke={1.6} /> : <IconArrowsMaximize size={16} stroke={1.6} />}
-                </ActionIcon>
-              </Tooltip>
-            )}
-            {onFechar && (
-              <Tooltip label={t("Fechar")} withinPortal>
-                <ActionIcon variant="subtle" color="gray" size="sm" aria-label={t("Fechar painel")} onClick={onFechar}>
-                  <IconX size={16} stroke={1.6} />
-                </ActionIcon>
-              </Tooltip>
-            )}
+              /></Box>
             </Group>
           </Group>
         );
       })()}
-      <ScrollArea className="chat-central__history" type="auto" offsetScrollbars viewportRef={scrollViewportRef}>
+      <ScrollArea className="chat-central__history" type="auto" offsetScrollbars viewportRef={scrollViewportRef}
+        onScrollPositionChange={() => {
+          const viewport = scrollViewportRef.current;
+          if (viewport) seguirFimDoHistorico.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 80;
+        }}>
+        {hasOlder && !threadViewId && <Group justify="center" my="xs">
+          <Button size="compact-xs" variant="light" loading={loadingOlder} onClick={() => void carregarMaisAntigas()}>
+            {t("Carregar mensagens anteriores")}
+          </Button>
+          {erroPaginaAnterior && <Text size="xs" c="red">{t("Não foi possível carregar o histórico.")}</Text>}
+        </Group>}
         {messages.length === 0 ? (
           <Stack className="chat-central__welcome" align="center" gap="sm">
             <Avatar size={52} radius="xl" color="gray" variant="light"><IconCpu size={24} stroke={1.5} /></Avatar>
@@ -3267,7 +3572,7 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
               const allItems = threadViewId || chatOnly
                 ? messages
                     .map((message, index) => ({ thread: { id: message.threadId ?? message.id ?? `msg-${index}`, messages: [message] }, message, index }))
-                    .filter(({ message }) => Boolean(message.contextBoundary || message.developmentBatch) || message.role !== "assistant" || Boolean(message.text.trim() || message.tools?.length || message.images?.length || message.changes?.length))
+                    .filter(({ message }) => Boolean(message.contextBoundary || message.developmentBatch) || [...activeRunsRef.current.values()].some(run => run.messageId === message.id) || message.role !== "assistant" || Boolean(message.text.trim() || message.tools?.length || message.images?.length || message.changes?.length || message.qualityGateIds?.length))
                 : threads.map((thread) => ({ thread, message: thread.messages[0], index: indicePorMensagem.get(thread.messages[0]) ?? -1 }));
               const hiddenCount = Math.max(0, allItems.length - visibleHistoryCount);
               const visibleItems = hiddenCount > 0 ? allItems.slice(-visibleHistoryCount) : allItems;
@@ -3324,6 +3629,8 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
               }
               const mostrarBotaoThread = !threadViewId && !disableThreads && (!chatOnly || (message.role === "user" && usuarioPediuThread(message.text)));
               const replies = (threadViewId || chatOnly) ? [] : thread.messages.slice(1);
+              const qualityMessage = message.qualityGateIds?.length ? message
+                : !threadViewId && !chatOnly ? [...thread.messages].reverse().find((item) => item.qualityGateIds?.length) : undefined;
               const aberta = threadAbertaId === thread.id;
               const agent = agenteDaMensagem(message);
               const model = message.model ?? agent?.model;
@@ -3331,19 +3638,14 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
               const role = message.agentRole ?? agent?.role;
               const toolLabel = FERRAMENTAS.find((item) => item.valor === tool)?.rotulo ?? tool;
               const authorName = message.role === "user" ? message.name || t("Você") : message.name || t("Agork");
+              const respostaAtiva = message.role === "assistant" && [...activeRunsRef.current.values()].some(run => run.messageId === message.id);
               const avatarContent = (
                 <Tooltip label={authorName} position="top" withinPortal>
                   <span style={{ display: "inline-flex" }}>{avatarVisual(message, 26)}</span>
                 </Tooltip>
               );
               return (
-              <MemoizedMessageRow
-                key={message.id ?? index}
-                message={message}
-                threadTail={thread.messages.at(-1)}
-                revision={messageRowRevision}
-              >
-              <Paper component="blockquote" key={index} id={`chat-msg-${message.id ?? index}`} className={`chat-message chat-message--${message.role}`}>
+              <ChatMessageRow key={message.id ?? index} id={`chat-msg-${message.id ?? index}`} role={message.role}>
                 <Box className="chat-message__body">
                   <Group className="chat-message__row" align="flex-start" gap={8} wrap="nowrap" w="100%">
                     <Box className="chat-message__avatar" pt={2}>
@@ -3369,19 +3671,46 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
                       ) : avatarContent}
                     </Box>
                     <Box style={{ flex: 1, minWidth: 0 }}>
+                  {message.role === "assistant" && <Group gap={6} wrap="nowrap" mb={4}>
+                    <Text size="sm" fw={600} truncate>{authorName}</Text>
+                    {model && <Text size="xs" c="dimmed" truncate>{model}</Text>}
+                    {respostaAtiva && <Text size="xs" c="dimmed" role="status">{t("Trabalhando")}</Text>}
+                    <ElapsedTimer running={respostaAtiva} resetKey={message.id ?? null}
+                      startedAt={message.startedAt} finishedAt={message.finishedAt} />
+                  </Group>}
                   {(() => {
                     const textoBolha = message.role === "assistant"
-                      ? message.text.replace(/\s*\[denied:[^\]]+\]/g, "")
+                      ? message.text.replace(/^\s*\[PERGUNTAS\]\s*/, "").replace(/\s*\[denied:[^\]]+\]/g, "")
                       : textoVisivelDaMensagem(message.text);
                     const temDenied = message.role === "assistant" && /\[denied:([^\]]+)\]/.test(message.text);
-                    if (!textoBolha.trim() && !temDenied) return null;
+                    const temFerramentas = message.role === "assistant" && Boolean(message.tools?.length)
+                      && (keepToolActivityInChat || respostaAtiva || message.tools!.some(tool => tool.edits?.length));
+                    if (!textoBolha.trim() && !temDenied && !message.partes?.length && !temFerramentas) return null;
                     return (
                   <Box className="chat-message__bubble">
-                    <TextoFormatado
-                      text={textoBolha}
-                      temProjeto={Boolean(projetoAtual)}
-                      agents={agents}
-                    />
+                    {message.qualityCorrection ? <details><summary>{t("Pedido de correção: {label}", { label: message.qualityCorrection.label })}</summary>
+                      <TextoFormatado text={textoBolha} temProjeto={Boolean(projetoAtual)} agents={agents} />
+                    </details> : message.role === "assistant" ? <RespostaDoAgente
+                      message={message}
+                      contexto={contextoResposta}
+                      streaming={respostaAtiva}
+                      renderText={(part) => <TextoFormatado text={part.replace(/^\s*\[PERGUNTAS\]\s*/, "").replace(/\s*\[denied:[^\]]+\]/g, "")}
+                        temProjeto={Boolean(projetoAtual)} agents={agents}
+                        streaming={[...activeRunsRef.current.values()].some((r) => r.messageId === message.id)} />}
+                      renderTools={(tools) => {
+                        const visible = keepToolActivityInChat || respostaAtiva
+                          ? tools : tools.filter(tool => Boolean(tool.edits?.length));
+                        return visible.length ? <ToolActivitySequence tools={visible} projectRoot={projetoAtual?.root} t={t}
+                          onCommentLine={(payload) => {
+                            const snippet = payload.lineText.trim();
+                            const formatted = ["Revisão inline em `" + payload.path + ":" + payload.lineNumber + "`:",
+                              snippet ? "```\n" + snippet + "\n```" : "", payload.comment].filter(Boolean).join("\n\n");
+                            atualizarDraft((current) => [current.trim(), formatted].filter(Boolean).join("\n\n"), true);
+                            composerRef.current?.focus();
+                          }} /> : null;
+                      }}
+                    /> : <TextoFormatado text={textoBolha} temProjeto={Boolean(projetoAtual)} agents={agents}
+                      streaming={[...activeRunsRef.current.values()].some((r) => r.messageId === message.id)} />}
                     {message.role === "assistant" && (
                       <RealignmentCard
                         text={textoBolha}
@@ -3506,66 +3835,72 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
                       </ActionIcon>
                     </Group>
                   </Group>
+                {message.role === "assistant" && ![...activeRunsRef.current.values()].some((r) => r.messageId === message.id)
+                  && prsParaMensagem(message.text, message.pullRequests, pullHosts).map((pr) => <CartaoPullRequest
+                    key={pr.url} pr={pr} projectRoot={chatOnly ? null : projetoAtual?.root ?? null} startedAt={message.pullRequestRunStartedAt} />)}
+                {message.role === "assistant" && !chatOnly && !message.pullRequests?.length && message.pullRequestRunStartedAt && projetoAtual
+                  && ![...activeRunsRef.current.values()].some((r) => r.messageId === message.id) && <DetectarPullRequests
+                    text={message.text} startedAt={message.pullRequestRunStartedAt} projectRoot={projetoAtual.root}
+                    onFound={(prs) => {
+                      setMessages((current) => current.map((m, i) => i === index ? { ...m, pullRequests: prs } : m));
+                      window.dispatchEvent(new CustomEvent("agork:pull-request-created", { detail: prs }));
+                    }} />}
                 {message.images?.filter((image) => image.root === "attachment").map((image) => <MiniaturaAnexo key={image.path} path={image.path} />)}
                 {!chatOnly && message.changes && message.changes.length > 0 && <ChangesCard
                   changes={message.changes}
                   onUndo={async () => {
-                    await restaurarArquivos(message.changes!);
-                    setMessages((current) => current.map((item, messageIndex) => messageIndex === index ? { ...item, changes: undefined } : item));
+                    await restaurarArquivos(await Promise.all(message.changes!.map(carregarDiff)));
+                    const paths = message.changes!.map(change => change.path);
+                    setMessages((current) => current.map((item, messageIndex) => messageIndex === index
+                      ? { ...item, changes: undefined, tools: marcarEdicoesRevertidas(item.tools, paths) } : item));
                     listarDiretorio("").then((entries) => setProjectFiles(entries.filter((entry) => !entry.isDir))).catch(() => {});
                   }}
                   onUndoFile={async (change) => {
-                    await restaurarArquivos([change]);
+                    await restaurarArquivos([await carregarDiff(change)]);
                     setMessages((current) => current.map((item, messageIndex) => {
                       if (messageIndex !== index) return item;
                       const remaining = (item.changes ?? []).filter((c) => c.path !== change.path);
-                      return { ...item, changes: remaining.length ? remaining : undefined };
+                      return { ...item, changes: remaining.length ? remaining : undefined,
+                        tools: marcarEdicoesRevertidas(item.tools, [change.path]) };
                     }));
                     listarDiretorio("").then((entries) => setProjectFiles(entries.filter((entry) => !entry.isDir))).catch(() => {});
                   }}
-                  onCommentLine={(payload) => {
-                    const snippet = payload.lineText.trim();
-                    const formatted = [
-                      `Revisão inline em \`${payload.path}:${payload.lineNumber}\`:`,
-                      snippet ? `\`\`\`\n${snippet}\n\`\`\`` : "",
-                      payload.comment,
-                    ].filter(Boolean).join("\n");
-                    atualizarDraft((current) => [current.trim(), formatted].filter(Boolean).join("\n\n"), true);
-                    composerRef.current?.focus();
-                  }}
+                  onCommentLine={comentarLinha}
                 />}
+                {message.role === "assistant" && message.text.trimStart().startsWith("[PERGUNTAS]") &&
+                  <Paper p="sm" mt="xs" withBorder radius="md">
+                    <Text size="sm" fw={600}>{t("{name} tem perguntas para você", { name: authorName })}</Text>
+                    <Button mt="xs" size="compact-xs" variant="light" onClick={() => composerRef.current?.focus()}>{t("Responder")}</Button>
+                  </Paper>}
+                {!chatOnly && threadViewId && onRevisar && qualityMessage?.qualityGateIds?.length
+                  ? <ThreadQualityStatus ids={qualityMessage.qualityGateIds} onOpen={onRevisar} />
+                  : !chatOnly && qualityMessage?.qualityGateIds?.length ? <CartaoQualityGate
+                  ids={qualityMessage.qualityGateIds}
+                  onOpen={() => setDevChecksOpen(true)}
+                  onAddGate={(id, previousId) => setMessages((current) => current.map((item) => item.id === qualityMessage.id
+                    ? { ...item, qualityGateIds: (item.qualityGateIds ?? []).map((old) => old === previousId ? id : old) } : item))}
+                  onFix={(prompt, label) => window.dispatchEvent(new CustomEvent("agork:thread-send", {
+                    detail: { threadId: qualityMessage.threadId ?? thread.id, text: prompt, selectedAgentId: qualityMessage.agentId,
+                      direct: true, preserveDraft: true, qualityCorrection: label },
+                  }))}
+                /> : null}
                 {message.images?.filter((image) => image.root === projetoAtual?.root || image.root === "chat").map((image) => <ImagemDoProjeto key={`${image.root}:${image.path}`} path={image.path} />)}
-                {message.tools && message.tools.length > 0 && (
-                  keepToolActivityInChat ||
-                  (running && Boolean(message.id && mensagemAgenteAtual.current === message.id)) ||
-                  message.tools.some((tool) => tool.status === "running")
-                ) && (
-                  <ToolActivityCard tools={message.tools} projectRoot={projetoAtual?.root} t={t} />
-                )}
                 {mostrarBotaoThread && <Group className="chat-thread-actions" gap="xs">
-                  {running && threadEmExecucao.current === thread.id ? (
-                    <Loader size={14} role="status" aria-label={t("In progress")} />
-                  ) : (() => {
-                    const isDone = message.threadStatus === "done";
-                    const toggleStatus = () => {
-                      const nextStatus: "in_progress" | "done" = isDone ? "in_progress" : "done";
-                      setMessages((current) => current.map((item) => item.id === thread.id ? { ...item, threadStatus: nextStatus } : item));
-                    };
-                    return (
-                      <Tooltip label={isDone ? t("Concluída — clique para voltar para em progresso") : t("Em progresso — clique para concluir")} withinPortal>
-                        <UnstyledButton
-                          onClick={toggleStatus}
-                          aria-label={isDone ? t("Concluída") : t("Em progresso")}
-                          style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", cursor: "pointer", padding: 2 }}
-                        >
-                          {isDone ? (
-                            <IconCircleCheck size={15} color="var(--mantine-color-green-6)" />
-                          ) : (
-                            <Box w={9} h={9} style={{ borderRadius: "50%", background: "var(--mantine-color-yellow-6)" }} />
-                          )}
-                        </UnstyledButton>
-                      </Tooltip>
-                    );
+                  <ThreadQualityStatus ids={thread.messages.flatMap((item) => item.qualityGateIds ?? [])} />
+                  {(() => {
+                    const estado = estadoDaThread({ raiz: message,
+                      executando: [...activeRunsRef.current.values()].some(run => run.threadId === thread.id),
+                      naFila: filaExecucao.current.some(item => item.threadId === thread.id),
+                      pendencia: pendingApprovalThreadId === thread.id && pendingPlan !== null ? "aprovacao" : null,
+                      ultimaMensagem: thread.messages.at(-1),
+                    });
+                    const action = estado === "sua_vez" ? "Concluir conversa" : estado === "concluida" ? "Reabrir" : null;
+                    return <Group gap={4}><IconeEstadoThread estado={estado} /><Text size="xs" c="dimmed">{t(rotuloEstadoThread(estado))}</Text>
+                      {action && <Button size="compact-xs" variant="subtle" onClick={() => setMessages(current => current.map(item =>
+                        item.id === thread.id ? { ...item, threadStatus: estado === "concluida" ? "in_progress" : "done" } : item))}>{t(action)}</Button>}
+                      {(estado === "falhou" || estado === "cancelada") && <Button size="compact-xs" variant="subtle"
+                        onClick={() => void submit({ text: message.text, threadId: thread.id, direct: true })}>{t("Tentar novamente")}</Button>}
+                    </Group>;
                   })()}
                   <Button size="compact-xs" variant={aberta ? "light" : "subtle"} leftSection={<IconMessageCircle size={14} />} onClick={() => {
                     if (aberta) {
@@ -3578,6 +3913,10 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
                   }}>
                     {aberta ? t("Fechar thread") : t("Abrir thread")} · {replies.length}
                   </Button>
+                  <PrsDaConversa projectRoot={chatOnly ? null : projetoAtual?.root ?? null}
+                    prs={[...new Map(thread.messages.filter((m) => m.role === "assistant")
+                      .flatMap((m) => prsParaMensagem(m.text, m.pullRequests, pullHosts))
+                      .map((pr) => [pr.url.toLowerCase(), pr])).values()]} />
                   {(() => {
                     const input = thread.messages.reduce((acc, item) => acc + (item.usage?.inputTokens ?? 0), 0);
                     const output = thread.messages.reduce((acc, item) => acc + (item.usage?.outputTokens ?? 0), 0);
@@ -3600,8 +3939,7 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
                   {aberta && <Button size="compact-xs" variant="subtle" leftSection={<IconArrowBackUp size={14} />} onClick={() => { setThreadRespostaId(thread.id); composerRef.current?.focus(); }}>{t("Responder nesta thread")}</Button>}
                 </Group>}
                 </Box>
-              </Paper>
-              </MemoizedMessageRow>
+              </ChatMessageRow>
               );
                   })}
                 </>
@@ -3609,12 +3947,21 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
             })()}
           </Stack>
         )}
-        {running && (chatOnly || disableThreads || Boolean(threadViewId)) && (
+        {running && (chatOnly || disableThreads || Boolean(threadViewId)) &&
+          ![...activeRunsRef.current.values()].some(run => Boolean(run.messageId)) && (
           <Group className="chat-central__activity" gap="xs" align="flex-start" role="status" aria-live="polite">
             <Loader size={16} color="blue" mt={2} />
             <Stack gap={4} style={{ minWidth: 0, flex: 1 }}>
-              <Group gap="xs" wrap="nowrap">
-                <Text size="sm" c="dimmed">{atividadeExecucao?.titulo ?? t("Iniciando agente…")}</Text>
+              <Group gap={6} wrap="nowrap">
+                {atividadeExecucao?.toolName && (() => {
+                  const ToolIcon = iconeDaCategoria(categoriaDaFerramenta(atividadeExecucao.toolName));
+                  return (
+                    <Box component="span" aria-hidden="true" style={{ display: "inline-flex", color: "var(--mantine-color-dimmed)", flexShrink: 0 }}>
+                      <ToolIcon size={14} aria-hidden="true" />
+                    </Box>
+                  );
+                })()}
+                <Text size="sm" c="dimmed" truncate>{atividadeExecucao?.titulo ?? t("Iniciando agente…")}</Text>
                 <ElapsedTimer running={running} resetKey={threadViewId} />
               </Group>
               {atividadeExecucao?.detalhe && <Text size="xs" c="dimmed">{atividadeExecucao.detalhe}</Text>}
@@ -3662,6 +4009,12 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
         {!compact && !threadViewId && developmentBatch && !developmentBatch.isFinished && (
           <DevelopmentProgressCard key={developmentBatch.batchId} summary={developmentBatch} variant="docked" t={t} />
         )}
+        {pendingPlan?.trimStart().startsWith("[PERGUNTAS]") && (!threadViewId || !pendingApprovalThreadId || threadViewId === pendingApprovalThreadId) &&
+          <Paper p="sm" mb="xs" withBorder radius="md">
+            <Text size="sm" fw={600}>{t("O agente tem perguntas para você")}</Text>
+            <TextoFormatado text={pendingPlan.trimStart().replace(/^\[PERGUNTAS\]\s*/, "")} temProjeto={Boolean(projetoAtual)} agents={agents} />
+            <Button size="compact-xs" mt="xs" onClick={() => composerRef.current?.focus()}>{t("Responder")}</Button>
+          </Paper>}
         {pendingPlan !== null && !pendingPlan.trimStart().startsWith("[PERGUNTAS]") && (!threadViewId || !pendingApprovalThreadId || threadViewId === pendingApprovalThreadId) && (
           <Paper className="chat-approval" p="sm" radius="lg" withBorder mb="sm">
             <Group gap="xs" mb="xs">
@@ -3786,6 +4139,7 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
                     color="red"
                     leftSection={<IconX size={14} />}
                     onClick={() => {
+                      if (!iniciarPlanoUmaVez(stepPlan.planThreadId)) return;
                       window.dispatchEvent(new CustomEvent("agork:inbox-resolve", {
                         detail: { threadId: stepPlan.planThreadId, kind: "step-plan", status: "rejected" },
                       }));
@@ -3798,6 +4152,7 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
                     size="xs"
                     leftSection={<IconPlayerPlay size={14} />}
                     onClick={() => {
+                      if (!iniciarPlanoUmaVez(stepPlan.planThreadId)) return;
                       window.dispatchEvent(new CustomEvent("agork:inbox-resolve", {
                         detail: { threadId: stepPlan.planThreadId, kind: "step-plan", status: "approved" },
                       }));
@@ -3828,7 +4183,8 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
                     leftSection={<IconPlayerStop size={14} />}
                     onClick={() => {
                       setStepPlan((current) => (current ? { ...current, status: "cancelled" } : null));
-                      void cancelarExecucao().catch(() => {});
+                      const runId = activeStepRunRef.current?.runId;
+                      if (runId) void cancelarExecucao(runId).catch((error) => setError(textoDoErro(error)));
                     }}
                   >
                     {t("Cancelar sequência")}
@@ -3837,16 +4193,34 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
               )}
               {(stepPlan.status === "paused" || stepPlan.status === "failed") && (
                 <>
+                  {stepPlan.qualityBlockedGateId && <>
+                    <Button size="xs" onClick={() => {
+                      const id = stepPlan.qualityBlockedGateId!;
+                      void continueQualityFix(id).then(() => waitQualityDelivery([id])).then((blocked) => {
+                        if (!blocked) executarProximoPassoRef.current({ ...stepPlan, status: "running", qualityBlockedGateId: undefined }, stepPlan.currentIndex);
+                      }).catch((error) => setError(textoDoErroAtual.current(error)));
+                    }}>{t("Corrigir")}</Button>
+                    <Button size="xs" variant="light" onClick={() => {
+                      const id = stepPlan.qualityBlockedGateId!;
+                      void getQualityGate(id).then(async (gate) => {
+                        if (!gate?.originRunId) return;
+                        const profile = await lerPerfil();
+                        await acceptQualityFix(gate.originRunId, gate.repoPath, profile.name);
+                        executarProximoPassoRef.current({ ...stepPlan, status: "running", qualityBlockedGateId: undefined }, stepPlan.currentIndex);
+                      }).catch((error) => setError(textoDoErroAtual.current(error)));
+                    }}>{t("Seguir assim mesmo")}</Button>
+                    <Button size="xs" variant="default" onClick={() => setStepPlan({ ...stepPlan, status: "cancelled" })}>{t("Parar")}</Button>
+                  </>}
                   <Button size="xs" variant="default" onClick={() => setStepPlan(null)}>
                     {t("Fechar")}
                   </Button>
-                  <Button
+                  {!stepPlan.qualityBlockedGateId && <Button
                     size="xs"
                     leftSection={<IconPlayerPlay size={14} />}
                     onClick={() => executarProximoPassoRef.current({ ...stepPlan, status: "running" }, stepPlan.currentIndex)}
                   >
                     {t("Retomar do passo")} {stepPlan.currentIndex + 1}
-                  </Button>
+                  </Button>}
                 </>
               )}
               {(stepPlan.status === "completed" || stepPlan.status === "cancelled") && (
@@ -3869,8 +4243,7 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
                   variant="subtle"
                   color="gray"
                   onClick={() => {
-                    filaExecucao.current = [];
-                    sincronizarFilaVisivel();
+                    for (const item of [...filaExecucao.current]) removerDaFila(item.runId);
                   }}
                 >
                   {t("Limpar fila")}
@@ -3896,6 +4269,32 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
             </Stack>
           </Paper>
         )}
+        {threadViewId && (() => {
+          const raiz = messages.find(message => message.id === threadViewId);
+          if (!raiz) return null;
+          const active = [...activeRunsRef.current.values()].find(run => run.threadId === threadViewId);
+          const estado = estadoDaThread({ raiz, executando: Boolean(active || externalRunning),
+            naFila: filaExecucao.current.some(item => item.threadId === threadViewId),
+            pendencia: pendingApprovalThreadId === threadViewId && pendingPlan !== null
+              ? pendingPlan.trimStart().startsWith("[PERGUNTAS]") ? "pergunta" : "aprovacao" : null,
+            ultimaMensagem: messages.at(-1),
+          });
+          const exec = raiz.ultimaExecucao;
+          const seconds = exec?.terminadaEm ? Math.max(0, Math.floor((exec.terminadaEm - exec.iniciadaEm) / 1000)) : 0;
+          const duracao = seconds ? seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s` : undefined;
+          return <EstadoThreadBarra estado={estado} agente={exec?.agente} motivo={motivoDaThread(raiz)} duracao={duracao}
+            onAction={() => {
+              if (estado === "sua_vez" || estado === "concluida") setMessages(current => current.map(item => item.id === threadViewId
+                ? { ...item, threadStatus: estado === "concluida" ? "in_progress" : "done" } : item));
+              else if (estado === "falhou" || estado === "cancelada") void submit({ text: raiz.text, threadId: threadViewId, direct: true });
+              else if (estado === "trabalhando") pararExecucaoVisivel();
+              else if (estado === "na_fila") {
+                const queued = filaExecucao.current.find(item => item.threadId === threadViewId);
+                if (queued) removerDaFila(queued.runId);
+              }
+              else composerRef.current?.focus();
+            }} />;
+        })()}
         <Paper className="chat-composer" p="sm" radius="lg" withBorder>
           {selectedAgent && (
             <Group gap="xs" mb="xs" className="chat-agent-selection">
@@ -3923,12 +4322,16 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
             role="textbox"
             aria-multiline="true"
             aria-label={t("Mensagem para o agente")}
-            data-placeholder={threadViewId ? t("Escreva uma mensagem nesta thread…") : chatOnly ? t("Escreva sua mensagem e use @ para escolher um agente…") : projetoAtual ? t("Envie uma mensagem para o Agork…") : t("Abra um projeto para começar")}
+            data-placeholder={threadViewId ? (() => {
+              const raiz = messages.find(message => message.id === threadViewId);
+              const estado = raiz ? estadoDaThread({ raiz }) : null;
+              return estado === "precisa_de_voce" ? t("Responda ao agente…") : estado === "sua_vez" ? t("Continuar a conversa…") : t("Escreva uma mensagem nesta thread…");
+            })() : chatOnly ? t("Escreva sua mensagem e use @ para escolher um agente…") : projetoAtual ? t("Envie uma mensagem para o Agork…") : t("Abra um projeto para começar")}
             onInput={() => {
               atualizarDraftComposer();
               const hasAgentMention = agents.some((agent) => new RegExp(`(?:^|\\s)@${agent.name.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&")}(?=$|\\s|[,!?;:.])`, "i").test(draftRef.current));
-              const hasCodeSyntax = draftRef.current.includes("`") || Boolean(composerRef.current?.querySelector(".chat-composer-inline-code, .chat-composer-codeblock"));
-              if (hasAgentMention || hasCodeSyntax) {
+              const hasFormattedNodes = Boolean(composerRef.current?.querySelector(".chat-composer-inline-code, .chat-composer-codeblock, .chat-composer-heading, .chat-composer-quote, .chat-composer-list-marker, .chat-composer-bold, .chat-composer-italic"));
+              if (hasAgentMention || hasMarkdownSyntax(draftRef.current) || hasFormattedNodes) {
                 solicitarRenderComposer();
               }
             }}
@@ -4033,24 +4436,50 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
                 </Menu.Dropdown>
               </Menu>
               {!chatOnly && !threadViewId && (
-                <Tooltip label={t("Planeja nesta thread e cria uma nova thread limpa para cada passo")} withArrow>
-                  <Button
-                    size="compact-xs"
-                    variant={modoPorPassos ? "light" : "subtle"}
-                    color={modoPorPassos ? "blue" : "gray"}
-                    leftSection={<IconListCheck size={14} />}
-                    onClick={() => setModoPorPassos((current) => !current)}
-                    disabled={!projetoAtual}
-                  >
-                    {t("Por passos")}
-                  </Button>
-                </Tooltip>
+                <>
+                  <Tooltip label={t("Ativa o fluxo de planejamento e aprovação antes de executar")} withArrow>
+                    <Button
+                      size="compact-xs"
+                      variant={modoPlano ? "light" : "subtle"}
+                      color={modoPlano ? "violet" : "gray"}
+                      leftSection={<IconListCheck size={14} />}
+                      onClick={() => {
+                        setModoPlano((current) => {
+                          const next = !current;
+                          if (next) setModoPorPassos(false);
+                          return next;
+                        });
+                      }}
+                      disabled={!projetoAtual}
+                    >
+                      {t("Modo plano")}
+                    </Button>
+                  </Tooltip>
+                  <Tooltip label={t("Planeja nesta thread e cria uma nova thread limpa para cada passo")} withArrow>
+                    <Button
+                      size="compact-xs"
+                      variant={modoPorPassos ? "light" : "subtle"}
+                      color={modoPorPassos ? "blue" : "gray"}
+                      leftSection={<IconListCheck size={14} />}
+                      onClick={() => {
+                        setModoPorPassos((current) => {
+                          const next = !current;
+                          if (next) setModoPlano(false);
+                          return next;
+                        });
+                      }}
+                      disabled={!projetoAtual}
+                    >
+                      {t("Por passos")}
+                    </Button>
+                  </Tooltip>
+                </>
               )}
               <Text size="xs" c="dimmed">{threadRespostaId ? `${t("Respondendo na thread")} · ${t("@ arquivos · / skills")}` : t("@ arquivos · / skills")}</Text>
             </Group>
             <Group gap={6} wrap="nowrap">
               {running && (chatOnly || disableThreads || Boolean(threadViewId)) && (
-                <ActionIcon color="red" variant="subtle" aria-label={t("Parar")} onClick={() => { filaExecucao.current = []; sincronizarFilaVisivel(); setAtividadeExecucao({ titulo: "Cancelando…" }); void cancelarExecucao().catch((e) => setError(textoDoErro(e))); }}>
+                <ActionIcon color="red" variant="subtle" aria-label={t("Parar")} onClick={pararExecucaoVisivel}>
                   <IconPlayerStop size={18} />
                 </ActionIcon>
               )}
@@ -4068,11 +4497,23 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
         projectRoot={projetoAtual?.root ?? null}
         projectName={projetoAtual?.appearance?.displayName || projetoAtual?.name || ""}
         activeWorktreePath={activeWorktree?.path ?? null}
-        onSelectWorktree={setActiveWorktree}
+        onSelectWorktree={selecionarWorktree}
         onClose={() => setDevChecksOpen(false)}
         onSendFailuresToAgent={(prompt) => {
           atualizarDraft((current) => [current.trim(), prompt].filter(Boolean).join("\n\n"), true);
           composerRef.current?.focus();
+        }}
+        onQualityFix={(prompt, label, gate) => {
+          const target = [...messages].reverse().find((message) => message.qualityGateIds?.includes(gate.id));
+          const targetThread = gate.threadId ?? threadViewId ?? threadRespostaId;
+          if (!targetThread) {
+            setError(t("Selecione uma thread para enviar a correção."));
+            return;
+          }
+          window.dispatchEvent(new CustomEvent("agork:thread-send", { detail: {
+            threadId: targetThread, text: prompt, selectedAgentId: target?.agentId,
+            direct: true, preserveDraft: true, qualityCorrection: label,
+          }}));
         }}
       />
       <ImportLocalSessionModal
@@ -4096,4 +4537,4 @@ export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, c
       />
     </Box>
   );
-});
+}

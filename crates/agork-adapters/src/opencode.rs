@@ -1,12 +1,16 @@
 //! Adaptador do OpenCode CLI para execuções não interativas (`opencode run --format json`).
 
+use agork_core::diff_patch::build_snippet_edit;
 use agork_core::{
-    AgentEvent, AgentRunner, PermissionMode, RunError, RunOutcome, RunRequest, Tool, Usage,
+    AgentEvent, AgentRunner, PermissionMode, RunError, RunOutcome, RunRequest, Tool,
+    ToolCallStatus, Usage,
 };
+use agork_core::{FileEdit, FileEditKind};
 use agork_store::get_api_key;
 use serde_json::{json, Value};
 
 use crate::process::{check_status, command_for_agent, run_streaming_with_env};
+use crate::tool_sanitize::{format_sanitized_input, sanitize_tool_output, summarize_tool_args};
 
 pub struct OpenCodeRunner;
 
@@ -188,19 +192,109 @@ fn parse_line(line: &str) -> Vec<AgentEvent> {
                 .and_then(Value::as_str)
                 .unwrap_or("tool")
                 .to_owned();
-            let summary = part
-                .get("state")
-                .and_then(|state| state.get("input"))
-                .map(Value::to_string)
-                .unwrap_or_default();
-            events.push(AgentEvent::ToolUse { name, summary });
+            let state = part.get("state").unwrap_or(&Value::Null);
+            let input = state.get("input");
+            let summary = summarize_tool_args(input, None);
+            let id = part
+                .get("callID")
+                .or_else(|| part.get("callId"))
+                .and_then(Value::as_str);
+            let status = match state.get("status").and_then(Value::as_str) {
+                Some("pending" | "running") => Some(ToolCallStatus::Running),
+                Some("completed") => Some(ToolCallStatus::Completed),
+                Some("error" | "failed") => Some(ToolCallStatus::Failed),
+                _ => None,
+            };
+            if let (Some(id), Some(status)) = (id, status) {
+                let edits = if status == ToolCallStatus::Completed {
+                    let path = input
+                        .and_then(|v| v.get("filePath").or_else(|| v.get("path")))
+                        .and_then(Value::as_str);
+                    match (name.to_ascii_lowercase().as_str(), path) {
+                        ("edit", Some(path)) => {
+                            let old = input
+                                .and_then(|v| v.get("oldString"))
+                                .and_then(Value::as_str);
+                            let new = input
+                                .and_then(|v| v.get("newString"))
+                                .and_then(Value::as_str);
+                            match (old, new) {
+                                (Some(old), Some(new)) => {
+                                    vec![build_snippet_edit(path, old, new, None)]
+                                }
+                                _ => Vec::new(),
+                            }
+                        }
+                        ("write", Some(path)) => vec![FileEdit {
+                            path: path.replace('\\', "/"),
+                            kind: FileEditKind::Modified,
+                            additions: None,
+                            deletions: None,
+                            patch: None,
+                        }],
+                        _ => Vec::new(),
+                    }
+                } else {
+                    Vec::new()
+                };
+                let output = state
+                    .get("output")
+                    .filter(|v| !v.is_null())
+                    .or_else(|| state.get("error").filter(|v| !v.is_null()))
+                    .map(|v| {
+                        let raw = v
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| v.to_string());
+                        let raw = if crate::tool_sanitize::input_is_env(input) {
+                            crate::tool_sanitize::mask_env_output(&raw)
+                        } else {
+                            raw
+                        };
+                        sanitize_tool_output(&raw)
+                    });
+                events.push(AgentEvent::ToolActivity {
+                    call_id: id.to_owned(),
+                    name,
+                    summary,
+                    status,
+                    input: format_sanitized_input(input),
+                    output,
+                    edits: edits
+                        .into_iter()
+                        .map(crate::tool_sanitize::sanitize_file_edit)
+                        .collect(),
+                });
+            } else {
+                events.push(AgentEvent::ToolUse { name, summary });
+            }
         }
         "step_finish" => {
             if let Some(tokens) = part.get("tokens") {
                 let usage = Usage {
-                    input_tokens: tokens.get("input").and_then(Value::as_u64).unwrap_or(0),
+                    // O OpenCode separa a entrada sem cache das leituras e escritas de cache.
+                    input_tokens: tokens
+                        .get("input")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                        .saturating_add(
+                            tokens
+                                .pointer("/cache/read")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0),
+                        )
+                        .saturating_add(
+                            tokens
+                                .pointer("/cache/write")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0),
+                        ),
                     output_tokens: tokens.get("output").and_then(Value::as_u64).unwrap_or(0),
                 };
+                events.push(AgentEvent::ContextWindow {
+                    used_tokens: usage.input_tokens.saturating_add(usage.output_tokens),
+                    limit_tokens: None,
+                });
                 events.push(AgentEvent::Usage(usage));
             }
         }
@@ -231,11 +325,17 @@ impl StreamResult {
         match event {
             AgentEvent::SessionStarted(id) => self.session_id = Some(id.clone()),
             AgentEvent::Text(text) => self.final_text.push_str(text),
-            AgentEvent::Usage(usage) => self.usage = *usage,
+            AgentEvent::Usage(usage) => {
+                self.usage.input_tokens =
+                    self.usage.input_tokens.saturating_add(usage.input_tokens);
+                self.usage.output_tokens =
+                    self.usage.output_tokens.saturating_add(usage.output_tokens);
+            }
             AgentEvent::Error(message) => self.error = Some(message.clone()),
             AgentEvent::TextDelta(_)
             | AgentEvent::ToolUse { .. }
             | AgentEvent::ToolActivity { .. }
+            | AgentEvent::ContextWindow { .. }
             | AgentEvent::Limit { .. } => {}
         }
     }
@@ -261,8 +361,46 @@ mod tests {
             mcp_servers: Vec::new(),
             env_vars: std::collections::BTreeMap::new(),
             environment_context: None,
+            allow_local_disk_search: false,
             cancel: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    #[test]
+    fn etapas_separam_ocupacao_e_consumo_incluindo_cache() {
+        let mut resultado = StreamResult::default();
+        let mut janelas = Vec::new();
+        for linha in [
+            r#"{"type":"step_finish","part":{"tokens":{"input":100,"output":10,"cache":{"read":800,"write":100}}}}"#,
+            r#"{"type":"step_finish","part":{"tokens":{"input":200,"output":20,"cache":{"read":900,"write":100}}}}"#,
+        ] {
+            for evento in parse_line(linha) {
+                if let AgentEvent::ContextWindow { used_tokens, .. } = evento {
+                    janelas.push(used_tokens);
+                }
+                resultado.record(&evento);
+            }
+        }
+        assert_eq!(janelas, vec![1010, 1220]);
+        assert_eq!(resultado.usage.input_tokens, 2200);
+        assert_eq!(resultado.usage.output_tokens, 30);
+    }
+
+    #[test]
+    fn ciclo_de_ferramentas_preserva_ids_e_erros() {
+        let inicio = parse_line(
+            r#"{"type":"tool_use","part":{"callID":"a","tool":"bash","state":{"status":"running","input":{"command":"cargo test"}}}}"#,
+        );
+        let fim = parse_line(
+            r#"{"type":"tool_use","part":{"callID":"a","tool":"bash","state":{"status":"error","output":null,"error":"falhou"}}}"#,
+        );
+        assert!(
+            matches!(&inicio[..], [AgentEvent::ToolActivity { call_id, status: ToolCallStatus::Running, .. }] if call_id == "a")
+        );
+        assert!(
+            matches!(&fim[..], [AgentEvent::ToolActivity { call_id, status: ToolCallStatus::Failed, output: Some(output), .. }] if call_id == "a" && output == "falhou")
+        );
+        assert!(parse_line("{").is_empty());
     }
 
     #[test]

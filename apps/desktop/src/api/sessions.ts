@@ -7,6 +7,7 @@ export interface LocalCliSessionSummary {
   title: string;
   updatedAtMs: number;
   messageCount: number;
+  messageCountComplete: boolean;
 }
 
 export interface ImportedCliMessage {

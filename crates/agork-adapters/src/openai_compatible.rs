@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use agork_core::diff_patch::build_file_edit;
 use agork_core::domain::{PermissionMode, Tool};
 use agork_core::harness::system_instructions;
 use agork_core::runner::{
@@ -22,6 +23,10 @@ use agork_core::runner::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
+
+use crate::tool_sanitize::{
+    format_sanitized_input, redact_common_secrets, sanitize_tool_output, truncate_summary,
+};
 
 /// URL padrão (Google AI Studio).
 pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta/openai";
@@ -53,6 +58,8 @@ pub const KNOWN_PROVIDERS: &[(&str, &str)] = &[
         "aws-bedrock",
         "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1",
     ),
+    // Gateway de modelos do agork-server (#116). A URL real é gravada ao conectar a conta.
+    ("agork-cloud", "https://agork-server.invalid/v1"),
 ];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -485,14 +492,14 @@ fn subagent_tool_definition(subagents: &[SubagentSpec]) -> Value {
         "function": {
             "name": "delegate_to_subagent",
             "description": format!(
-                "Delega uma subtarefa para um subagente direto disponível no fluxo de trabalho e retorna o resultado da entrega para você revisar ou continuar. Subagentes disponíveis: {lista}."
+                "Delega uma subtarefa para um subagente disponível e retorna o resultado da entrega para você revisar ou continuar. Subagentes disponíveis: {lista}."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "agent": {
                         "type": "string",
-                        "description": "Nome exato ou id do subagente direto (ex.: Backend, Frontend)."
+                        "description": "Nome exato ou id do subagente disponível (ex.: Backend, Frontend)."
                     },
                     "task": {
                         "type": "string",
@@ -531,7 +538,7 @@ fn subagent_parallel_tool_definition(subagents: &[SubagentSpec]) -> Value {
                         "items": {
                             "type": "object",
                             "properties": {
-                                "agent": { "type": "string", "description": "Nome exato ou id do subagente direto." },
+                                "agent": { "type": "string", "description": "Nome exato ou id do subagente disponível." },
                                 "task": { "type": "string", "description": "Descrição clara da subtarefa." },
                                 "context": { "type": "string", "description": "Contexto adicional opcional." },
                                 "isolate": { "type": "boolean", "description": "Se true (recomendado quando múltiplos subagentes editam código em paralelo), executa em uma git worktree isolada." }
@@ -544,6 +551,18 @@ fn subagent_parallel_tool_definition(subagents: &[SubagentSpec]) -> Value {
             }
         }
     })
+}
+
+fn subagent_tool_definitions(subagents: &[SubagentSpec]) -> Vec<Value> {
+    let mut tools = Vec::new();
+    if !subagents.is_empty() {
+        tools.push(subagent_tool_definition(subagents));
+        if subagents.len() > 1 {
+            tools.push(subagent_parallel_tool_definition(subagents));
+            tools.push(subagent_worktree_tool_definition());
+        }
+    }
+    tools
 }
 
 fn subagent_worktree_tool_definition() -> Value {
@@ -647,13 +666,7 @@ impl AgentRunner for OpenAiCompatibleRunner {
                     .cloned()
                     .unwrap_or_default();
                 all_tools.extend(mcp_pool.openai_tool_definitions());
-                if !available_subagents.is_empty() {
-                    all_tools.push(subagent_tool_definition(&available_subagents));
-                    if available_subagents.len() > 1 {
-                        all_tools.push(subagent_parallel_tool_definition(&available_subagents));
-                        all_tools.push(subagent_worktree_tool_definition());
-                    }
-                }
+                all_tools.extend(subagent_tool_definitions(&available_subagents));
                 payload["tools"] = Value::Array(all_tools);
                 payload["tool_choice"] = json!("auto");
             }
@@ -730,11 +743,17 @@ impl AgentRunner for OpenAiCompatibleRunner {
             };
 
             if let Some(usage) = turn_usage {
-                // Em loops de tool-calling, prompt_tokens de cada rodada já inclui o histórico
-                // acumulado; somar prompt_tokens entre rodadas infla artificialmente o medidor de contexto.
-                total_usage.input_tokens = usage.input_tokens;
-                total_usage.output_tokens = usage.output_tokens;
+                // Consumo soma todas as chamadas da resposta; ocupação da janela usa apenas a última (#140).
+                total_usage.input_tokens =
+                    total_usage.input_tokens.saturating_add(usage.input_tokens);
+                total_usage.output_tokens = total_usage
+                    .output_tokens
+                    .saturating_add(usage.output_tokens);
                 on_event(AgentEvent::Usage(total_usage));
+                on_event(AgentEvent::ContextWindow {
+                    used_tokens: usage.input_tokens.saturating_add(usage.output_tokens),
+                    limit_tokens: None,
+                });
             }
 
             if tool_calls.is_empty() {
@@ -778,6 +797,20 @@ impl AgentRunner for OpenAiCompatibleRunner {
                 let args: Value = serde_json::from_str(args_str).unwrap_or_else(|_| json!({}));
 
                 let tool_input = format_tool_input(&name, &args);
+                // A captura só ocorre para caminhos validados dentro do workspace.
+                let edit_before = if matches!(name.as_str(), "edit_file" | "write_file") {
+                    args.get("path").and_then(Value::as_str).and_then(|rel| {
+                        let path = resolve_inside(&request.working_dir, rel).ok()?;
+                        let before = match fs::read_to_string(&path) {
+                            Ok(text) => Some(text),
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                            Err(_) => return None,
+                        };
+                        Some((rel.to_owned(), path, before))
+                    })
+                } else {
+                    None
+                };
                 let initial_summary = args
                     .get("command")
                     .or_else(|| args.get("path"))
@@ -790,10 +823,11 @@ impl AgentRunner for OpenAiCompatibleRunner {
                 on_event(AgentEvent::ToolActivity {
                     call_id: call_id.clone(),
                     name: name.clone(),
-                    summary: initial_summary,
+                    summary: truncate_summary(&redact_common_secrets(&initial_summary)),
                     status: ToolCallStatus::Running,
                     input: tool_input.clone(),
                     output: None,
+                    edits: Vec::new(),
                 });
 
                 let mut tool_status = ToolCallStatus::Completed;
@@ -946,14 +980,38 @@ impl AgentRunner for OpenAiCompatibleRunner {
                         self.sudo_approver.as_deref(),
                     )
                 };
+                let edits = if output.starts_with("ok:") {
+                    edit_before
+                        .and_then(|(rel, path, before)| {
+                            let after = fs::read_to_string(path).ok()?;
+                            build_file_edit(&rel, before.as_deref(), Some(&after))
+                        })
+                        .into_iter()
+                        .collect()
+                } else {
+                    if matches!(name.as_str(), "edit_file" | "write_file") {
+                        tool_status = ToolCallStatus::Failed;
+                    }
+                    Vec::new()
+                };
                 let truncated_output = truncate(&output, MAX_TOOL_OUTPUT_CHARS);
                 on_event(AgentEvent::ToolActivity {
                     call_id: call_id.clone(),
                     name: name.clone(),
-                    summary,
+                    summary: truncate_summary(&redact_common_secrets(&summary)),
                     status: tool_status,
                     input: tool_input,
-                    output: Some(truncated_output.clone()),
+                    output: Some(sanitize_tool_output(
+                        &if crate::tool_sanitize::input_is_env(Some(&args)) {
+                            crate::tool_sanitize::mask_env_output(&output)
+                        } else {
+                            output.clone()
+                        },
+                    )),
+                    edits: edits
+                        .into_iter()
+                        .map(crate::tool_sanitize::sanitize_file_edit)
+                        .collect(),
                 });
 
                 messages.push(json!({
@@ -995,9 +1053,18 @@ impl AgentRunner for OpenAiCompatibleRunner {
                             read_sse_stream(BufReader::new(resp), &request.cancel, on_event)
                         {
                             if let Some(usage) = turn.usage {
-                                total_usage.input_tokens = usage.input_tokens;
-                                total_usage.output_tokens = usage.output_tokens;
+                                total_usage.input_tokens =
+                                    total_usage.input_tokens.saturating_add(usage.input_tokens);
+                                total_usage.output_tokens = total_usage
+                                    .output_tokens
+                                    .saturating_add(usage.output_tokens);
                                 on_event(AgentEvent::Usage(total_usage));
+                                on_event(AgentEvent::ContextWindow {
+                                    used_tokens: usage
+                                        .input_tokens
+                                        .saturating_add(usage.output_tokens),
+                                    limit_tokens: None,
+                                });
                             }
                             if !turn.content.is_empty() {
                                 final_text = turn.content;
@@ -1010,9 +1077,18 @@ impl AgentRunner for OpenAiCompatibleRunner {
                     } else if let Ok(text_body) = resp.text() {
                         if let Ok(parsed) = serde_json::from_str::<Value>(&text_body) {
                             if let Some(usage) = parse_usage(&parsed) {
-                                total_usage.input_tokens = usage.input_tokens;
-                                total_usage.output_tokens = usage.output_tokens;
+                                total_usage.input_tokens =
+                                    total_usage.input_tokens.saturating_add(usage.input_tokens);
+                                total_usage.output_tokens = total_usage
+                                    .output_tokens
+                                    .saturating_add(usage.output_tokens);
                                 on_event(AgentEvent::Usage(total_usage));
+                                on_event(AgentEvent::ContextWindow {
+                                    used_tokens: usage
+                                        .input_tokens
+                                        .saturating_add(usage.output_tokens),
+                                    limit_tokens: None,
+                                });
                             }
                             if let Some(msg) = parsed.pointer("/choices/0/message") {
                                 let text = extract_message_text(msg);
@@ -1860,19 +1936,7 @@ fn build_assistant_message(content: &str, tool_calls: &[Value]) -> Value {
 }
 
 fn format_tool_input(_name: &str, args: &Value) -> Option<String> {
-    if let Some(cmd) = args.get("command").and_then(Value::as_str) {
-        let trimmed = cmd.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
-        }
-    }
-    if let Some(obj) = args.as_object() {
-        if obj.is_empty() {
-            return None;
-        }
-        return serde_json::to_string_pretty(args).ok();
-    }
-    None
+    format_sanitized_input(Some(args))
 }
 
 fn truncate(s: &str, max_chars: usize) -> String {
@@ -1887,6 +1951,37 @@ fn truncate(s: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ferramentas_de_delegacao_refletem_agentes_disponiveis() {
+        let agents = vec![
+            SubagentSpec {
+                id: "a".into(),
+                name: "A".into(),
+                role: "Backend".into(),
+            },
+            SubagentSpec {
+                id: "b".into(),
+                name: "B".into(),
+                role: "Frontend".into(),
+            },
+        ];
+        assert!(subagent_tool_definitions(&[]).is_empty());
+        assert_eq!(subagent_tool_definitions(&agents[..1]).len(), 1);
+        let tools = subagent_tool_definitions(&agents);
+        let names: Vec<_> = tools
+            .iter()
+            .filter_map(|tool| tool.pointer("/function/name").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "delegate_to_subagent",
+                "delegate_parallel",
+                "manage_subagent_worktree"
+            ]
+        );
+    }
 
     #[test]
     fn normaliza_base_url_padrao_e_custom() {

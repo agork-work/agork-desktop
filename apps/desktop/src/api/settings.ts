@@ -7,8 +7,6 @@ export const listarFontesDoSistema = () => invoke<string[]>("list_system_fonts")
 
 export const setupInicialPendente = () => invoke<boolean>("initial_setup_pending");
 
-export const avisoBanco = () => invoke<string | null>("database_warning");
-
 export const salvarPerfil = (profile: Profile) => invoke<void>("set_profile", { profile });
 
 export const lerPadroesAgente = () => invoke<AgentDefaults>("get_agent_defaults");
@@ -33,5 +31,8 @@ export const limparDadosAgork = (vaultPassword?: string | null) =>
   invoke<void>("clear_agork_data", { vaultPassword: vaultPassword || null });
 export const limparModuloAgork = (module: ClearDataModule, vaultPassword?: string | null) =>
   invoke<void>("clear_agork_module", { module, vaultPassword: vaultPassword || null });
-export const exportarBackupConfiguracoes = () =>
-  invoke<string | null>("backup_agork_settings");
+export const exportarBackupConfiguracoes = (password?: string) =>
+  invoke<string | null>("backup_agork_settings", { password: password || null });
+
+export const restaurarBackupConfiguracoes = (password?: string) =>
+  invoke<string | null>("restore_agork_settings", { password: password || null });

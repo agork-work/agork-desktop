@@ -13,6 +13,8 @@ pub enum StoreError {
     VersaoFutura { encontrada: usize, suportada: usize },
     /// Valor gravado no banco que o domínio não reconhece.
     ValorInvalido { campo: &'static str, valor: String },
+    /// Outra instância alterou a mesma mensagem desde a última leitura.
+    HistoryConflict,
 }
 
 impl fmt::Display for StoreError {
@@ -30,6 +32,7 @@ impl fmt::Display for StoreError {
             StoreError::ValorInvalido { campo, valor } => {
                 write!(f, "valor inválido em `{campo}`: {valor:?}")
             }
+            StoreError::HistoryConflict => write!(f, "o histórico foi alterado por outra instância"),
         }
     }
 }
@@ -39,7 +42,9 @@ impl std::error::Error for StoreError {
         match self {
             StoreError::Sqlite(erro) => Some(erro),
             StoreError::Json(erro) => Some(erro),
-            StoreError::VersaoFutura { .. } | StoreError::ValorInvalido { .. } => None,
+            StoreError::VersaoFutura { .. }
+            | StoreError::ValorInvalido { .. }
+            | StoreError::HistoryConflict => None,
         }
     }
 }

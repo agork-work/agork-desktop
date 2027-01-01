@@ -1,0 +1,194 @@
+//! Comandos de Git: dependências, autenticação, status e histórico.
+
+use super::*;
+
+/// Verifica as duas ferramentas usadas pela aba Git e prepara um comando adequado ao sistema.
+#[tauri::command]
+pub async fn git_dependency_statuses() -> Vec<GitDependencyStatusDto> {
+    tauri::async_runtime::spawn_blocking(|| {
+        ["git", "gh"]
+            .into_iter()
+            .map(|executable| {
+                let path = find_executable(executable, Tool::Codex).ok();
+                let version_output = path
+                    .as_ref()
+                    .and_then(|path| Command::new(path).arg("--version").output().ok());
+                let version = version_output
+                    .as_ref()
+                    .filter(|output| output.status.success())
+                    .map(|output| {
+                        let text = String::from_utf8_lossy(&output.stdout);
+                        text.lines().next().unwrap_or_default().trim().to_owned()
+                    })
+                    .filter(|text| !text.is_empty());
+                let auth_output = (executable == "gh")
+                    .then(|| {
+                        path.as_ref().and_then(|path| {
+                            Command::new(path)
+                                .args(["auth", "status", "--hostname", "github.com"])
+                                .output()
+                                .ok()
+                        })
+                    })
+                    .flatten();
+                let account = auth_output.as_ref().and_then(|output| {
+                    if !output.status.success() {
+                        return None;
+                    }
+                    String::from_utf8_lossy(&output.stdout)
+                        .lines()
+                        .find(|line| line.contains("account "))
+                        .map(str::trim)
+                        .map(str::to_owned)
+                });
+                GitDependencyStatusDto {
+                    executable: executable.to_owned(),
+                    installed: path.is_some(),
+                    version,
+                    install_command: if path.is_none() {
+                        comando_instalacao_git(executable)
+                    } else {
+                        None
+                    },
+                    authenticated: (executable == "gh").then(|| {
+                        auth_output
+                            .as_ref()
+                            .is_some_and(|output| output.status.success())
+                    }),
+                    account,
+                }
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn git_auth_config(state: State<'_, AppState>) -> Result<GitAuthConfigDto, ErroApp> {
+    let store = bloquear(&state.store)?;
+    let Some(json) = store
+        .setting(CHAVE_CONFIG_AUTENTICACAO_GIT)
+        .map_err(erro_interno)?
+    else {
+        return Ok(git_auth_config_with_ssh_profiles(
+            GitAuthConfigDto::default(),
+        ));
+    };
+    let config = serde_json::from_str(&json).map_err(erro_interno)?;
+    Ok(git_auth_config_with_ssh_profiles(config))
+}
+
+#[tauri::command]
+pub fn save_git_auth_config(
+    state: State<'_, AppState>,
+    mut config: GitAuthConfigDto,
+) -> Result<GitAuthConfigDto, ErroApp> {
+    if !matches!(config.git_protocol.as_str(), "ssh" | "https")
+        || !matches!(config.github_protocol.as_str(), "ssh" | "https")
+    {
+        return Err(ErroApp::new(
+            "git.auth_protocol_invalid",
+            "o protocolo de autenticação deve ser SSH ou HTTPS",
+        ));
+    }
+    config.ssh_key_path = config
+        .ssh_key_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(|path| {
+            let caminho = expandir_caminho_home(path);
+            if !caminho.is_absolute()
+                || !caminho.is_file()
+                || caminho
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("pub"))
+                || path.chars().any(char::is_control)
+            {
+                return Err(ErroApp::new(
+                    "git.ssh_key_invalid",
+                    "selecione um arquivo de chave SSH privado existente",
+                ));
+            }
+            caminho
+                .canonicalize()
+                .map(|path| path.display().to_string())
+                .map_err(erro_interno)
+        })
+        .transpose()?;
+    let mut stored_config = config.clone();
+    stored_config.ssh_profiles.clear();
+    let json = serde_json::to_string(&stored_config).map_err(erro_interno)?;
+    bloquear(&state.store)?
+        .set_setting(CHAVE_CONFIG_AUTENTICACAO_GIT, &json)
+        .map_err(erro_interno)?;
+    Ok(git_auth_config_with_ssh_profiles(config))
+}
+
+/// Abre o seletor de chave sem copiar nem ler o conteúdo do arquivo privado.
+#[tauri::command]
+pub async fn pick_ssh_private_key(app: AppHandle) -> Result<Option<Vec<String>>, ErroApp> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    app.dialog().file().pick_files(move |files| {
+        let result = files
+            .map(|files| {
+                files
+                    .into_iter()
+                    .map(|file| file.into_path().map_err(erro_interno))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose();
+        let _ = sender.send(result);
+    });
+    let path = tauri::async_runtime::spawn_blocking(move || receiver.recv())
+        .await
+        .map_err(erro_interno)?
+        .map_err(erro_interno)??;
+    let Some(paths) = path else {
+        return Ok(None);
+    };
+    let mut paths = paths;
+    paths.retain(|path| {
+        path.is_file()
+            && !path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("pub"))
+    });
+    if paths.is_empty() {
+        return Err(ErroApp::new(
+            "git.ssh_key_invalid",
+            "selecione pelo menos um arquivo de chave SSH privada",
+        ));
+    }
+    Ok(Some(
+        paths
+            .into_iter()
+            .map(|path| path.display().to_string())
+            .collect(),
+    ))
+}
+
+#[tauri::command]
+pub async fn git_repository_status(
+    state: State<'_, AppState>,
+    repo_path: Option<String>,
+) -> Result<GitRepositoryStatusDto, ErroApp> {
+    let root = repositorio_git(&state, repo_path.as_deref())?;
+    tauri::async_runtime::spawn_blocking(move || git_status_no_bloqueante(&root))
+        .await
+        .map_err(erro_interno)?
+}
+
+#[tauri::command]
+pub async fn git_repository_history(
+    state: State<'_, AppState>,
+    repo_path: Option<String>,
+) -> Result<GitHistoryDto, ErroApp> {
+    let root = repositorio_git(&state, repo_path.as_deref())?;
+    tauri::async_runtime::spawn_blocking(move || carregar_historico_git(&root))
+        .await
+        .map_err(erro_interno)?
+}

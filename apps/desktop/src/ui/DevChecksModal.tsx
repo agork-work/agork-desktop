@@ -1,4 +1,8 @@
-import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { usePrepararPr } from "./use-preparar-pr";
+import { CartaoQualityGate } from "./CartaoQualityGate";
+import { type QualityGateRecord, listenQualityGates, listQualityGates, cancelQualityGate, getQualityGate, loadQualityPreferences, previewQualityGate, saveQualityPreferences, startQualityGate, type GateRequest } from "../api/quality-gate";
+import { useEffect, useRef, useState } from "react";
 import {
   ActionIcon,
   Badge,
@@ -9,6 +13,7 @@ import {
   Group,
   Loader,
   Modal,
+  NumberInput,
   Paper,
   ScrollArea,
   Stack,
@@ -34,7 +39,6 @@ import {
 import {
   criarWorktreeTarefa,
   detectarDevChecks,
-  executarDevChecks,
   iniciarDevServer,
   listarWorktreesTarefa,
   pararDevServer,
@@ -58,6 +62,7 @@ interface Props {
   onSelectWorktree?: (wt: TaskWorktreeInfo | null) => void;
   onClose: () => void;
   onSendFailuresToAgent: (prompt: string) => void;
+  onQualityFix: (prompt: string, label: string, gate: QualityGateRecord) => void;
 }
 
 export function DevChecksModal({
@@ -68,12 +73,15 @@ export function DevChecksModal({
   onSelectWorktree,
   onClose,
   onSendFailuresToAgent,
+  onQualityFix,
 }: Props) {
   const t = useT();
+  const prQuality = usePrepararPr();
   const confirmar = useConfirmar();
   const [stacks, setStacks] = useState<string[]>([]);
   const [checks, setChecks] = useState<DevCheckCommand[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [sharedRules, setSharedRules] = useState(false);
   const [results, setResults] = useState<Record<string, DevCheckResult>>({});
   const [loading, setLoading] = useState(false);
   const [running, setRunning] = useState(false);
@@ -85,32 +93,40 @@ export function DevChecksModal({
   const [devServer, setDevServer] = useState<DevServerStatus | null>(null);
   const [devServerCmd, setDevServerCmd] = useState("");
   const [devServerBusy, setDevServerBusy] = useState(false);
-  const [autoGate, setAutoGate] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem("agork.devHarness.autoGate") === "true";
-    } catch {
-      return false;
-    }
-  });
+  const [lastGateIds, setLastGateIds] = useState<string[]>([]);
+  useEffect(() => {
+    if (!opened || !projectRoot) return;
+    let live = true;
+    const reload = () => {
+      void listQualityGates(projectRoot, undefined, 20).then((gates) => {
+        if (!live) return;
+        const latest = gates[0];
+        setLastGateIds(latest ? gates.filter((gate) => gate.runId && gate.runId === latest.runId || gate.id === latest.id).map((gate) => gate.id) : []);
+      }).catch((error: unknown) => { if (live) setError(String(error)); });
+    };
+    reload();
+    let stop: (() => void) | undefined;
+    void listenQualityGates((event) => { if (event.projectRoot === projectRoot && (event.kind === "check-finished" || event.kind === "finished")) reload(); })
+      .then((unlisten) => { if (live) stop = unlisten; else unlisten(); });
+    return () => { live = false; stop?.(); };
+  }, [opened, projectRoot]);
   const [customCheckCmd, setCustomCheckCmd] = useState("");
   const [customChecks, setCustomChecks] = useState<DevCheckCommand[]>([]);
+  const [autoFixEnabled, setAutoFixEnabled] = useState(true);
+  const [maxFixAttempts, setMaxFixAttempts] = useState(2);
 
-  function loadCustomChecks(root: string): DevCheckCommand[] {
-    try {
-      const raw = localStorage.getItem(`agork.devHarness.customChecks:${root}`);
-      return raw ? (JSON.parse(raw) as DevCheckCommand[]) : [];
-    } catch {
-      return [];
-    }
+  function saveFixPreferences(enabled: boolean, attempts: number) {
+    if (!projectRoot) return;
+    void loadQualityPreferences(projectRoot).then((p) =>
+      saveQualityPreferences(projectRoot, { ...p, autoFixEnabled: enabled, maxFixAttempts: attempts }))
+      .catch((error: unknown) => setError(String(error)));
   }
 
   function saveCustomChecks(root: string, list: DevCheckCommand[]) {
     setCustomChecks(list);
-    try {
-      localStorage.setItem(`agork.devHarness.customChecks:${root}`, JSON.stringify(list));
-    } catch {
-      // ignora
-    }
+    void loadQualityPreferences(root)
+      .then((preferences) => saveQualityPreferences(root, { ...preferences, customChecks: list }))
+      .catch((error: unknown) => setError(String(error)));
   }
 
   const DEV_TEMPLATES = [
@@ -172,11 +188,25 @@ export function DevChecksModal({
     setError(null);
     try {
       const detected = await detectarDevChecks(projectRoot);
-      const savedCustom = loadCustomChecks(projectRoot);
+      const preferences = await loadQualityPreferences(projectRoot);
+      const savedCustom = preferences.customChecks;
+      const editor = await invoke<{ raw: string | null; error: string | null }>("quality_rules_editor", { projectRootPath: projectRoot });
+      const rules = editor.raw && !editor.error ? JSON.parse(editor.raw) as {
+        autoFix?: { enabled: boolean; maxAttempts: number };
+        checks: { id: string; name: string; kind: string; command: string }[];
+      } : null;
+      setSharedRules(!!rules);
+      if (editor.error) setError(editor.error);
+      setAutoFixEnabled(preferences.autoFixEnabled ?? rules?.autoFix?.enabled ?? true);
+      setMaxFixAttempts(preferences.maxFixAttempts ?? rules?.autoFix?.maxAttempts ?? 2);
       setStacks(detected.stacks);
       setCustomChecks(savedCustom);
-      setChecks(detected.checks);
-      setSelectedIds([...detected.checks, ...savedCustom].map((c) => c.id));
+      const checks = rules ? rules.checks.map(c => ({
+        id: `rule-${c.id}`, label: c.name, kind: c.kind, stack: "Repository", command: "sh", args: ["-lc", c.command],
+      })) : editor.error ? [] : detected.checks;
+      setChecks(checks);
+      const available = [...checks, ...savedCustom].map(c => c.id);
+      setSelectedIds(preferences.selectedCheckIds?.filter(id => available.includes(id)) ?? available);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -243,18 +273,22 @@ export function DevChecksModal({
     }
   }
 
-  async function handleRemoveWorktree(wt: TaskWorktreeInfo) {
+  async function handleRemoveWorktree(wtPath: string) {
     if (!projectRoot) return;
     setWtBusy(true);
     setError(null);
     try {
-      const preview = await revisarRemocaoWorktree(projectRoot, wt.path);
+      const preview = await revisarRemocaoWorktree(projectRoot, wtPath);
       const dirty = preview.statusLines.length > 0;
-      const message = dirty
-        ? `${t("A pasta da branch \"{branch}\" será apagada, com as mudanças que não foram commitadas.", { branch: wt.branch })}\n\n${preview.statusLines.join("\n")}`
-        : t("A pasta da worktree será apagada.");
-      if (!(await confirmar({ titulo: t("Remover worktree?"), texto: message, acao: t("Remover") }))) return;
-      await removerWorktreeTarefa(projectRoot, wt.path, dirty, dirty ? preview.snapshot : undefined);
+      const confirmed = await confirmar({
+        titulo: t("Remover worktree?"),
+        texto: dirty
+          ? `${t("Os arquivos abaixo serão apagados permanentemente.")}\n\n${preview.statusLines.join("\n")}`
+          : t("A pasta da worktree será apagada."),
+        acao: t("Remover"),
+      });
+      if (!confirmed) return;
+      await removerWorktreeTarefa(projectRoot, wtPath, dirty, dirty ? preview.snapshot : undefined);
       await carregarWorktrees();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -264,12 +298,18 @@ export function DevChecksModal({
   }
 
   async function handlePrAssist(wt: TaskWorktreeInfo) {
+    if (!projectRoot) return;
     setWtBusy(true);
     setError(null);
     try {
+      const quality = await prQuality.preparar(projectRoot, wt.path);
+      if (quality.action === "cancel") return;
       const summary = await resumoDiffWorktree(wt.path);
       const prompt = [
         `Revise as alterações da branch \`${summary.branch || wt.branch}\` em \`${wt.path}\` e prepare um commit limpo + abertura de Pull Request:`,
+        quality.action === "fix" ? "Corrija as verificações que falharam e execute-as novamente antes de abrir o PR." : "",
+        quality.summary,
+        "Inclua a seção de verificações na descrição do PR, atualizando o resultado se executar novas verificações.",
         "",
         summary.statusLines.length > 0
           ? `### Arquivos alterados\n\`\`\`\n${summary.statusLines.join("\n")}\n\`\`\``
@@ -289,29 +329,88 @@ export function DevChecksModal({
 
   const allChecks = [...checks, ...customChecks];
 
+  const manualGate = useRef<string | null>(null);
+  const lastManualGate = useRef<string | null>(null);
+  const stopGateListener = useRef<(() => void) | null>(null);
+  useEffect(() => () => { stopGateListener.current?.(); }, []);
+
   async function rodarSelecionados(lista?: DevCheckCommand[]) {
     if (!projectRoot) return;
     const alvo = lista ?? allChecks.filter((c) => selectedIds.includes(c.id));
     if (alvo.length === 0) return;
     setRunning(true);
     setError(null);
-    try {
-      const res = await executarDevChecks(projectRoot, alvo);
+    const apply = (gate: QualityGateRecord) => {
       setResults((prev) => {
         const next = { ...prev };
-        for (const r of res) next[r.id] = r;
+        for (const check of gate.checks) {
+          if (check.status === "queued" || check.status === "running") continue;
+          const id = check.checkId.replace(/^custom-/, "");
+          next[id] = {
+            id, label: check.label, kind: check.kind, passed: check.status === "passed",
+            exitCode: check.exitCode ?? -1, durationMs: check.durationMs, output: check.output,
+            status: check.status,
+          };
+        }
         return next;
       });
+      if (gate.status !== "running") {
+        stopGateListener.current?.();
+        stopGateListener.current = null;
+        manualGate.current = null;
+        setRunning(false);
+      }
+    };
+    try {
+      const request: GateRequest = {
+        root: projectRoot, projectRoot, threadId: null, runId: null, trigger: "manual",
+        changedFiles: [], customChecks: sharedRules ? customChecks : alvo,
+        ...(sharedRules ? { checkIds: alvo.map(c => c.id.startsWith("rule-") ? c.id : `custom-${c.id}`) } : {}),
+      };
+      const plan = await previewQualityGate(request);
+      if (plan.sharedRules) {
+        const prefs = await loadQualityPreferences(projectRoot);
+        const root = plan.approvalRoot ?? projectRoot;
+        if (prefs.approvedSignatures?.[root] !== plan.signature) {
+          const ok = await confirmar({
+            titulo: t("Confirmar comandos do Quality Gate"),
+            texto: (plan.approvalCommands?.length ? plan.approvalCommands : plan.checks.map(c => `${c.cwd}: ${c.command} ${c.args.join(" ")}`)).join("\n"),
+            acao: t("Executar"),
+          });
+          if (!ok) { setRunning(false); return; }
+          await saveQualityPreferences(projectRoot, { ...prefs, approvedSignatures: { ...prefs.approvedSignatures, [root]: plan.signature } });
+        }
+      }
+      let id: string | null = null;
+      stopGateListener.current = await listenQualityGates((event) => {
+        if (event.gateId === id) apply(event.gate);
+      });
+      id = await startQualityGate({ ...request, approvedSignature: plan.signature });
+      manualGate.current = id;
+      lastManualGate.current = id;
+      const current = await getQualityGate(id);
+      if (current) apply(current);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
+      stopGateListener.current?.();
+      stopGateListener.current = null;
+      manualGate.current = null;
       setRunning(false);
+      setError(e instanceof Error ? e.message : String(e));
     }
   }
 
-  const failedResults = Object.values(results).filter((r) => !r.passed);
+  async function cancelarExecucao() {
+    if (!manualGate.current) return;
+    try {
+      await cancelQualityGate(manualGate.current);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
 
-  function enviarFalhas() {
+  const failedResults = Object.values(results).filter((r) => !r.passed && (!r.status || r.status === "failed" || r.status === "timed_out"));
+
+  async function enviarFalhas() {
     if (failedResults.length === 0) return;
     const blocos = failedResults.map((r) =>
       [
@@ -326,7 +425,8 @@ export function DevChecksModal({
       "",
       ...blocos,
     ].join("\n");
-    onSendFailuresToAgent(prompt);
+    const gate = lastManualGate.current ? await getQualityGate(lastManualGate.current) : null;
+    if (gate) onQualityFix(prompt, "Quality Gate", gate);
     onClose();
   }
 
@@ -354,6 +454,7 @@ export function DevChecksModal({
       centered
       withinPortal
     >
+      {prQuality.dialog}
       <Tabs value={activeTab} onChange={setActiveTab}>
         <Tabs.List mb="sm">
           <Tabs.Tab value="quality" leftSection={<IconShieldCheck size={14} />}>
@@ -372,25 +473,26 @@ export function DevChecksModal({
 
         <Tabs.Panel value="quality">
       <Stack gap="sm">
+        <Switch label={t("Corrigir falhas automaticamente")} checked={autoFixEnabled} onChange={(event) => {
+          const enabled = event.currentTarget.checked;
+          setAutoFixEnabled(enabled);
+          saveFixPreferences(enabled, maxFixAttempts);
+        }} />
+        <NumberInput label={t("Máximo de tentativas")} min={0} max={5} allowDecimal={false}
+          disabled={!autoFixEnabled} value={maxFixAttempts} onChange={(value) => {
+            const attempts = Math.max(0, Math.min(5, Number(value) || 0));
+            setMaxFixAttempts(attempts);
+            saveFixPreferences(autoFixEnabled, attempts);
+          }} />
+        {lastGateIds.length > 0 && <CartaoQualityGate ids={lastGateIds} showOpen={false}
+          onOpen={() => {}} onFix={onQualityFix}
+          onAddGate={(id, previousId) => setLastGateIds((ids) => ids.map((old) => old === previousId ? id : old))}
+        />}
         <Group justify="space-between">
           <Text size="xs" c="dimmed">
             {t("Checks detectados automaticamente para")} <strong>{projectName}</strong>.
           </Text>
           <Group gap="xs">
-            <Switch
-              size="xs"
-              label={t("Auto-gate ao concluir")}
-              checked={autoGate}
-              onChange={(e) => {
-                const next = e.currentTarget.checked;
-                setAutoGate(next);
-                try {
-                  localStorage.setItem("agork.devHarness.autoGate", next ? "true" : "false");
-                } catch {
-                  // ignora
-                }
-              }}
-            />
             <Button
               size="compact-xs"
               variant="subtle"
@@ -436,11 +538,11 @@ export function DevChecksModal({
                             checked={checked}
                             onChange={(e) => {
                               const isChecked = e.currentTarget.checked;
-                              setSelectedIds((prev) =>
-                                isChecked
-                                  ? [...prev, check.id]
-                                  : prev.filter((id) => id !== check.id),
-                              );
+                              const next = isChecked ? [...selectedIds, check.id] : selectedIds.filter(id => id !== check.id);
+                              setSelectedIds(next);
+                              if (projectRoot) void loadQualityPreferences(projectRoot)
+                                .then(p => saveQualityPreferences(projectRoot, { ...p, selectedCheckIds: next }))
+                                .catch(e => setError(String(e)));
                             }}
                           />
                           <Badge size="xs" variant="outline" color={isCustom ? "grape" : "gray"}>
@@ -455,10 +557,10 @@ export function DevChecksModal({
                             <Badge
                               size="xs"
                               variant="light"
-                              color={res.passed ? "green" : "red"}
+                              color={res.passed ? "green" : res.status === "unavailable" ? "gray" : "red"}
                               leftSection={res.passed ? <IconCheck size={11} /> : <IconX size={11} />}
                             >
-                              {res.passed ? "OK" : t("Falhou ({exitCode})", { exitCode: res.exitCode })} · {(res.durationMs / 1000).toFixed(1)}s
+                              {res.passed ? "OK" : res.status === "unavailable" ? t("Não foi possível rodar") : t("Falhou ({exitCode})", { exitCode: res.exitCode })} · {(res.durationMs / 1000).toFixed(1)}s
                             </Badge>
                           )}
                           <Button
@@ -569,6 +671,11 @@ export function DevChecksModal({
             <Button size="xs" variant="subtle" onClick={onClose}>
               {t("Fechar")}
             </Button>
+            {running && (
+              <Button size="xs" color="red" variant="light" onClick={() => void cancelarExecucao()}>
+                {t("Cancelar")}
+              </Button>
+            )}
             <Button
               size="xs"
               leftSection={<IconPlayerPlay size={14} />}
@@ -665,7 +772,7 @@ export function DevChecksModal({
                           loading={wtBusy}
                           onClick={() => void handlePrAssist(wt)}
                         >
-                          {t("Revisar / PR")}
+                          {prQuality.progress ? t("Verificando · {done} de {total}", prQuality.progress) : t("Revisar / PR")}
                         </Button>
                         {!wt.isMain && (
                           <ActionIcon
@@ -674,7 +781,9 @@ export function DevChecksModal({
                             color="red"
                             aria-label={t("Remover worktree")}
                             disabled={wtBusy}
-                            onClick={() => void handleRemoveWorktree(wt)}
+                            onClick={() => void (async () => {
+                              await handleRemoveWorktree(wt.path);
+                            })()}
                           >
                             <IconTrash size={14} />
                           </ActionIcon>

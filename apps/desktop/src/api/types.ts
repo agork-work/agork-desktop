@@ -42,6 +42,7 @@ export interface ProjectInfo {
   kind?: "local" | "google-drive";
   gitConfig: ProjectGitConfig | null;
   appearance: ProjectAppearance | null;
+  allowLocalDiskSearch?: boolean;
   description?: string | null;
   /** Pastas do contexto fora da raiz. */
   directories?: string[];
@@ -55,6 +56,9 @@ export interface McpServerConfig {
   args: string[];
   env: Record<string, string>;
   headers: Record<string, string>;
+  envSecretBindings?: Record<string, string>;
+  headerSecretBindings?: Record<string, string>;
+  projectSecretBindings?: Record<string, { env: Record<string, string>; headers: Record<string, string> }>;
   url: string | null;
   enabledGlobally: boolean;
   projectRoots: string[];
@@ -65,6 +69,7 @@ export interface ProjectAppearance {
   icon: string;
   color: string;
   displayName?: string | null;
+  chatTheme?: boolean;
 }
 
 export interface ProjectGitConfig {
@@ -142,11 +147,14 @@ export interface WorkflowTask {
 
 export interface FileChange {
   path: string;
+  workspaceRoot?: string | null;
   original: string | null;
   updated: string | null;
   additions: number;
   deletions: number;
   diffAvailable?: boolean;
+  redacted?: boolean;
+  diffRefs?: { beforeHash: string | null; afterHash: string | null };
 }
 
 export type RunEvent = (
@@ -173,8 +181,17 @@ export type RunEvent = (
       status?: "running" | "completed" | "failed";
       input?: string;
       output?: string;
+      edits?: {
+        path: string;
+        kind: "created" | "modified" | "deleted" | "renamed";
+        from?: string;
+        additions: number | null;
+        deletions: number | null;
+        patch: string | null;
+      }[];
     }
   | { kind: "usage"; inputTokens: number; outputTokens: number; tool: Tool; mode: "delta" | "snapshot" }
+  | { kind: "context-window"; usedTokens: number; limitTokens: number | null }
   | { kind: "approval"; plan: string; approvalId: string; nodeId: string; stepApproval: boolean }
   | { kind: "tasks-awaiting-release"; approvalId: string }
   | { kind: "task-update"; batchId: string; threadId: string; taskId: string; title: string; description: string; context: string; agentId: string; agentName: string; status: WorkflowTask["status"]; progress: number; closingLog: string | null }
@@ -185,6 +202,7 @@ export type RunEvent = (
 ) & {
   /** Metadados aditivos do envelope versionado do backend. */
   schemaVersion?: 1;
+  qualityFix?: boolean;
   runId?: string;
   threadId?: string;
   sequence?: number;

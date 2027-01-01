@@ -19,11 +19,23 @@ pub struct Project {
     pub git_config: Option<ProjectGitConfig>,
     /// Preferências visuais locais do projeto.
     pub appearance: Option<ProjectAppearance>,
+    /// Configurações de comportamento e segurança deste projeto.
+    pub settings: ProjectSettings,
     /// O que o projeto é, nas palavras do usuário. Vai para o contexto dos agentes.
     pub description: Option<String>,
     /// Pastas do contexto fora da raiz (caminhos canônicos). Ficam no banco do app, nunca em
     /// `.agork/`: um repositório clonado não pode dar aos agentes acesso a outras pastas.
     pub directories: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSettings {
+    /// Quando `false` (padrão), agentes ficam restritos ao diretório do projeto e não pesquisam
+    /// no disco local fora dele. Quando `true`, permite pesquisa no disco local quando solicitada
+    /// explicitamente pelo usuário.
+    #[serde(default)]
+    pub allow_local_disk_search: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
@@ -97,11 +109,13 @@ impl Project {
             .unwrap_or_else(|| root.display().to_string());
         let git_config = load_git_config(&root);
         let appearance = load_appearance(&root);
+        let settings = load_project_settings(&root);
         Ok(Project {
             name,
             root,
             git_config,
             appearance,
+            settings,
             description: None,
             directories: Vec::new(),
         })
@@ -122,11 +136,13 @@ impl Project {
         fs::create_dir_all(root.join(PROJECT_DIR).join("skills"))?;
         let git_config = load_git_config(&root);
         let appearance = load_appearance(&root);
+        let settings = load_project_settings(&root);
         Ok(Project {
             name,
             root,
             git_config,
             appearance,
+            settings,
             description: None,
             directories: Vec::new(),
         })
@@ -179,6 +195,19 @@ impl Project {
             },
         }
         self.appearance = appearance;
+        Ok(())
+    }
+
+    pub fn save_settings(&mut self, settings: ProjectSettings) -> Result<(), ProjectError> {
+        let directory = self.root.join(PROJECT_DIR);
+        fs::create_dir_all(&directory)?;
+        let path = directory.join("settings.json");
+        let contents = serde_json::to_vec_pretty(&settings)
+            .map_err(|error| ProjectError::Io(io::Error::other(error)))?;
+        let temporary = directory.join("settings.json.tmp");
+        fs::write(&temporary, contents)?;
+        fs::rename(temporary, path)?;
+        self.settings = settings;
         Ok(())
     }
 
@@ -242,6 +271,13 @@ fn load_git_config(root: &Path) -> Option<ProjectGitConfig> {
 fn load_appearance(root: &Path) -> Option<ProjectAppearance> {
     let bytes = fs::read(root.join(PROJECT_DIR).join("appearance.json")).ok()?;
     serde_json::from_slice(&bytes).ok()
+}
+
+pub fn load_project_settings(root: &Path) -> ProjectSettings {
+    fs::read(root.join(PROJECT_DIR).join("settings.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
 }
 
 fn validate_name(name: &str) -> Result<String, ProjectError> {

@@ -1,3 +1,4 @@
+import { LinkExterno } from "./LinkExterno";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ActionIcon, Alert, Badge, Box, Button, Divider, Group, Loader, Paper, ScrollArea, SegmentedControl, Select, Stack, Text, Tooltip } from "@mantine/core";
@@ -53,11 +54,12 @@ function formatDateTime(raw: string | null | undefined, language: string): strin
   });
 }
 
-export function PainelGit({ repoAlvo, maximizado: _maximizado, onAlternarMaximizado: _onAlternarMaximizado, onFechar }: {
+export function PainelGit({ repoAlvo, maximizado: _maximizado, onAlternarMaximizado: _onAlternarMaximizado, onFechar, initialRepo }: {
   repoAlvo?: { path: string; seq: number } | null;
   maximizado: boolean;
   onAlternarMaximizado: () => void;
   onFechar: () => void;
+  initialRepo?: string | null;
 }) {
   const t = useT();
   const confirmar = useConfirmar();
@@ -67,7 +69,8 @@ export function PainelGit({ repoAlvo, maximizado: _maximizado, onAlternarMaximiz
   const [repositoryStatus, setRepositoryStatus] = useState<GitRepositoryStatus | null>(null);
   const [history, setHistory] = useState<GitHistory | null>(null);
   const [subRepos, setSubRepos] = useState<GitSubRepo[]>([]);
-  const [selectedSubRepo, setSelectedSubRepo] = useState<string>(repoAlvo?.path ?? ".");
+  const [selectedSubRepo, setSelectedSubRepo] = useState<string>(repoAlvo?.path ?? initialRepo ?? ".");
+  useEffect(() => { if (initialRepo) setSelectedSubRepo(initialRepo); }, [initialRepo]);
   const [sectionTab, setSectionTab] = useState<GitSectionTab>("pipelines");
   const [issueFilter, setIssueFilter] = useState<IssueFilter>("open");
   const [loading, setLoading] = useState(false);
@@ -97,6 +100,7 @@ export function PainelGit({ repoAlvo, maximizado: _maximizado, onAlternarMaximiz
         setError(textoDoErro(ghResult.reason));
       }
       setRepositoryStatus(statusResult.status === "fulfilled" ? statusResult.value : null);
+      if (statusResult.status === "fulfilled") window.dispatchEvent(new Event("agork:git-refreshed"));
       setHistory(historyResult.status === "fulfilled" ? historyResult.value : null);
       if (subReposResult.status === "fulfilled") {
         setSubRepos(subReposResult.value);
@@ -111,6 +115,11 @@ export function PainelGit({ repoAlvo, maximizado: _maximizado, onAlternarMaximiz
 
   useEffect(() => {
     void refreshAll();
+  }, [refreshAll]);
+  useEffect(() => {
+    const refresh = () => { void refreshAll(); };
+    window.addEventListener("agork:pull-request-created", refresh);
+    return () => window.removeEventListener("agork:pull-request-created", refresh);
   }, [refreshAll]);
 
   useEffect(() => {
@@ -151,13 +160,6 @@ export function PainelGit({ repoAlvo, maximizado: _maximizado, onAlternarMaximiz
   const language = dashboard?.repository.language ?? null;
   const tagLabel = dashboard?.repository.latestTag ?? branchAtual;
 
-  const criarPrComIa = () => {
-    // Com vários repositórios, o agente precisa saber em qual abrir o PR.
-    const alvo = selectedSubRepo === "." ? "" : ` do repositório na pasta \`${selectedSubRepo}\``;
-    const prompt = `Crie um Pull Request no GitHub para a branch atual \`${branchAtual}\`${alvo} com título claro e resumo objetivo das alterações.`;
-    window.dispatchEvent(new CustomEvent("agork:chat-prefill", { detail: { prompt } }));
-  };
-
   return (
     <Stack h="100%" gap={0} style={{ minHeight: 0, background: "var(--mantine-color-body)" }}>
       {/* Topo: ícone + org/repo à esquerda | atualizar + fechar à direita */}
@@ -166,18 +168,7 @@ export function PainelGit({ repoAlvo, maximizado: _maximizado, onAlternarMaximiz
           <Group gap={8} align="center" wrap="nowrap" miw={0}>
             <IconBook size={17} stroke={1.8} style={{ flexShrink: 0 }} />
             {repoUrl ? (
-              <Text
-                component="a"
-                href={repoUrl}
-                target="_blank"
-                rel="noreferrer"
-                size="sm"
-                fw={600}
-                truncate="end"
-                style={{ color: "inherit", textDecoration: "none" }}
-              >
-                {repoName}
-              </Text>
+              <LinkExterno url={repoUrl}><Text component="span" size="sm" fw={600}>{repoName}</Text></LinkExterno>
             ) : (
               <Text size="sm" fw={600} truncate="end">{repoName}</Text>
             )}
@@ -268,38 +259,33 @@ export function PainelGit({ repoAlvo, maximizado: _maximizado, onAlternarMaximiz
           </Tooltip>
         </Box>
 
-        {/* Card grande de PR */}
-        <Paper p="sm" radius="md" withBorder mt="sm" style={{ background: "var(--mantine-color-default)" }}>
-          {currentBranchPr ? (
-            <Stack gap={6}>
-              <Group justify="space-between" wrap="nowrap">
+        {/* PR da branch atual. Criar branch, commit, push e PR é com o agente, pela conversa. */}
+        {dashboard && (currentBranchPr || !dashboard.errors?.length) && (
+          <Paper p="sm" radius="md" withBorder mt="sm" style={{ background: "var(--mantine-color-default)" }}>
+            {currentBranchPr ? (
+              <Stack gap={6}>
+                <Group justify="space-between" wrap="nowrap">
+                  <Group gap={6} wrap="nowrap" miw={0}>
+                    <IconGitPullRequest size={16} color="var(--mantine-color-green-6)" />
+                    <Text size="sm" fw={600} truncate="end">{t("PR #{number} aberto", { number: currentBranchPr.number })}</Text>
+                  </Group>
+                  <LinkExterno url={currentBranchPr.url} ariaLabel={t("Abrir PR no GitHub")}>
+                    <IconExternalLink size={14} />
+                  </LinkExterno>
+                </Group>
+                <Text size="xs" c="dimmed" lineClamp={2}>{currentBranchPr.title}</Text>
+              </Stack>
+            ) : (
+              <Stack gap={2}>
                 <Group gap={6} wrap="nowrap" miw={0}>
-                  <IconGitPullRequest size={16} color="var(--mantine-color-green-6)" />
-                  <Text size="sm" fw={600} truncate="end">{t("PR #{number} aberto", { number: currentBranchPr.number })}</Text>
+                  <IconGitBranch size={15} color="var(--mantine-color-blue-6)" style={{ flexShrink: 0 }} />
+                  <Text size="sm" fw={600} truncate="end">{branchAtual}</Text>
                 </Group>
-                <ActionIcon component="a" href={currentBranchPr.url} target="_blank" rel="noreferrer" variant="subtle" size="xs" aria-label={t("Abrir PR no GitHub")}>
-                  <IconExternalLink size={14} />
-                </ActionIcon>
-              </Group>
-              <Text size="xs" c="dimmed" lineClamp={2}>{currentBranchPr.title}</Text>
-            </Stack>
-          ) : (
-            <Stack gap={8}>
-              <Box>
-                <Group gap={6} mb={2}>
-                  <IconGitBranch size={15} color="var(--mantine-color-blue-6)" />
-                  <Text size="sm" fw={600}>{t("Pronto para PR")}</Text>
-                </Group>
-                <Text size="xs" c="dimmed">
-                  {t("Essa branch ainda não tem PR, crie um PR com IA")}
-                </Text>
-              </Box>
-              <Button size="xs" radius="md" leftSection={<IconGitPullRequest size={14} />} onClick={criarPrComIa}>
-                {t("Criar PR com IA")}
-              </Button>
-            </Stack>
-          )}
-        </Paper>
+                <Text size="xs" c="dimmed">{t("Sem PR aberto para esta branch")}</Text>
+              </Stack>
+            )}
+          </Paper>
+        )}
       </Box>
 
       <Divider />
@@ -334,6 +320,22 @@ export function PainelGit({ repoAlvo, maximizado: _maximizado, onAlternarMaximiz
       </Box>
 
       <ScrollArea flex={1} mih={0} px="md" pb="md" type="auto">
+        {githubStatus?.errorKind && (
+          <Alert color="orange" variant="light" mb="sm" title={t("GitHub (Cliente Agork)")}>
+            <Text size="xs">{t(githubStatus.errorKind === "offline"
+              ? "Sem conexão com o GitHub."
+              : githubStatus.errorKind === "invalid_token"
+                ? "Token do GitHub inválido ou expirado."
+                : "GitHub temporariamente indisponível.")}</Text>
+          </Alert>
+        )}
+        {!!dashboard?.errors?.length && (
+          <Alert color="orange" variant="light" mb="sm" title={t("Falha ao carregar dados do GitHub.")}>
+            <Stack gap={4}>
+              {dashboard.errors.map((detail, index) => <Text key={index} size="xs">{detail}</Text>)}
+            </Stack>
+          </Alert>
+        )}
         {error && (
           <Alert color="orange" variant="light" mb="sm" title={t("GitHub (Cliente Agork)")}>
             <Stack gap="xs">
@@ -365,7 +367,7 @@ export function PainelGit({ repoAlvo, maximizado: _maximizado, onAlternarMaximiz
             <Loader size="sm" />
           </Group>
         ) : sectionTab === "pipelines" ? (
-          runs.length === 0 ? error ? null : (
+          runs.length === 0 ? error || dashboard?.errors?.length ? null : (
             <Text size="xs" c="dimmed" ta="center" py="lg">
               {t("Nenhum pipeline encontrado neste repositório.")}
             </Text>
@@ -387,17 +389,7 @@ export function PainelGit({ repoAlvo, maximizado: _maximizado, onAlternarMaximiz
                           <Badge size="xs" variant="light" color={meta.color}>
                             {t(meta.label)}
                           </Badge>
-                          <ActionIcon
-                            component="a"
-                            href={run.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            variant="subtle"
-                            size="xs"
-                            aria-label={t("Abrir pipeline no GitHub")}
-                          >
-                            <IconExternalLink size={12} />
-                          </ActionIcon>
+                          <LinkExterno url={run.url} ariaLabel={t("Abrir pipeline no GitHub")}><IconExternalLink size={12} /></LinkExterno>
                         </Group>
                       </Group>
                       <Group gap={6} wrap="wrap">
@@ -422,7 +414,7 @@ export function PainelGit({ repoAlvo, maximizado: _maximizado, onAlternarMaximiz
               })}
             </Stack>
           )
-        ) : filteredIssues.length === 0 ? error ? null : (
+        ) : filteredIssues.length === 0 ? error || dashboard?.errors?.length ? null : (
           <Text size="xs" c="dimmed" ta="center" py="lg">
             {t("Nenhuma issue encontrada para o filtro selecionado.")}
           </Text>
@@ -444,18 +436,7 @@ export function PainelGit({ repoAlvo, maximizado: _maximizado, onAlternarMaximiz
                           #{issue.number} {issue.title}
                         </Text>
                       </Group>
-                      <ActionIcon
-                        component="a"
-                        href={issue.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        variant="subtle"
-                        color="gray"
-                        size="xs"
-                        aria-label={t("Abrir issue #{number}", { number: issue.number })}
-                      >
-                        <IconExternalLink size={13} />
-                      </ActionIcon>
+                      <LinkExterno url={issue.url} ariaLabel={t("Abrir issue #{number}", { number: issue.number })}><IconExternalLink size={13} /></LinkExterno>
                     </Group>
                     <Group gap={4} wrap="wrap">
                       {issue.labels.map((label) => (

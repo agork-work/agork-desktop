@@ -16,6 +16,7 @@ export interface DevStackDetection {
 }
 
 export interface DevCheckResult {
+  status?: string;
   id: string;
   label: string;
   kind: string;
@@ -36,6 +37,10 @@ export function executarDevChecks(
   return invoke<DevCheckResult[]>("run_project_dev_checks", { projectRoot, checks });
 }
 
+export function cancelarDevChecks(projectRoot: string): Promise<void> {
+  return invoke<void>("cancel_project_dev_checks", { projectRoot });
+}
+
 export interface TaskWorktreeInfo {
   path: string;
   branch: string;
@@ -54,10 +59,7 @@ export interface WorktreeRemovalPreview {
   snapshot: string;
 }
 
-export function revisarRemocaoWorktree(
-  projectRoot: string,
-  worktreePath: string,
-): Promise<WorktreeRemovalPreview> {
+export function revisarRemocaoWorktree(projectRoot: string, worktreePath: string): Promise<WorktreeRemovalPreview> {
   return invoke<WorktreeRemovalPreview>("task_worktree_removal_preview", { projectRoot, worktreePath });
 }
 

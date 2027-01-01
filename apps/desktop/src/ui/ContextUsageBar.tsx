@@ -19,259 +19,10 @@ import {
   IconFilePlus,
   IconMinimize,
 } from "@tabler/icons-react";
-import type { Agent } from "../api/types";
 import type { ChatMessage } from "./chat-types";
 
-export interface AgentContextMetrics {
-  key: string;
-  agentId: string | null;
-  agentName: string;
-  model: string | null;
-  limit: number;
-  currentTokens: number;
-  accumulatedInputTokens: number;
-  accumulatedOutputTokens: number;
-  accumulatedTotalTokens: number;
-  lastInputTokens: number;
-  lastOutputTokens: number;
-  messageCount: number;
-  pct: number;
-}
-
-export type ContextConsumptionLevel = "normal" | "high" | "critical";
-
-export interface ContextUsageAnalysis {
-  scopeLabel: string;
-  messageCount: number;
-  totalAccumulatedInputTokens: number;
-  totalAccumulatedOutputTokens: number;
-  totalAccumulatedTokens: number;
-  estimatedHistoryTokens: number;
-  activeWindowTokens: number;
-  activeWindowLimit: number;
-  activeWindowPct: number;
-  peakAgentPct: number;
-  displayPct: number;
-  agents: AgentContextMetrics[];
-  level: ContextConsumptionLevel;
-  reason: { texto: string; vars: Record<string, string | number> } | null;
-  activeAgentName: string | null;
-  activeModel: string | null;
-  lastUsage: { inputTokens: number; outputTokens: number } | null;
-}
-
-export function limiteContextoModelo(model?: string | null): number {
-  const m = (model ?? "").toLowerCase();
-  if (!m) return 128_000;
-  if (/(?:^|[-_/:])1m(?:$|[-_/:])/.test(m)) return 1_000_000;
-  if (/(?:^|[-_/:])2m(?:$|[-_/:])/.test(m)) return 2_000_000;
-  if (m.includes("nemotron-3") || m.includes("nemotron-super") || m.includes("nemotron-ultra")) return 1_000_000;
-  if (m.includes("nemotron")) return 128_000;
-  if (m.includes("gemini-1.5-pro")) return 2_000_000;
-  if (m.includes("gemini")) return 1_000_000;
-  if (m.includes("claude")) return 200_000;
-  if (m.includes("gpt-4.1")) return 1_000_000;
-  if (m.includes("gpt-5") || m.includes("gpt-6")) return 400_000;
-  if (m.includes("o3") || m.includes("o4") || m.includes("o1") || m.includes("codex")) return 200_000;
-  if (m.includes("gpt-4o") || m.includes("gpt-4-turbo")) return 128_000;
-  if (m.includes("llama-4")) return 1_000_000;
-  if (m.includes("llama-3.1") || m.includes("llama-3.2") || m.includes("llama-3.3")) return 128_000;
-  if (m.includes("qwen3") || m.includes("qwen-3")) return 262_144;
-  if (m.includes("qwen")) return 128_000;
-  if (m.includes("grok-4-fast")) return 2_000_000;
-  if (m.includes("grok-4") || m.includes("grok-3")) return 256_000;
-  if (m.includes("devstral") || m.includes("codestral") || m.includes("mistral-large")) return 256_000;
-  if (m.includes("mistral")) return 128_000;
-  if (m.includes("minimax")) return 1_000_000;
-  if (m.includes("kimi-k2") || m.includes("kimi")) return 256_000;
-  if (m.includes("deepseek") || m.includes("glm-4")) return 128_000;
-  return 128_000;
-}
-
-export function formatarTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-  return String(n);
-}
-
-export function analyzeContextUsage(params: {
-  mensagensContexto: ChatMessage[];
-  allMessages: ChatMessage[];
-  selectedAgent?: Agent | null;
-  resolveAgent: (message: ChatMessage) => Agent | undefined;
-  chatOnly: boolean;
-  hasActiveThread: boolean;
-}): ContextUsageAnalysis {
-  const { mensagensContexto, allMessages, selectedAgent, resolveAgent, chatOnly, hasActiveThread } = params;
-
-  const ultimoAgenteMsg =
-    [...mensagensContexto].reverse().find((m) => m.role === "assistant") ??
-    [...allMessages].reverse().find((m) => m.role === "assistant");
-  const agenteAtivo = selectedAgent ?? (ultimoAgenteMsg ? resolveAgent(ultimoAgenteMsg) : undefined);
-  const modeloAtivo = agenteAtivo?.model ?? ultimoAgenteMsg?.model ?? null;
-  const activeWindowLimit = limiteContextoModelo(modeloAtivo);
-
-  const estimativaChars = mensagensContexto.reduce((acc, m) => acc + (m.text?.length ?? 0), 0);
-  const estimatedHistoryTokens = Math.ceil(estimativaChars / 4);
-
-  const lastUsageMsg = [...mensagensContexto]
-    .reverse()
-    .find((m) => m.role === "assistant" && m.usage && (m.usage.inputTokens > 0 || m.usage.outputTokens > 0));
-  const lastUsage = lastUsageMsg?.usage ?? null;
-
-  const activeWindowTokens = lastUsage
-    ? lastUsage.inputTokens + lastUsage.outputTokens
-    : estimatedHistoryTokens;
-  const activeWindowPct = Math.min(100, Math.round((activeWindowTokens / activeWindowLimit) * 100));
-
-  // Agrupamento individual por agente dentro do contexto atual
-  const agentMap = new Map<
-    string,
-    {
-      agentId: string | null;
-      agentName: string;
-      model: string | null;
-      accumulatedInputTokens: number;
-      accumulatedOutputTokens: number;
-      lastInputTokens: number;
-      lastOutputTokens: number;
-      hasUsage: boolean;
-      estimatedChars: number;
-      messageCount: number;
-    }
-  >();
-
-  let totalAccumulatedInputTokens = 0;
-  let totalAccumulatedOutputTokens = 0;
-
-  for (const msg of mensagensContexto) {
-    if (msg.role !== "assistant") continue;
-    const resolved = resolveAgent(msg);
-    const agentId = msg.agentId ?? resolved?.id ?? null;
-    const agentName = resolved?.name ?? msg.name ?? "Agork";
-    const key = agentId ?? `name:${agentName}`;
-    const model = resolved?.model ?? msg.model ?? null;
-
-    let entry = agentMap.get(key);
-    if (!entry) {
-      entry = {
-        agentId,
-        agentName,
-        model,
-        accumulatedInputTokens: 0,
-        accumulatedOutputTokens: 0,
-        lastInputTokens: 0,
-        lastOutputTokens: 0,
-        hasUsage: false,
-        estimatedChars: 0,
-        messageCount: 0,
-      };
-      agentMap.set(key, entry);
-    }
-
-    if (!entry.model && model) entry.model = model;
-    entry.messageCount += 1;
-    entry.estimatedChars += msg.text?.length ?? 0;
-
-    if (msg.usage && (msg.usage.inputTokens > 0 || msg.usage.outputTokens > 0)) {
-      entry.hasUsage = true;
-      entry.accumulatedInputTokens += msg.usage.inputTokens;
-      entry.accumulatedOutputTokens += msg.usage.outputTokens;
-      entry.lastInputTokens = msg.usage.inputTokens;
-      entry.lastOutputTokens = msg.usage.outputTokens;
-      totalAccumulatedInputTokens += msg.usage.inputTokens;
-      totalAccumulatedOutputTokens += msg.usage.outputTokens;
-    }
-  }
-
-  const agents: AgentContextMetrics[] = Array.from(agentMap.entries())
-    .map(([key, entry]) => {
-      const limit = limiteContextoModelo(entry.model);
-      const currentTokens = entry.hasUsage
-        ? entry.lastInputTokens + entry.lastOutputTokens
-        : Math.ceil(entry.estimatedChars / 4);
-      const accumulatedTotalTokens = entry.hasUsage
-        ? entry.accumulatedInputTokens + entry.accumulatedOutputTokens
-        : Math.ceil(entry.estimatedChars / 4);
-      const pct = Math.min(100, Math.round((currentTokens / limit) * 100));
-      return {
-        key,
-        agentId: entry.agentId,
-        agentName: entry.agentName,
-        model: entry.model,
-        limit,
-        currentTokens,
-        accumulatedInputTokens: entry.accumulatedInputTokens,
-        accumulatedOutputTokens: entry.accumulatedOutputTokens,
-        accumulatedTotalTokens,
-        lastInputTokens: entry.lastInputTokens,
-        lastOutputTokens: entry.lastOutputTokens,
-        messageCount: entry.messageCount,
-        pct,
-      };
-    })
-    .sort((a, b) => b.pct - a.pct || b.accumulatedTotalTokens - a.accumulatedTotalTokens);
-
-  const peakAgent = agents[0] ?? null;
-  const peakAgentPct = peakAgent?.pct ?? 0;
-  const displayPct = Math.max(activeWindowPct, peakAgentPct);
-  const totalAccumulatedTokens =
-    totalAccumulatedInputTokens + totalAccumulatedOutputTokens > 0
-      ? totalAccumulatedInputTokens + totalAccumulatedOutputTokens
-      : estimatedHistoryTokens;
-
-  // Decisão automática: consumo alto devido ao tamanho do contexto
-  const lastRoundTotal = lastUsage ? lastUsage.inputTokens + lastUsage.outputTokens : 0;
-  const inputShare = lastRoundTotal > 0 && lastUsage ? lastUsage.inputTokens / lastRoundTotal : 0;
-  const highInputGrowth =
-    mensagensContexto.length >= 12 &&
-    lastUsage !== null &&
-    lastUsage.inputTokens >= 25_000 &&
-    inputShare >= 0.75;
-
-  let level: ContextConsumptionLevel = "normal";
-  let reason: ContextUsageAnalysis["reason"] = null;
-
-  if (displayPct >= 85) {
-    level = "critical";
-    reason =
-      peakAgent && peakAgent.pct >= 85
-        ? { texto: "O agente {name} atingiu {pct}% da janela de contexto.", vars: { name: peakAgent.agentName, pct: peakAgent.pct } }
-        : { texto: "O contexto atual atingiu {pct}% da janela do modelo.", vars: { pct: displayPct } };
-  } else if (mensagensContexto.length >= 24 && totalAccumulatedInputTokens >= 60_000) {
-    level = "critical";
-    reason = { texto: "O histórico acumulado ({count} mensagens) está gastando muitos tokens de entrada.", vars: { count: mensagensContexto.length } };
-  } else if (displayPct >= 65) {
-    level = "high";
-    reason =
-      peakAgent && peakAgent.pct >= 65
-        ? { texto: "O agente {name} já usa {pct}% da janela de contexto.", vars: { name: peakAgent.agentName, pct: peakAgent.pct } }
-        : { texto: "O contexto atual já ocupa {pct}% da janela do modelo.", vars: { pct: displayPct } };
-  } else if (highInputGrowth) {
-    level = "high";
-    reason = { texto: "O histórico ({count} mensagens) representa {pct}% dos tokens da última rodada.", vars: { count: mensagensContexto.length, pct: Math.round(inputShare * 100) } };
-  }
-
-  return {
-    scopeLabel: chatOnly ? "Chat" : hasActiveThread ? "Thread ativa" : "Nova thread",
-    messageCount: mensagensContexto.length,
-    totalAccumulatedInputTokens,
-    totalAccumulatedOutputTokens,
-    totalAccumulatedTokens,
-    estimatedHistoryTokens,
-    activeWindowTokens,
-    activeWindowLimit,
-    activeWindowPct,
-    peakAgentPct,
-    displayPct,
-    agents,
-    level,
-    reason,
-    activeAgentName: agenteAtivo?.name ?? null,
-    activeModel: modeloAtivo,
-    lastUsage,
-  };
-}
+export { analyzeContextUsage, formatarTokens, limiteContextoModelo } from "./context-usage";
+import { formatarTokens, type ContextUsageAnalysis } from "./context-usage";
 
 export interface ContextBlock {
   id: string;
@@ -359,10 +110,16 @@ export function ContextUsageBar({
   onGenerateReport,
   t,
 }: ContextUsageBarProps) {
+  const pctValue = analysis.displayPct;
+  const barWidthPct = pctValue !== null ? Math.min(100, Math.max(0, pctValue)) : 0;
+  const pctLabel =
+    pctValue !== null
+      ? `${analysis.isEstimated ? "≈ " : ""}${pctValue}%`
+      : `${analysis.isEstimated ? "≈ " : ""}${formatarTokens(analysis.activeWindowTokens)}`;
   const corBarra =
-    analysis.level === "critical" || analysis.displayPct >= 85
+    analysis.level === "critical" || (!analysis.isEstimated && pctValue !== null && pctValue >= 85)
       ? "red"
-      : analysis.level === "high" || analysis.displayPct >= 65
+      : analysis.level === "high" || (pctValue !== null && pctValue >= 65)
         ? "orange"
         : "blue";
 
@@ -371,14 +128,16 @@ export function ContextUsageBar({
       <Popover.Target>
         <Tooltip
           label={
-            analysis.level !== "normal"
-              ? t("Contexto: {pct}% (consumo alto) — clique para gerenciar", { pct: analysis.displayPct })
-              : t("Contexto: {pct}% — clique para detalhes", { pct: analysis.displayPct })
+            pctValue !== null
+              ? analysis.level !== "normal"
+                ? t("Contexto: {pct}% — clique para detalhes", { pct: pctValue })
+                : t("Contexto: {pct}% — clique para detalhes", { pct: pctValue })
+              : `${t("Contexto")}: ${pctLabel}`
           }
           withinPortal
         >
           <UnstyledButton
-            aria-label={t("Contexto: {displayPct}%", { displayPct: analysis.displayPct })}
+            aria-label={`${t("Contexto")}: ${pctLabel}`}
             style={{ display: "flex", alignItems: "center", gap: 6, padding: "6px 2px", cursor: "pointer", flexShrink: 0 }}
           >
             {analysis.level !== "normal" && (
@@ -387,17 +146,17 @@ export function ContextUsageBar({
                 color={analysis.level === "critical" ? "var(--mantine-color-red-6)" : "var(--mantine-color-orange-6)"}
               />
             )}
-            <Box w={84} h={7} style={{ borderRadius: 999, background: "var(--mantine-color-default-border)", overflow: "hidden" }}>
+            {pctValue !== null && <Box w={84} h={7} style={{ borderRadius: 999, background: "var(--mantine-color-default-border)", overflow: "hidden" }}>
               <Box
                 h="100%"
                 style={{
-                  width: `${analysis.displayPct}%`,
+                  width: `${barWidthPct}%`,
                   borderRadius: 999,
                   background: `var(--mantine-color-${corBarra}-6)`,
                   transition: "width 180ms ease",
                 }}
               />
-            </Box>
+            </Box>}
           </UnstyledButton>
         </Tooltip>
       </Popover.Target>
@@ -405,28 +164,34 @@ export function ContextUsageBar({
       <Popover.Dropdown p="sm">
         <Stack gap="xs">
           <Group justify="space-between" wrap="nowrap">
-            <Text size="xs" fw={600}>{t("Total do contexto")}</Text>
-            <Badge size="xs" variant="light" color={corBarra}>{analysis.displayPct}%</Badge>
+            <Text size="xs" fw={600}>{t("Contexto")}</Text>
+            {pctValue !== null ? (
+              <Badge size="xs" variant="light" color={corBarra}>{pctLabel}</Badge>
+            ) : (
+              <Text size="xs" ff="monospace" c="dimmed">{pctLabel}</Text>
+            )}
           </Group>
 
-          <Box w="100%" h={6} style={{ borderRadius: 999, background: "var(--mantine-color-default-border)", overflow: "hidden" }}>
-            <Box h="100%" style={{ width: `${analysis.displayPct}%`, borderRadius: 999, background: `var(--mantine-color-${corBarra}-6)` }} />
-          </Box>
+          {pctValue !== null && (
+            <Box w="100%" h={6} style={{ borderRadius: 999, background: "var(--mantine-color-default-border)", overflow: "hidden" }}>
+              <Box h="100%" style={{ width: `${barWidthPct}%`, borderRadius: 999, background: `var(--mantine-color-${corBarra}-6)` }} />
+            </Box>
+          )}
 
           <Stack gap={4}>
             <Group justify="space-between" gap="xs">
-              <Text size="xs" c="dimmed">{t("Janela ativa")}</Text>
+              <Text size="xs" c="dimmed">{t("Na última resposta")}</Text>
               <Text size="xs" ff="monospace">
-                {formatarTokens(analysis.activeWindowTokens)} / {formatarTokens(analysis.activeWindowLimit)}
+                {analysis.isEstimated ? "≈ " : ""}
+                {formatarTokens(analysis.activeWindowTokens)}
+                {analysis.activeWindowLimit ? ` / ${formatarTokens(analysis.activeWindowLimit)}` : ""}
+                {analysis.isEstimated ? ` (${t("estimado")})` : ""}
               </Text>
             </Group>
             <Group justify="space-between" gap="xs">
-              <Text size="xs" c="dimmed">{t("Total acumulado")}</Text>
+              <Text size="xs" c="dimmed">{t("Consumo da conversa")}</Text>
               <Text size="xs" ff="monospace">
-                {formatarTokens(analysis.totalAccumulatedTokens)}
-                {analysis.totalAccumulatedInputTokens + analysis.totalAccumulatedOutputTokens > 0
-                  ? t(" ({valor} in · {valor2} out)", { valor: formatarTokens(analysis.totalAccumulatedInputTokens), valor2: formatarTokens(analysis.totalAccumulatedOutputTokens) })
-                  : ""}
+                {formatarTokens(analysis.totalAccumulatedTokens)} tokens
               </Text>
             </Group>
             <Group justify="space-between" gap="xs">
@@ -442,7 +207,13 @@ export function ContextUsageBar({
               <ScrollArea.Autosize mah={150} type="auto">
                 <Stack gap={6}>
                   {analysis.agents.map((agent) => {
-                    const corAgente = agent.pct >= 85 ? "red" : agent.pct >= 65 ? "orange" : "blue";
+                    const corAgente =
+                      !agent.isEstimated && agent.pct !== null && agent.pct >= 85
+                        ? "red"
+                        : agent.pct !== null && agent.pct >= 65
+                          ? "orange"
+                          : "blue";
+                    const agentBarWidth = agent.pct !== null ? Math.min(100, Math.max(0, agent.pct)) : 0;
                     return (
                       <Stack key={agent.key} gap={3}>
                         <Group justify="space-between" gap="xs" wrap="nowrap">
@@ -451,23 +222,29 @@ export function ContextUsageBar({
                           </Text>
                           <Group gap={6} wrap="nowrap" style={{ flexShrink: 0 }}>
                             <Text size="xs" ff="monospace" c="dimmed">
-                              {formatarTokens(agent.currentTokens)}/{formatarTokens(agent.limit)}
+                              {agent.isEstimated ? "≈ " : ""}
+                              {formatarTokens(agent.currentTokens)}
+                              {agent.limit ? `/${formatarTokens(agent.limit)}` : ""}
                             </Text>
-                            <Badge size="xs" variant="light" color={corAgente}>
-                              {agent.pct}%
-                            </Badge>
+                            {agent.pct !== null && (
+                              <Badge size="xs" variant="light" color={corAgente}>
+                                {agent.isEstimated ? "≈ " : ""}{agent.pct}%
+                              </Badge>
+                            )}
                           </Group>
                         </Group>
-                        <Box w="100%" h={4} style={{ borderRadius: 999, background: "var(--mantine-color-default-border)", overflow: "hidden" }}>
-                          <Box
-                            h="100%"
-                            style={{
-                              width: `${agent.pct}%`,
-                              borderRadius: 999,
-                              background: `var(--mantine-color-${corAgente}-6)`,
-                            }}
-                          />
-                        </Box>
+                        {agent.pct !== null && (
+                          <Box w="100%" h={4} style={{ borderRadius: 999, background: "var(--mantine-color-default-border)", overflow: "hidden" }}>
+                            <Box
+                              h="100%"
+                              style={{
+                                width: `${agentBarWidth}%`,
+                                borderRadius: 999,
+                                background: `var(--mantine-color-${corAgente}-6)`,
+                              }}
+                            />
+                          </Box>
+                        )}
                       </Stack>
                     );
                   })}

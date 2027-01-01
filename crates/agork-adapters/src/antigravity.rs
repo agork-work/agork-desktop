@@ -48,18 +48,13 @@ impl AgentRunner for AntigravityRunner {
         let _mcp_config = if request.mcp_servers.is_empty() {
             None
         } else {
-            Some(ScopedAntigravityMcpConfig::install(
-                &request.working_dir,
-                &request.mcp_servers,
-            )?)
+            Some(ScopedAntigravityMcpConfig::install(&request.mcp_servers)?)
         };
-        let mut mcp_env = _mcp_config
-            .as_ref()
-            .map(ScopedAntigravityMcpConfig::environment)
-            .unwrap_or_default();
-        for (k, v) in &request.env_vars {
-            mcp_env.push((k.as_str(), v.as_str()));
-        }
+        let env_vars: Vec<(&str, &str)> = request
+            .env_vars
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
         let (programa, args) =
             command_for_agent(PROGRAMA, &build_args(request), Tool::Antigravity)?;
         let mut acumulador = Acumulador::default();
@@ -69,7 +64,7 @@ impl AgentRunner for AntigravityRunner {
             &args,
             &request.working_dir,
             &request.cancel,
-            &mcp_env,
+            &env_vars,
             |linha| {
                 for evento in parse_line(linha) {
                     if acumulador.registrar(&evento) {
@@ -79,7 +74,13 @@ impl AgentRunner for AntigravityRunner {
             },
         )?;
 
-        finalizar(acumulador, resultado)
+        let mut outcome = finalizar(acumulador, resultado)?;
+        // O stream observado do agy não fornece um ciclo de vida de ferramentas
+        // confirmado. A captura real neste ambiente também não pôde iniciar o servidor local.
+        let aviso = "\n\nEste provedor não informa as ferramentas usadas.";
+        on_event(AgentEvent::Text(aviso.to_owned()));
+        outcome.final_text.push_str(aviso);
+        Ok(outcome)
     }
 }
 
@@ -133,6 +134,12 @@ pub fn build_args(request: &RunRequest) -> Vec<String> {
             args.push("--add-dir".to_owned());
             args.push(diretorio);
         }
+    }
+
+    if !request.mcp_servers.is_empty() {
+        // Inicia um language server embarcado para carregar imediatamente os MCPs
+        // injetados em ~/.gemini/config/mcp_config.json nesta execução.
+        args.push("--no-server".to_owned());
     }
 
     if !request.model.trim().is_empty() {
@@ -434,7 +441,9 @@ impl Acumulador {
             }
             AgentEvent::Error(mensagem) => self.erro = Some(mensagem.clone()),
             AgentEvent::Limit { message } => self.erro = Some(message.clone()),
-            AgentEvent::ToolUse { .. } | AgentEvent::ToolActivity { .. } => {}
+            AgentEvent::ToolUse { .. }
+            | AgentEvent::ToolActivity { .. }
+            | AgentEvent::ContextWindow { .. } => {}
         }
         true
     }
@@ -509,6 +518,7 @@ mod tests {
             mcp_servers: Vec::new(),
             env_vars: std::collections::BTreeMap::new(),
             environment_context: None,
+            allow_local_disk_search: false,
             cancel: Arc::new(AtomicBool::new(false)),
         }
     }

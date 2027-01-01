@@ -23,9 +23,24 @@ pub struct McpServerConfig {
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub env_secret_bindings: BTreeMap<String, String>,
+    #[serde(default)]
+    pub header_secret_bindings: BTreeMap<String, String>,
+    #[serde(default)]
+    pub project_secret_bindings: BTreeMap<String, McpSecretBindings>,
     pub url: Option<String>,
     pub enabled_globally: bool,
     pub project_roots: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpSecretBindings {
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
 }
 
 /// Uma tarefa enviada a um agente.
@@ -53,6 +68,9 @@ pub struct RunRequest {
     pub env_vars: BTreeMap<String, String>,
     /// Resumo seguro do ambiente ativo e sua política de segurança (sem valores de segredos).
     pub environment_context: Option<String>,
+    /// Quando `false` (padrão), restringe o agente ao diretório do projeto (`working_dir`),
+    /// proibindo pesquisar no disco local fora dele.
+    pub allow_local_disk_search: bool,
     /// Sinalizado pelo usuário para cancelar a execução. Adaptadores devem verificar e encerrar
     /// o processo filho quando estiver `true`.
     pub cancel: Arc<AtomicBool>,
@@ -65,8 +83,10 @@ pub struct Usage {
     pub output_tokens: u64,
 }
 
+use serde::{Deserialize, Serialize};
+
 /// Estado de uma chamada de ferramenta durante a execução.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolCallStatus {
     Running,
     Completed,
@@ -83,6 +103,27 @@ impl ToolCallStatus {
     }
 }
 
+/// Tipo de alteração realizada em um arquivo durante uma chamada de ferramenta (#141).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum FileEditKind {
+    Created,
+    Modified,
+    Deleted,
+    Renamed { from: String },
+}
+
+/// Registro enxuto de uma edição de arquivo com contagens e patch unificado (#141).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEdit {
+    pub path: String,
+    #[serde(flatten)]
+    pub kind: FileEditKind,
+    pub additions: Option<usize>,
+    pub deletions: Option<usize>,
+    pub patch: Option<String>,
+}
+
 /// Evento normalizado emitido durante a execução, independente da ferramenta.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgentEvent {
@@ -94,7 +135,7 @@ pub enum AgentEvent {
     TextDelta(String),
     /// Chamada de ferramenta feita pelo agente (ler arquivo, rodar comando, editar).
     ToolUse { name: String, summary: String },
-    /// Chamada de ferramenta detalhada com ciclo de vida (`running` -> `completed`/`failed`), entrada e saída.
+    /// Chamada de ferramenta detalhada com ciclo de vida (`running` -> `completed`/`failed`), entrada, saída e edições.
     ToolActivity {
         call_id: String,
         name: String,
@@ -102,9 +143,15 @@ pub enum AgentEvent {
         status: ToolCallStatus,
         input: Option<String>,
         output: Option<String>,
+        edits: Vec<FileEdit>,
     },
-    /// Uso de tokens parcial ou final.
+    /// Uso de tokens parcial ou final (consumo).
     Usage(Usage),
+    /// Ocupação da janela na chamada mais recente ao modelo (#140).
+    ContextWindow {
+        used_tokens: u64,
+        limit_tokens: Option<u64>,
+    },
     /// Aviso de limite ou expiração de token, para notificar o usuário.
     Limit { message: String },
     /// Erro reportado pela ferramenta durante a execução.
