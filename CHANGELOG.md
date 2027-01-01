@@ -7,6 +7,7 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 ## [Não lançado]
 
 ### Corrigido
+- Quando o banco em disco não abre, o app mostra o motivo em um aviso fixo e bloqueia a interface em modo somente leitura para evitar alterações que seriam perdidas ao fechar (#94).
 - Formulário de novo projeto com uma só rolagem, botões sempre visíveis e fundo igual em todos os temas (#128).
 - Com vários repositórios no projeto, o painel de controle de versão lê branch e histórico do repositório selecionado, não da raiz, e "Criar PR com IA" diz ao agente em qual repositório abrir o PR.
 - Os comandos de branch, commit e push aceitam o repositório escolhido e usam a configuração de Git do projeto.

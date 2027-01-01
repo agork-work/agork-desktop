@@ -46,6 +46,12 @@ pub fn app_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
 }
 
+/// Motivo pelo qual o app está usando o banco temporário em memória, se aplicável.
+#[tauri::command]
+pub fn database_warning(state: State<'_, AppState>) -> Option<String> {
+    state.aviso_banco.clone()
+}
+
 // ---------------------------------------------------------------------------------------------
 // Perfil e padrões
 // ---------------------------------------------------------------------------------------------

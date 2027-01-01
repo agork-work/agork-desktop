@@ -11,7 +11,7 @@ import { check, type Update } from "@tauri-apps/plugin-updater";
 import { abrirProjetoPorCaminho, listarProjetos, projetoAtual as buscarProjetoAtual, removerProjetoRecente } from "./api/project";
 import { carregarStatusDoRepositorio } from "./api/git";
 import { verificarRtk, type RtkStatus } from "./api/agents";
-import { salvarPerfil, setupInicialPendente } from "./api/settings";
+import { avisoBanco as carregarAvisoBanco, salvarPerfil, setupInicialPendente } from "./api/settings";
 import { decidirPlano } from "./api/run";
 import { carregarHistoricoChat, salvarHistoricoChat } from "./api/chat";
 import { listarSkills, type SkillInfo } from "./api/skills";
@@ -165,8 +165,37 @@ function PanelResizeHandle({ side, width, onResize }: { side: "left" | "right"; 
   );
 }
 
+function AvisoBancoEmMemoria({ aviso }: { aviso: string | null }) {
+  const t = useT();
+  if (!aviso) return null;
+  return (
+    <Alert
+      color="red"
+      variant="filled"
+      title={t("Banco em memória")}
+      role="alert"
+      style={{ position: "fixed", top: 12, left: 12, right: 12, zIndex: 10000, boxShadow: "var(--mantine-shadow-md)" }}
+    >
+      {t("O banco de dados não abriu. O Agork está em modo somente leitura; alterações estão bloqueadas e não serão salvas.")}
+      <br />
+      {aviso}
+    </Alert>
+  );
+}
+
 // Layout: sidebar à esquerda cobrindo do topo ao rodapé; cabeçalho com breadcrumb à direita dela.
 export default function App() {
+  const [avisoBancoAtual, setAvisoBancoAtual] = useState<string | null>(null);
+  const [bancoVerificado, setBancoVerificado] = useState(false);
+  useEffect(() => {
+    let ativo = true;
+    void carregarAvisoBanco()
+      .then((aviso) => { if (ativo) setAvisoBancoAtual(aviso); })
+      .catch((erro) => { if (ativo) setAvisoBancoAtual(String(erro)); })
+      .finally(() => { if (ativo) setBancoVerificado(true); });
+    return () => { ativo = false; };
+  }, []);
+
   const [sidebarAberta, { toggle: alternarSidebar }] = useDisclosure(true);
   const [novoAberto, { open: abrirNovo, close: fecharNovo }] = useDisclosure(false);
   const [projetoParaEditar, setProjetoParaEditar] = useState<ProjectInfo | null>(null);
@@ -176,6 +205,7 @@ export default function App() {
   const trocarProjetoRef = useRef<(posicao: number) => void>(() => {});
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (!bancoVerificado || avisoBancoAtual) return;
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === ",") {
         event.preventDefault();
         abrirSettings();
@@ -196,7 +226,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [abrirSettings, alternarSidebar]);
+  }, [abrirSettings, alternarSidebar, bancoVerificado, avisoBancoAtual]);
   const [settingsInitialSection, setSettingsInitialSection] = useState<"mcp" | "tools" | "vault" | undefined>();
   // Agentes, papéis e ordem mudam nas configurações; o canvas recarrega quando ela fecha.
   const [versaoConfiguracoes, setVersaoConfiguracoes] = useState(0);
@@ -1644,9 +1674,10 @@ export default function App() {
   return (
     <I18nProvider language={preferencias.language}>
     <ConfirmacaoProvider>
+    <Box inert={!bancoVerificado || Boolean(avisoBancoAtual)} style={{ height: "100dvh" }}>
       <SudoPrompt />
     <UpdateModal
-      opened={updateModalOpen}
+      opened={updateModalOpen && !avisoBancoAtual}
       onClose={() => setUpdateModalOpen(false)}
       currentVersion={appVersion}
       updateVersion={updateVersion}
@@ -1858,11 +1889,11 @@ export default function App() {
       </AppShell.Main>
 
       <Suspense fallback={null}>
-      <NovoProjetoModal aberto={novoAberto} onFechar={() => { fecharNovo(); setProjetoParaEditar(null); }} onCriado={aoCriar} projetoParaEditar={projetoParaEditar} />
+      <NovoProjetoModal aberto={novoAberto && !avisoBancoAtual} onFechar={() => { fecharNovo(); setProjetoParaEditar(null); }} onCriado={aoCriar} projetoParaEditar={projetoParaEditar} />
       </Suspense>
       <Suspense fallback={null}>
       <InitialSetupWizard
-        opened={setupInicial}
+        opened={setupInicial && !avisoBancoAtual}
         rtkStatus={rtkStatus}
         onCheckRtk={verificarRtkNovamente}
         preferences={preferencias}
@@ -1872,7 +1903,7 @@ export default function App() {
       </Suspense>
       <Suspense fallback={null}>
       <SettingsModal
-        opened={settingsAberto}
+        opened={settingsAberto && !avisoBancoAtual}
         onClose={fecharSettings}
         editAgentId={agenteWorkflowParaEditar}
         onAgentEditHandled={() => setAgenteWorkflowParaEditar(null)}
@@ -1884,13 +1915,13 @@ export default function App() {
       </Suspense>
       <Suspense fallback={null}>
       <NovaSkillModal
-        opened={novaSkillAberto}
+        opened={novaSkillAberto && !avisoBancoAtual}
         onClose={() => setNovaSkillAberto(false)}
         onCreated={editarSkill}
       />
       </Suspense>
     </AppShell>
-    <GlobalSpotlight
+    {bancoVerificado && !avisoBancoAtual && <GlobalSpotlight
       projetos={projetos}
       threadsPorProjeto={threadsPorProjeto}
       mensagensPorProjeto={mensagensPorProjeto}
@@ -1913,7 +1944,9 @@ export default function App() {
       onAbrirSkill={(skill) => {
         if (skill.path) editarSkill({ path: skill.path, name: skill.name });
       }}
-    />
+    />}
+    </Box>
+    <AvisoBancoEmMemoria aviso={avisoBancoAtual} />
     </ConfirmacaoProvider>
     </I18nProvider>
   );
