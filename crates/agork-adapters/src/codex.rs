@@ -48,10 +48,17 @@ impl AgentRunner for CodexRunner {
         let (programa, args) = command_for_agent("codex", &build_args(request), Tool::Codex)?;
         let mut acumulador = Accumulator::default();
 
+        let tokens: Vec<(String, &str)> = request
+            .mcp_servers
+            .iter()
+            .enumerate()
+            .filter_map(|(i, server)| Some((variavel_do_token(i), bearer(server)?)))
+            .collect();
         let env_pairs: Vec<(&str, &str)> = request
             .env_vars
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
+            .chain(tokens.iter().map(|(k, v)| (k.as_str(), *v)))
             .collect();
         let processo = run_streaming_with_env(
             &programa,
@@ -143,7 +150,7 @@ pub fn build_args(request: &RunRequest) -> Vec<String> {
         args.push("--model".to_owned());
         args.push(modelo.to_owned());
     }
-    for server in &request.mcp_servers {
+    for (indice, server) in request.mcp_servers.iter().enumerate() {
         let id = serde_json::to_string(&server.name).unwrap_or_else(|_| "\"mcp\"".into());
         let prefix = format!("mcp_servers.{id}");
         if server.transport == "http" {
@@ -154,11 +161,22 @@ pub fn build_args(request: &RunRequest) -> Vec<String> {
                     serde_json::to_string(url).unwrap_or_default()
                 ));
             }
-            if !server.headers.is_empty() {
+            // O token vai por variável de ambiente: a linha de comando é visível a outros
+            // processos.
+            let mut headers = server.headers.clone();
+            if bearer(server).is_some() {
+                headers.remove("Authorization");
+                args.push("-c".into());
+                args.push(format!(
+                    "{prefix}.bearer_token_env_var=\"{}\"",
+                    variavel_do_token(indice)
+                ));
+            }
+            if !headers.is_empty() {
                 args.push("-c".into());
                 args.push(format!(
                     "{prefix}.http_headers={}",
-                    toml_inline_map(&server.headers)
+                    toml_inline_map(&headers)
                 ));
             }
         } else {
@@ -219,6 +237,18 @@ pub fn build_args(request: &RunRequest) -> Vec<String> {
     args.push("--".to_owned());
     args.push(build_prompt(request));
     args
+}
+
+fn variavel_do_token(indice: usize) -> String {
+    format!("AGORK_MCP_TOKEN_{indice}")
+}
+
+fn bearer(server: &agork_core::McpServerConfig) -> Option<&str> {
+    server
+        .headers
+        .get("Authorization")
+        .filter(|_| server.transport == "http")?
+        .strip_prefix("Bearer ")
 }
 
 fn toml_inline_map(values: &std::collections::BTreeMap<String, String>) -> String {

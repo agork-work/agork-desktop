@@ -10,6 +10,7 @@ import {
   IconCode,
   IconInbox,
   IconMessage,
+  IconTicket,
   IconLayoutSidebarLeftCollapse,
   IconPlus,
   IconRocket,
@@ -85,6 +86,9 @@ interface Props {
   repositorios: Repositorio[];
   reposDaConversa: Set<string>;
   onAbrirRepositorio: (path: string) => void;
+  /** Tickets abertos no Jira; `null` quando o plugin não está conectado. */
+  tickets: number | null;
+  onAbrirTickets: () => void;
   onConfiguracoes: () => void;
   onMinimizarSidebar?: () => void;
   podeVoltar?: boolean;
@@ -141,6 +145,8 @@ export function BarraLateral({
   repositorios,
   reposDaConversa,
   onAbrirRepositorio,
+  tickets,
+  onAbrirTickets,
   onConfiguracoes,
   onMinimizarSidebar,
   podeVoltar = false,
@@ -666,6 +672,19 @@ export function BarraLateral({
             )}
         </Stack>
       </ScrollArea>
+
+      {comSeletor && !inboxAtivo && tickets !== null && (
+        <NavLink
+          component="button"
+          type="button"
+          className="sidebar-list-item"
+          style={{ flexShrink: 0 }}
+          leftSection={<IconTicket size={16} stroke={1.6} />}
+          rightSection={tickets > 0 ? <Text size="xs" c="dimmed">{tickets}</Text> : undefined}
+          label="Tickets"
+          onClick={onAbrirTickets}
+        />
+      )}
 
       {comSeletor && !inboxAtivo && (
         <BlocoRepositorios key={projetoAtual?.root} repos={repositorios} daConversa={reposDaConversa} onAbrir={onAbrirRepositorio} />

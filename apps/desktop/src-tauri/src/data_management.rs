@@ -322,6 +322,7 @@ pub fn clear_agork_module(
             Ok(())
         }
         "mcp" => {
+            let _ = delete_api_key("jira-oauth");
             let store = bloquear(&state.store)?;
             let mcp_servers = match store.setting(CHAVE_MCP_SERVERS).map_err(erro_interno)? {
                 Some(json) => {

@@ -1,3 +1,4 @@
+import { ModuloJira } from "./ModuloJira";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActionIcon,
@@ -359,9 +360,9 @@ export function SkillsMarketplaceWorkspace({
       {activeTab === "default" ? (
         <DefaultSkillsPanel />
       ) : activeTab === "system" ? (
-        <Center style={{ flex: 1 }}>
-          <Text size="sm" c="dimmed">{t("System modules will be installed and configured here in a future release.")}</Text>
-        </Center>
+        <Stack align="center" p="lg" style={{ flex: 1, overflow: "auto" }}>
+          <ModuloJira />
+        </Stack>
       ) : activeTab === "explore" ? (
         <Box style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
           <Box px="lg" py="sm" style={{ flexShrink: 0 }}>
