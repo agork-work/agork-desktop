@@ -31,8 +31,11 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 - Migração e edição de workflows salvos (#111). A seção de papéis e suas skills legadas permanecem disponíveis enquanto a conversão não for concluída.
 
 ### Corrigido
+- O streaming atualiza as mensagens em um store externo; o shell sincroniza o histórico em lote, as linhas inalteradas ficam memorizadas e o Spotlight mantém ações estáveis (#98).
+- A remoção de worktrees lista arquivos não commitados antes da confirmação e cancela se o conteúdo mudar depois da prévia (#96).
 - Quando o banco em disco não abre, o app mostra o motivo em um aviso fixo e bloqueia a interface em modo somente leitura para evitar alterações que seriam perdidas ao fechar (#94).
 - Servidores MCP por HTTP agora são sinalizados como não suportados nos provedores de API, sem tentar conectá-los como se estivessem disponíveis (#93).
+- Falhas ao consultar atualizações agora aparecem no indicador da versão e na janela de atualização; a publicação exige builds de macOS e Linux, com Windows adiado (#95).
 - Formulário de novo projeto com uma só rolagem, botões sempre visíveis e fundo igual em todos os temas (#128).
 - Com vários repositórios no projeto, o painel de controle de versão lê branch e histórico do repositório selecionado, não da raiz.
 
