@@ -114,6 +114,7 @@ import { definirWorktreeThread, obterWorktreeThread } from "./thread-worktrees";
 import { separarLinks, prsDeFerramenta, prsParaMensagem } from "./links";
 import { LinkExterno } from "./LinkExterno";
 import { CartaoPullRequest, DetectarPullRequests } from "./CartaoPullRequest";
+import { PrsDaConversa } from "./PrsDaConversa";
 
 interface Props {
   projetoAtual: ProjectInfo | null;
@@ -3987,12 +3988,10 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                   }}>
                     {aberta ? t("Fechar thread") : t("Abrir thread")} · {replies.length}
                   </Button>
-                  {[...new Map(thread.messages.filter((m) => m.role === "assistant")
-                    .flatMap((m) => prsParaMensagem(m.text, m.pullRequests, pullHosts))
-                    .map((pr) => [pr.url.toLowerCase(), pr])).values()].map((pr) =>
-                    <LinkExterno key={pr.url} url={pr.url} ariaLabel={t("Abrir PR {number} de {repo} no navegador", {
-                      number: pr.numero, repo: `${pr.owner}/${pr.repo}`,
-                    })}><Button component="span" size="compact-xs" variant="subtle">PR #{pr.numero}</Button></LinkExterno>)}
+                  <PrsDaConversa projectRoot={chatOnly ? null : projetoAtual?.root ?? null}
+                    prs={[...new Map(thread.messages.filter((m) => m.role === "assistant")
+                      .flatMap((m) => prsParaMensagem(m.text, m.pullRequests, pullHosts))
+                      .map((pr) => [pr.url.toLowerCase(), pr])).values()]} />
                   {(() => {
                     const input = thread.messages.reduce((acc, item) => acc + (item.usage?.inputTokens ?? 0), 0);
                     const output = thread.messages.reduce((acc, item) => acc + (item.usage?.outputTokens ?? 0), 0);

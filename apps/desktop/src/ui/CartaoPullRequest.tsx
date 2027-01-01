@@ -9,24 +9,13 @@ import { listarSubRepositoriosGit } from "../api/git";
 import { usePrepararPr } from "./use-preparar-pr";
 import type { QualityCheckRecord } from "../api/quality-gate";
 import { prsDaResposta } from "./links";
+import { buscarDetalhes } from "./consultar-pr";
+import type { PrDetalhes, PrRef } from "./prs-da-conversa";
 
 type PullChecks = { headSha: string; open: boolean; access: boolean; total: number; passed: number; failed: number; pending: number; notRun: number;
   items: { name: string; state: string; url: string | null; reason: string | null; jobId: number | null }[] };
-type Pull = { url: string; owner: string; repo: string; numero: number };
-type Details = { title: string; state: string; isDraft: boolean; mergedAt: string | null; createdAt: string | null; headRefName: string };
-const cache = new Map<string, { at: number; value: Details }>();
-
-async function buscarDetalhes(pr: Pull, projectRoot: string, force = false): Promise<Details> {
-  const key = JSON.stringify([projectRoot, pr.owner.toLowerCase(), pr.repo.toLowerCase(), pr.numero]);
-  const saved = cache.get(key);
-  if (!force && saved && Date.now() - saved.at < 300_000) return saved.value;
-  const value = await invoke<Details>("github_pull_request", { owner: pr.owner, repo: pr.repo, number: pr.numero });
-  cache.set(key, { at: Date.now(), value });
-  return value;
-}
-
 export function DetectarPullRequests({ text, startedAt, projectRoot, onFound }: {
-  text: string; startedAt: number; projectRoot: string; onFound: (prs: Pull[]) => void;
+  text: string; startedAt: number; projectRoot: string; onFound: (prs: PrRef[]) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const found = useRef(onFound);
@@ -44,7 +33,7 @@ export function DetectarPullRequests({ text, startedAt, projectRoot, onFound }: 
           return details.createdAt && Date.parse(details.createdAt) >= Math.floor(startedAt / 1000) * 1000 ? pr : null;
         } catch { return null; }
       })).then((matches) => {
-        const prs = matches.filter((pr): pr is Pull => pr !== null);
+        const prs = matches.filter((pr): pr is PrRef => pr !== null);
         if (live && prs.length) found.current(prs);
       });
     };
@@ -57,7 +46,7 @@ export function DetectarPullRequests({ text, startedAt, projectRoot, onFound }: 
   return <div ref={ref} style={{ minHeight: 1 }} />;
 }
 
-export function CartaoPullRequest({ pr, projectRoot, startedAt }: { pr: Pull; projectRoot: string | null; startedAt?: number }) {
+export function CartaoPullRequest({ pr, projectRoot, startedAt }: { pr: PrRef; projectRoot: string | null; startedAt?: number }) {
   const t = useT();
   const quality = usePrepararPr();
   const prepararRef = useRef(quality.preparar);
@@ -68,7 +57,7 @@ export function CartaoPullRequest({ pr, projectRoot, startedAt }: { pr: Pull; pr
   const [ci, setCi] = useState<PullChecks | null>(null);
   const [ciError, setCiError] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
-  const [details, setDetails] = useState<Details | null>(null);
+  const [details, setDetails] = useState<PrDetalhes | null>(null);
   const [inProject, setInProject] = useState(false);
   useEffect(() => {
     let live = true, visible = false;
