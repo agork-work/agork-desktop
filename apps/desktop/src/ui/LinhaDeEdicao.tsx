@@ -37,7 +37,7 @@ export function LinhaDeEdicao({ edits, tools, projectRoot, onCommentLine }: {
   return <Box mt={4}>
     <Box component="button" type="button" aria-expanded={patchAvailable ? open : undefined}
       onClick={() => patchAvailable && setOpen(!open)}
-      style={{ display: "flex", alignItems: "center", gap: 7, width: "100%", padding: "6px 8px", color: "inherit",
+      style={{ display: "flex", alignItems: "center", gap: 7, width: "100%", padding: "6px 8px", textAlign: "left", color: "inherit",
         background: "transparent", border: "1px solid var(--mantine-color-default-border)", borderRadius: 6, cursor: patchAvailable ? "pointer" : "default" }}>
       <Icon size={15} aria-hidden="true" color="var(--mantine-color-dimmed)" />
       <Text size="xs" fw={500}>{verb}</Text>

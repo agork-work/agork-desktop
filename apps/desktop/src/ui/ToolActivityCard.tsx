@@ -1,11 +1,9 @@
 import { ActionIcon, Badge, Box, Group, Loader, Stack, Text, Tooltip } from "@mantine/core";
 import { useLanguage, useT } from "./i18n";
 import {
-  IconAlertCircleFilled,
   IconCheck,
   IconChevronDown,
   IconChevronRight,
-  IconCircleCheckFilled,
   IconCopy,
   IconMinus,
   IconPlayerStop,
@@ -18,6 +16,7 @@ import {
   alvoDaFerramenta,
   caminhoLocalDaFerramenta,
   categoriaDaFerramenta,
+  comandoDaFerramenta,
   iconeDaCategoria,
   resumirGrupoDeFerramentas,
   verboDaFerramenta,
@@ -26,8 +25,6 @@ import {
 interface Props {
   tools: ToolActivityItem[];
   projectRoot?: string;
-  /** Quando verdadeiro, omite o contador de tempo próprio do cabeçalho porque a resposta já exibe o tempo (#137). */
-  hideHeaderTimer?: boolean;
   t: (key: string, vars?: Record<string, string | number>) => string;
 }
 
@@ -106,7 +103,7 @@ function StatusIcon({
   );
 }
 
-export function LinhaDeFerramenta({
+function LinhaDeFerramenta({
   tool,
   projectRoot,
   isExpanded,
@@ -134,10 +131,11 @@ export function LinhaDeFerramenta({
   const caminhoLocal = caminhoLocalDaFerramenta(tool, projectRoot);
 
   const rawSummary = tool.summary?.trim() ?? "";
-  const commandText = tool.input?.trim() || (rawSummary && rawSummary !== tool.name ? rawSummary : "");
+  const shell = categoria === "comando";
+  const commandText = (shell && comandoDaFerramenta(tool))
+    || tool.input?.trim() || (rawSummary && rawSummary !== tool.name ? rawSummary : "");
   const outputText = tool.output?.trim() ?? "";
   const hasDetails = Boolean(commandText || outputText || tool.name);
-  const shell = categoria === "comando";
 
   const durationMs =
     isRunning && tool.startedAt
@@ -196,7 +194,8 @@ export function LinhaDeFerramenta({
         {mostrarAlvo && (
           <Text
             size="xs"
-            fw={600}
+            fw={shell ? 400 : 600}
+            ff={shell ? "monospace" : undefined}
             truncate
             style={{ minWidth: 0, flex: 1 }}
           >
@@ -327,130 +326,102 @@ export function LinhaDeFerramenta({
   );
 }
 
-export function ToolActivityCard({ tools, projectRoot, hideHeaderTimer = false, t }: Props) {
-  const language = useLanguage();
-  const activeTool = [...tools].reverse().find((item) => item.status === "running");
-  const hasFailed = tools.some((tool) => tool.status === "failed");
-  const [userToggled, setUserToggled] = useState<boolean | null>(null);
+export function ToolActivityCard({ tools, projectRoot, t }: Props) {
+  const [open, setOpen] = useState(false);
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
   const [now, setNow] = useState<number>(() => Date.now());
-
-  const cardOpen = userToggled ?? Boolean(activeTool || hasFailed);
+  const activeTool = [...tools].reverse().find((item) => item.status === "running");
+  const running = Boolean(activeTool);
 
   useEffect(() => {
-    if (!activeTool) return;
+    if (!running) return;
+    setNow(Date.now());
     const id = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [activeTool?.callId, activeTool?.name, Boolean(activeTool)]);
+  }, [running]);
 
-  const toggleItem = (key: string) => {
-    setExpandedKeys((prev) => ({ ...prev, [key]: !prev[key] }));
-  };
+  const linhas = (visiveis: ToolActivityItem[]) => (
+    <Box
+      style={{
+        border: "1px solid var(--mantine-color-default-border)",
+        borderRadius: "var(--mantine-radius-md)",
+        background: "var(--mantine-color-body)",
+        maxHeight: 360,
+        overflowX: "hidden",
+        overflowY: "auto",
+      }}
+    >
+      {visiveis.map((tool, index) => {
+        const key = tool.callId || `${tool.name}-${tools.indexOf(tool)}`;
+        return (
+          <LinhaDeFerramenta
+            key={key}
+            tool={tool}
+            projectRoot={projectRoot}
+            isExpanded={Boolean(expandedKeys[key])}
+            onToggle={() => setExpandedKeys((prev) => ({ ...prev, [key]: !prev[key] }))}
+            hasTopBorder={index > 0}
+            now={now}
+            t={t}
+          />
+        );
+      })}
+    </Box>
+  );
 
-  const elapsedMs = activeTool?.startedAt ? Math.max(0, now - activeTool.startedAt) : 0;
+  // Uma ferramenta só não precisa de cabeçalho de grupo.
+  if (tools.length === 1) return <Box mt={4}>{linhas(tools)}</Box>;
+
   const activeCategory = activeTool ? categoriaDaFerramenta(activeTool.name) : null;
   const ActiveIcon = activeCategory ? iconeDaCategoria(activeCategory) : null;
-  const resumoFechado = resumirGrupoDeFerramentas(tools, t, projectRoot);
-  const contagemLabel = tools.length === 1
-    ? t("1 ferramenta")
-    : t("{count} ferramentas", { count: tools.length });
+  // Fechado, o grupo só mantém à vista o que falhou.
+  const visiveis = open ? tools : tools.filter((tool) => tool.status === "failed");
 
   return (
-    <Box mt="xs" w="100%">
+    <Box mt={4} w="100%">
       <Box
         component="button"
         type="button"
-        aria-expanded={cardOpen}
-        onClick={() => setUserToggled(!cardOpen)}
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
         style={{
           display: "flex",
           width: "100%",
-          justifyContent: "space-between",
           alignItems: "center",
           gap: 6,
           background: "transparent",
           border: "none",
-          padding: "2px 0",
+          padding: "4px 0",
           cursor: "pointer",
+          textAlign: "left",
           color: "var(--mantine-color-dimmed)",
         }}
       >
-        <Box style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-          <Box component="span" aria-hidden="true" style={{ display: "inline-flex", flexShrink: 0 }}>
-            {cardOpen ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
-          </Box>
-          {activeTool && activeCategory && ActiveIcon && !hideHeaderTimer ? (
-            <>
-              <Box component="span" aria-hidden="true" style={{ display: "inline-flex", flexShrink: 0 }}>
-                <ActiveIcon size={14} aria-hidden="true" />
-              </Box>
-              <Text size="xs" fw={500} c="dimmed" style={{ flexShrink: 0 }}>
-                {verboDaFerramenta(activeCategory, true, t)}
-              </Text>
-              <Text size="xs" fw={600} c="var(--mantine-color-text)" truncate style={{ minWidth: 0 }}>
-                {alvoDaFerramenta(activeTool, projectRoot)}
-              </Text>
-              {!hideHeaderTimer && elapsedMs > 0 && (
-                <Text size="xs" c="dimmed" style={{ fontVariantNumeric: "tabular-nums", flexShrink: 0 }}>
-                  {formatDuration(elapsedMs, language)}
-                </Text>
-              )}
-            </>
-          ) : (
-            <>
-              <Text size="xs" fw={600} c="dimmed" style={{ flexShrink: 0 }}>
-                {contagemLabel}
-              </Text>
-              {resumoFechado && (
-                <Text size="xs" c="dimmed" truncate style={{ minWidth: 0 }}>
-                  · {resumoFechado}
-                </Text>
-              )}
-            </>
-          )}
+        <Box component="span" aria-hidden="true" style={{ display: "inline-flex", flexShrink: 0 }}>
+          {open ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
         </Box>
-        <Box style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-          {!activeTool && tools.length > 0 && (
-            hasFailed
-              ? <IconAlertCircleFilled size={15} color="var(--mantine-color-red-6)" aria-label={t("Falhou")} />
-              : tools.every((tl) => tl.status === "completed")
-                ? <IconCircleCheckFilled size={15} color="var(--mantine-color-green-5)" aria-label={t("Concluído")} />
-                : null
-          )}
-        </Box>
+        <Text size="xs" fw={600} c="dimmed" style={{ flexShrink: 0 }}>
+          {t("{count} ferramentas", { count: tools.length })}
+        </Text>
+        {activeTool && activeCategory && ActiveIcon ? (
+          <>
+            <Box component="span" aria-hidden="true" style={{ display: "inline-flex", flexShrink: 0 }}>
+              <ActiveIcon size={14} aria-hidden="true" />
+            </Box>
+            <Text size="xs" c="dimmed" style={{ flexShrink: 0 }}>{verboDaFerramenta(activeCategory, true, t)}</Text>
+            <Text size="xs" ff={activeCategory === "comando" ? "monospace" : undefined} c="var(--mantine-color-text)"
+              truncate style={{ minWidth: 0, flex: 1 }}>
+              {alvoDaFerramenta(activeTool, projectRoot)}
+            </Text>
+            <StatusIcon status="running" t={t} />
+          </>
+        ) : (
+          <Text size="xs" c="dimmed" truncate style={{ minWidth: 0 }}>
+            · {resumirGrupoDeFerramentas(tools, t, projectRoot)}
+          </Text>
+        )}
       </Box>
-
-      {cardOpen && (
-        <Box
-          mt={6}
-          style={{
-            border: "1px solid var(--mantine-color-default-border)",
-            borderRadius: "var(--mantine-radius-md)",
-            background: "var(--mantine-color-body)",
-            overflow: "hidden",
-            maxHeight: 360,
-            overflowY: "auto",
-          }}
-        >
-          <Stack gap={0}>
-            {tools.map((tool, index) => {
-              const key = tool.callId || `${tool.name}-${index}`;
-              return (
-                <LinhaDeFerramenta
-                  key={key}
-                  tool={tool}
-                  projectRoot={projectRoot}
-                  isExpanded={Boolean(expandedKeys[key])}
-                  onToggle={() => toggleItem(key)}
-                  hasTopBorder={index > 0}
-                  now={now}
-                  t={t}
-                />
-              );
-            })}
-          </Stack>
-        </Box>
-      )}
+      {visiveis.length > 0 && <Box mt={4}>{linhas(visiveis)}</Box>}
     </Box>
   );
 }

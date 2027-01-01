@@ -9,7 +9,11 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 ### Alterado
 - A coluna lateral não tem mais o seletor Chat/Código. "Chat (sem projeto)" é a primeira opção do seletor de projeto, com ícone; escolher um projeto entra no modo dele (#164).
 - Repositórios saem da coluna lateral. Branch, PRs abertos, pipeline e Quality Gate de cada repositório ficam num botão no cabeçalho da conversa (#164).
+- Nas threads, ferramentas seguidas formam um grupo só, fechado, com o resumo. Ficam à vista as edições de arquivo e o que falhou; durante a execução, a linha do grupo mostra a ferramenta atual (#170).
 - No chat principal, cada conversa mostra um botão com o resumo dos PRs (total, abertos e com falha no CI) no lugar de um botão por PR. O clique abre a lista, com os abertos primeiro (#167).
+
+### Corrigido
+- Em respostas antigas, a lista de ferramentas aparecia fora do bloco do agente. O `cd pasta &&` não esconde mais o comando, e o detalhe mostra o comando em vez do JSON (#170).
 
 ## [v0.6.0] - 2026-12-31
 

@@ -3751,12 +3751,14 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                       ? message.text.replace(/^\s*\[PERGUNTAS\]\s*/, "").replace(/\s*\[denied:[^\]]+\]/g, "")
                       : textoVisivelDaMensagem(message.text);
                     const temDenied = message.role === "assistant" && /\[denied:([^\]]+)\]/.test(message.text);
-                    if (!textoBolha.trim() && !temDenied && !message.partes?.length) return null;
+                    const temFerramentas = message.role === "assistant" && Boolean(message.tools?.length)
+                      && (keepToolActivityInChat || respostaAtiva || message.tools!.some(tool => tool.edits?.length));
+                    if (!textoBolha.trim() && !temDenied && !message.partes?.length && !temFerramentas) return null;
                     return (
                   <Box className="chat-message__bubble">
                     {message.qualityCorrection ? <details><summary>{t("Pedido de correção: {label}", { label: message.qualityCorrection.label })}</summary>
                       <TextoFormatado text={textoBolha} temProjeto={Boolean(projetoAtual)} agents={agents} />
-                    </details> : message.role === "assistant" && message.partes ? <RespostaDoAgente
+                    </details> : message.role === "assistant" ? <RespostaDoAgente
                       message={message}
                       contexto={contextoResposta}
                       streaming={respostaAtiva}
@@ -3764,7 +3766,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                         temProjeto={Boolean(projetoAtual)} agents={agents}
                         streaming={[...activeRunsRef.current.values()].some((r) => r.messageId === message.id)} />}
                       renderTools={(tools) => {
-                        const visible = keepToolActivityInChat || [...activeRunsRef.current.values()].some(run => run.messageId === message.id)
+                        const visible = keepToolActivityInChat || respostaAtiva
                           ? tools : tools.filter(tool => Boolean(tool.edits?.length));
                         return visible.length ? <ToolActivitySequence tools={visible} projectRoot={projetoAtual?.root} t={t}
                           onCommentLine={(payload) => {
@@ -3912,23 +3914,6 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                       window.dispatchEvent(new CustomEvent("agork:pull-request-created", { detail: prs }));
                     }} />}
                 {message.images?.filter((image) => image.root === "attachment").map((image) => <MiniaturaAnexo key={image.path} path={image.path} />)}
-                {!message.partes && message.tools && message.tools.length > 0 && (
-                  keepToolActivityInChat ||
-                  (running && Boolean(message.id && mensagemAgenteAtual.current === message.id)) ||
-                  message.tools.some((tool) => tool.status === "running")
-                ) && (
-                  <ToolActivitySequence tools={message.tools} projectRoot={projetoAtual?.root} t={t}
-                    onCommentLine={(payload) => {
-                      const snippet = payload.lineText.trim();
-                      const formatted = [
-                        `Revisão inline em \`${payload.path}:${payload.lineNumber}\`:`,
-                        snippet ? `\`\`\`\n${snippet}\n\`\`\`` : "",
-                        payload.comment,
-                      ].filter(Boolean).join("\n\n");
-                      atualizarDraft((current) => [current.trim(), formatted].filter(Boolean).join("\n\n"), true);
-                      composerRef.current?.focus();
-                    }} />
-                )}
                 {!chatOnly && message.changes && message.changes.length > 0 && <ChangesCard
                   changes={message.changes}
                   onUndo={async () => {
