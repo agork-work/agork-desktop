@@ -2138,6 +2138,10 @@ pub async fn github_app_dashboard(
 }
 
 #[cfg(test)]
+/// Trava os testes que mudam `AGORK_SECRETS_PATH`: a variável é global do processo.
+pub(crate) static SEGREDOS_DE_TESTE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2247,6 +2251,9 @@ mod tests {
 
     #[test]
     fn github_token_persists_with_global_fallback_and_cached_meta() {
+        let _segredos = crate::github::SEGREDOS_DE_TESTE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let temp = std::env::temp_dir().join(format!(
             "agork-github-secrets-test-{}.json",
             std::process::id()

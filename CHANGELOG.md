@@ -16,6 +16,8 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 - Migração e edição de workflows salvos (#111). A seção de papéis e suas skills legadas permanecem disponíveis enquanto a conversão não for concluída.
 
 ### Corrigido
+- Quando o banco em disco não abre, o app mostra o motivo em um aviso fixo e bloqueia a interface em modo somente leitura para evitar alterações que seriam perdidas ao fechar (#94).
+- Servidores MCP por HTTP agora são sinalizados como não suportados nos provedores de API, sem tentar conectá-los como se estivessem disponíveis (#93).
 - Formulário de novo projeto com uma só rolagem, botões sempre visíveis e fundo igual em todos os temas (#128).
 - Com vários repositórios no projeto, o painel de controle de versão lê branch e histórico do repositório selecionado, não da raiz, e "Criar PR com IA" diz ao agente em qual repositório abrir o PR.
 - Os comandos de branch, commit e push aceitam o repositório escolhido e usam a configuração de Git do projeto.
@@ -38,6 +40,8 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 - Geração automática do contrato TypeScript de comandos Tauri (`src/generated/tauri-commands.ts`) com verificação `check:contract` (#113).
 
 ### Alterado
+- Componentes redesenhados nos oito temas: seleção em bloco cheio na cor do tema, controles segmentados em relevo, abas ligadas ao conteúdo, superfícies tingidas pela cor do tema, menus translúcidos que crescem a partir do botão e luz nos botões perto do cursor. As contagens de linhas alteradas ganharam contraste (#158).
+- A coluna lateral mostra um projeto por vez: um seletor no topo (com busca, fixar, propriedades e remover) e, abaixo, o chat e as conversas do projeto. ⌘/Ctrl+1 a 9 trocam de projeto, e o seletor avisa quando outro projeto tem algo pendente ou rodando.
 - Seletor de projeto movido para abaixo da navegação global na coluna lateral (com `Precisa de atenção` limitado a 3 itens + `Ver todas` na zona global e ocultação do seletor na Caixa de entrada) (#135).
 - A coluna lateral mostra um projeto por vez: um seletor no topo (com busca, fixar, propriedades e remover) e, abaixo, o chat e as conversas do projeto (#130).
 - Menos travamentos ao redimensionar o divisor e durante o streaming do chat: preferências gravadas com atraso e rolagem sem layout síncrono (#126).

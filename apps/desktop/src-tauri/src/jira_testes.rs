@@ -103,6 +103,9 @@ fn simulado(pedidos: Arc<StdMutex<Vec<String>>>) -> String {
 
 #[test]
 fn login_renovacao_e_tickets() {
+    let _segredos = crate::github::SEGREDOS_DE_TESTE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let arquivo = std::env::temp_dir().join(format!("agork-jira-{}.json", std::process::id()));
     std::env::set_var("AGORK_SECRETS_PATH", &arquivo);
     let pedidos = Arc::new(StdMutex::new(Vec::new()));

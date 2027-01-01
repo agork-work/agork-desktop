@@ -670,8 +670,8 @@ function ChangesCard({
                     <Text size="sm" truncate>{fileName}</Text>
                   </Group>
                   <Group gap={8} wrap="nowrap" style={{ flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
-                    {change.additions > 0 && <Text size="sm" c="green.7">+{change.additions}</Text>}
-                    {change.deletions > 0 && <Text size="sm" c="red.7">-{change.deletions}</Text>}
+                    {change.additions > 0 && <Text size="sm" c="green">+{change.additions}</Text>}
+                    {change.deletions > 0 && <Text size="sm" c="red">-{change.deletions}</Text>}
                   </Group>
                 </UnstyledButton>
               );
@@ -697,8 +697,8 @@ function ChangesCard({
         >
           <Text size="sm" fw={500}>{t("View changes")}</Text>
           <Group gap={8} wrap="nowrap" style={{ fontVariantNumeric: "tabular-nums" }}>
-            <Text size="sm" c="green.7">+{additions}</Text>
-            <Text size="sm" c="red.7">-{deletions}</Text>
+            <Text size="sm" c="green">+{additions}</Text>
+            <Text size="sm" c="red">-{deletions}</Text>
           </Group>
         </UnstyledButton>
       </Stack>
