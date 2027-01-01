@@ -450,7 +450,7 @@ fn validated_worktree(project_root: &str, worktree_path: &str) -> Result<PathBuf
             "não é permitido remover a worktree principal do projeto",
         ));
     }
-    let registered = list_task_worktrees(root.to_string_lossy().into_owned())?;
+    let registered = list_task_worktrees_sync(root.to_string_lossy().into_owned())?;
     if !registered
         .iter()
         .any(|wt| fs::canonicalize(&wt.path).ok().as_ref() == Some(&target))
