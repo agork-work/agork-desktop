@@ -146,7 +146,8 @@ jobs:
   windows-x86_64:
     name: Windows x86_64 (.exe e .msi)
     needs: version
-    if: needs.version.outputs.should_release == 'true'
+    # Windows is deferred; re-enable this job when Windows enters the release scope.
+    if: false
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -187,8 +188,8 @@ jobs:
 
   publicar:
     name: Publicar release
-    needs: [version, macos-arm64, linux-x86_64, windows-x86_64]
-    if: always() && needs.version.outputs.should_release == 'true' && needs.macos-arm64.result == 'success' && needs.linux-x86_64.result == 'success' && needs.windows-x86_64.result == 'success'
+    needs: [version, macos-arm64, linux-x86_64]
+    if: always() && needs.version.outputs.should_release == 'true' && needs.macos-arm64.result == 'success' && needs.linux-x86_64.result == 'success'
     runs-on: [self-hosted, agork]
     steps:
       - uses: actions/checkout@v7
