@@ -58,7 +58,8 @@ function formatDateTime(raw: string | null | undefined, language: string): strin
   });
 }
 
-export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAlternarMaximizado, onFechar, initialRepo, projectRoot }: {
+export function PainelGit({ repoAlvo, maximizado: _maximizado, onAlternarMaximizado: _onAlternarMaximizado, onFechar, initialRepo, projectRoot }: {
+  repoAlvo?: { path: string; seq: number } | null;
   maximizado: boolean;
   onAlternarMaximizado: () => void;
   onFechar: () => void;
@@ -74,7 +75,7 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
   const [repositoryStatus, setRepositoryStatus] = useState<GitRepositoryStatus | null>(null);
   const [history, setHistory] = useState<GitHistory | null>(null);
   const [subRepos, setSubRepos] = useState<GitSubRepo[]>([]);
-  const [selectedSubRepo, setSelectedSubRepo] = useState<string>(".");
+  const [selectedSubRepo, setSelectedSubRepo] = useState<string>(repoAlvo?.path ?? initialRepo ?? ".");
   useEffect(() => { if (initialRepo) setSelectedSubRepo(initialRepo); }, [initialRepo]);
   const [sectionTab, setSectionTab] = useState<GitSectionTab>("pipelines");
   const [issueFilter, setIssueFilter] = useState<IssueFilter>("open");
@@ -183,6 +184,10 @@ export function PainelGit({ maximizado: _maximizado, onAlternarMaximizado: _onAl
     window.addEventListener("agork:pull-request-created", refresh);
     return () => window.removeEventListener("agork:pull-request-created", refresh);
   }, [refreshAll]);
+
+  useEffect(() => {
+    if (repoAlvo) setSelectedSubRepo(repoAlvo.path);
+  }, [repoAlvo]);
 
   const branchAtual = dashboard?.branch ?? repositoryStatus?.branch ?? "main";
   const repoName = dashboard?.repository.nameWithOwner ?? "org/repo";

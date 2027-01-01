@@ -1184,6 +1184,104 @@ pub async fn github_list_subrepos(
     .map_err(ErroApp::interno)
 }
 
+/// O que a coluna lateral mostra de cada repositório além da branch.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitRepoStatusDto {
+    pub path: String,
+    /// A última execução de pipeline da branch atual terminou em falha.
+    pub pipeline_broken: bool,
+    /// PR aberto da branch atual.
+    pub branch_pr: Option<u64>,
+    pub open_prs: usize,
+}
+
+fn pipeline_quebrado(runs: &serde_json::Value) -> bool {
+    matches!(
+        runs["workflow_runs"][0]["conclusion"].as_str(),
+        Some("failure" | "timed_out" | "startup_failure" | "action_required")
+    )
+}
+
+/// Total de PRs abertos e o número do que sai da branch informada.
+fn prs_abertos(pulls: &serde_json::Value, branch: Option<&str>) -> (usize, Option<u64>) {
+    let Some(lista) = pulls.as_array() else {
+        return (0, None);
+    };
+    let da_branch = branch.and_then(|branch| {
+        lista
+            .iter()
+            .find(|pr| pr["head"]["ref"].as_str() == Some(branch))
+            .and_then(|pr| pr["number"].as_u64())
+    });
+    (lista.len(), da_branch)
+}
+
+/// Acima disso as consultas passariam do limite da API em uso normal.
+const MAX_REPOS_COM_STATUS: usize = 30;
+
+/// Situação no GitHub dos repositórios listados por `github_list_subrepos`. Sem conta
+/// conectada, ou para um repositório que não responde, não devolve nada: a coluna mostra
+/// só a branch.
+#[tauri::command]
+pub async fn github_repos_status(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+) -> Result<Vec<GitRepoStatusDto>, ErroApp> {
+    let token_key = token_key_for_project(active_project_path(&state).as_deref());
+    let Some(token) = get_api_key(&token_key)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(Vec::new());
+    };
+    let client = http_client()?;
+    let mut resultado = Vec::new();
+    for path in paths.into_iter().take(MAX_REPOS_COM_STATUS) {
+        let Ok(dir) = resolve_repo_dir(&state, Some(&path)) else {
+            continue;
+        };
+        let Ok((owner, repo)) = detect_project_github_repo(&dir) else {
+            continue;
+        };
+        let branch = read_git_branch(&dir);
+        let base = format!("https://api.github.com/repos/{owner}/{repo}");
+        let get = |url: String| {
+            client
+                .get(url)
+                .header("Accept", "application/vnd.github+json")
+                .bearer_auth(&token)
+        };
+        let mut runs = get(format!("{base}/actions/runs")).query(&[("per_page", "1")]);
+        if let Some(branch) = branch.as_deref() {
+            runs = runs.query(&[("branch", branch)]);
+        }
+        let runs = json_ou_nulo(runs.send().await).await;
+        let pulls = json_ou_nulo(
+            get(format!("{base}/pulls?state=open&per_page=100"))
+                .send()
+                .await,
+        )
+        .await;
+        let (open_prs, branch_pr) = prs_abertos(&pulls, branch.as_deref());
+        resultado.push(GitRepoStatusDto {
+            path,
+            pipeline_broken: pipeline_quebrado(&runs),
+            branch_pr,
+            open_prs,
+        });
+    }
+    Ok(resultado)
+}
+
+async fn json_ou_nulo(resposta: Result<reqwest::Response, reqwest::Error>) -> serde_json::Value {
+    match resposta {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or_default(),
+        _ => serde_json::Value::Null,
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubOwnerDto {
@@ -2569,5 +2667,28 @@ mod pull_checks_tests {
             actions_job_id("http://github.com/org/repo/actions/runs/123/job/456"),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod status_dos_repositorios {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn le_pipeline_e_pr_da_branch() {
+        let falhou = json!({"workflow_runs": [{"conclusion": "failure"}]});
+        let rodando = json!({"workflow_runs": [{"conclusion": null}]});
+        assert!(pipeline_quebrado(&falhou));
+        assert!(!pipeline_quebrado(&rodando));
+        assert!(!pipeline_quebrado(&serde_json::Value::Null));
+
+        let pulls = json!([
+            {"number": 3, "head": {"ref": "outra"}},
+            {"number": 7, "head": {"ref": "feat"}},
+        ]);
+        assert_eq!(prs_abertos(&pulls, Some("feat")), (2, Some(7)));
+        assert_eq!(prs_abertos(&pulls, Some("main")), (2, None));
+        assert_eq!(prs_abertos(&serde_json::Value::Null, None), (0, None));
     }
 }

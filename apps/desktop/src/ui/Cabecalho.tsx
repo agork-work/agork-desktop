@@ -37,7 +37,7 @@ import { useT } from "./i18n";
 import { rotuloPolitica } from "./politica-ambiente";
 
 /** Painéis que abrem pela barra superior. Só um fica aberto por vez. */
-export type PainelId = "terminal" | "workflow" | "tasks" | "git" | "thread" | "split" | "agents";
+export type PainelId = "terminal" | "workflow" | "tasks" | "git" | "thread" | "split" | "agents" | "tickets";
 
 interface Props {
   sidebarAberta: boolean;

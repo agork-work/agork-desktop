@@ -72,6 +72,21 @@
   background: var(--mantine-color-default-hover);
 }
 
+.agork-repo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 8px;
+  border-radius: var(--mantine-radius-sm);
+}
+.agork-repo:hover {
+  background: var(--mantine-color-default-hover);
+}
+.agork-repo[data-conversa] {
+  background: var(--mantine-primary-color-light);
+}
+
 .sidebar-list-item {
   border-radius: var(--mantine-radius-md);
   overflow: hidden;

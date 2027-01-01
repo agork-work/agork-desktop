@@ -1,4 +1,4 @@
-//! Cliente MCP (`stdio` JSON-RPC 2.0) nativo para o `OpenAiCompatibleRunner`.
+//! Cliente MCP (JSON-RPC 2.0 por `stdio` ou HTTP) do `OpenAiCompatibleRunner` e do app.
 //!
 //! Sobe os servidores MCP configurados, descobre ferramentas via `tools/list`,
 //! converte os schemas para o formato `tools` do OpenAI Chat Completions e
@@ -193,21 +193,7 @@ impl StdioMcpConnection {
                 "arguments": arguments,
             }),
         )?;
-        if let Some(content) = result.get("content").and_then(Value::as_array) {
-            let texts: Vec<String> = content
-                .iter()
-                .filter_map(|item| {
-                    item.get("text")
-                        .and_then(Value::as_str)
-                        .map(ToString::to_string)
-                        .or_else(|| Some(item.to_string()))
-                })
-                .collect();
-            if !texts.is_empty() {
-                return Ok(texts.join("\n"));
-            }
-        }
-        Ok(result.to_string())
+        Ok(texto_do_resultado(result))
     }
 }
 
@@ -215,6 +201,191 @@ impl Drop for StdioMcpConnection {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// Texto de um resultado de `tools/call`.
+fn texto_do_resultado(result: Value) -> String {
+    if let Some(content) = result.get("content").and_then(Value::as_array) {
+        let texts: Vec<String> = content
+            .iter()
+            .filter_map(|item| {
+                item.get("text")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string)
+                    .or_else(|| Some(item.to_string()))
+            })
+            .collect();
+        if !texts.is_empty() {
+            return texts.join("\n");
+        }
+    }
+    result.to_string()
+}
+
+const VERSAO_HTTP: &str = "2025-06-18";
+
+/// Conexão MCP por HTTP (transporte "streamable HTTP"): cada chamada é um POST, respondido
+/// em JSON ou num fluxo SSE.
+pub struct HttpMcpConnection {
+    server_name: String,
+    url: String,
+    headers: BTreeMap<String, String>,
+    client: reqwest::blocking::Client,
+    session: Option<String>,
+    next_id: u64,
+}
+
+impl HttpMcpConnection {
+    pub fn connect(server: &McpServerConfig) -> Result<Self, String> {
+        let url = server
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("servidor MCP '{}' sem URL", server.name))?;
+        let client = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(90))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let mut conn = Self {
+            server_name: server.name.clone(),
+            url: url.to_string(),
+            headers: server.headers.clone(),
+            client,
+            session: None,
+            next_id: 1,
+        };
+        conn.rpc_call(
+            "initialize",
+            json!({
+                "protocolVersion": VERSAO_HTTP,
+                "capabilities": {},
+                "clientInfo": { "name": "agork", "version": "0.1.0" }
+            }),
+        )?;
+        conn.post(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))?;
+        Ok(conn)
+    }
+
+    fn post(&mut self, body: &Value) -> Result<reqwest::blocking::Response, String> {
+        let mut request = self
+            .client
+            .post(&self.url)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", VERSAO_HTTP);
+        for (key, value) in &self.headers {
+            request = request.header(key, value);
+        }
+        if let Some(session) = &self.session {
+            request = request.header("Mcp-Session-Id", session);
+        }
+        let response = request
+            .body(body.to_string())
+            .send()
+            .map_err(|e| format!("erro ao chamar o MCP '{}': {e}", self.server_name))?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "o MCP '{}' respondeu HTTP {}",
+                self.server_name,
+                response.status().as_u16()
+            ));
+        }
+        if let Some(session) = response
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|value| value.to_str().ok())
+        {
+            self.session = Some(session.to_string());
+        }
+        Ok(response)
+    }
+
+    fn rpc_call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let response =
+            self.post(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
+        let sse = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with("text/event-stream"));
+        let mensagem = if sse {
+            // O servidor pode manter o fluxo aberto: para na resposta deste pedido.
+            BufReader::new(response)
+                .lines()
+                .map_while(Result::ok)
+                .filter_map(|line| serde_json::from_str(line.strip_prefix("data:")?.trim()).ok())
+                .find(|value: &Value| value.get("id").and_then(Value::as_u64) == Some(id))
+        } else {
+            response
+                .text()
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        };
+        let mensagem = mensagem
+            .ok_or_else(|| format!("o MCP '{}' não respondeu a '{method}'", self.server_name))?;
+        if let Some(err) = mensagem.get("error") {
+            return Err(format!("erro MCP '{}': {err}", self.server_name));
+        }
+        Ok(mensagem.get("result").cloned().unwrap_or(Value::Null))
+    }
+
+    pub fn list_tools(&mut self) -> Result<Vec<Value>, String> {
+        let result = self.rpc_call("tools/list", json!({}))?;
+        Ok(result
+            .get("tools")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    pub fn call_tool(&mut self, tool_name: &str, arguments: &Value) -> Result<String, String> {
+        let result = self.rpc_call(
+            "tools/call",
+            json!({ "name": tool_name, "arguments": arguments }),
+        )?;
+        let falhou = result.get("isError").and_then(Value::as_bool) == Some(true);
+        let texto = texto_do_resultado(result);
+        if falhou {
+            return Err(texto);
+        }
+        Ok(texto)
+    }
+}
+
+enum Connection {
+    Stdio(StdioMcpConnection),
+    Http(HttpMcpConnection),
+}
+
+impl Connection {
+    fn open(
+        server: &McpServerConfig,
+        working_dir: &Path,
+        extra_env: &BTreeMap<String, String>,
+    ) -> Result<Self, String> {
+        if server.transport == "http" {
+            HttpMcpConnection::connect(server).map(Self::Http)
+        } else {
+            StdioMcpConnection::spawn(server, working_dir, extra_env).map(Self::Stdio)
+        }
+    }
+
+    fn list_tools(&mut self) -> Result<Vec<Value>, String> {
+        match self {
+            Self::Stdio(conn) => conn.list_tools(),
+            Self::Http(conn) => conn.list_tools(),
+        }
+    }
+
+    fn call_tool(&mut self, tool_name: &str, arguments: &Value) -> Result<String, String> {
+        match self {
+            Self::Stdio(conn) => conn.call_tool(tool_name, arguments),
+            Self::Http(conn) => conn.call_tool(tool_name, arguments),
+        }
     }
 }
 
@@ -226,11 +397,12 @@ fn tools_cache() -> &'static Mutex<HashMap<String, Vec<Value>>> {
 
 fn server_cache_key(server: &McpServerConfig, working_dir: &Path) -> String {
     format!(
-        "{}|{}|{:?}|{:?}|{:?}",
+        "{}|{}|{:?}|{:?}|{:?}|{:?}",
         server.name,
         server.transport,
         server.command,
         server.args,
+        server.url,
         working_dir.to_string_lossy()
     )
 }
@@ -238,7 +410,7 @@ fn server_cache_key(server: &McpServerConfig, working_dir: &Path) -> String {
 struct LazyMcpServer {
     config: McpServerConfig,
     cache_key: String,
-    connection: Option<StdioMcpConnection>,
+    connection: Option<Connection>,
 }
 
 struct RegisteredMcpTool {
@@ -272,11 +444,7 @@ impl McpSessionPool {
         };
 
         for server in servers {
-            if server.transport != "stdio" {
-                on_status(format!(
-                    "Aviso: servidor MCP '{}' usa transporte '{}' (HTTP), que não é suportado por provedores de API e será ignorado nesta execução.",
-                    server.name, server.transport
-                ));
+            if server.transport != "stdio" && server.transport != "http" {
                 continue;
             }
             let cache_key = server_cache_key(server, working_dir);
@@ -288,7 +456,7 @@ impl McpSessionPool {
             let (listed, active_conn) = if let Some(cached_tools) = cached {
                 (cached_tools, None)
             } else {
-                let mut conn = match StdioMcpConnection::spawn(server, working_dir, extra_env) {
+                let mut conn = match Connection::open(server, working_dir, extra_env) {
                     Ok(c) => c,
                     Err(err) => {
                         on_status(format!("MCP '{}' falhou ao iniciar: {err}", server.name));
@@ -392,11 +560,7 @@ impl McpSessionPool {
 
         let entry_server = &mut self.servers[server_idx];
         if entry_server.connection.is_none() {
-            match StdioMcpConnection::spawn(
-                &entry_server.config,
-                &self.working_dir,
-                &self.extra_env,
-            ) {
+            match Connection::open(&entry_server.config, &self.working_dir, &self.extra_env) {
                 Ok(conn) => entry_server.connection = Some(conn),
                 Err(err) => {
                     if let Ok(mut map) = tools_cache().lock() {

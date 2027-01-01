@@ -60,7 +60,9 @@ impl AgentRunner for ClaudeCodeRunner {
         request: &RunRequest,
         on_event: &mut dyn FnMut(AgentEvent),
     ) -> Result<RunOutcome, RunError> {
-        let (programa, args) = command_for_agent("claude", &build_args(request), Tool::ClaudeCode)?;
+        let mut args = build_args(request);
+        let _mcp_config = McpConfigFile::mover_para_arquivo(request, &mut args)?;
+        let (programa, args) = command_for_agent("claude", &args, Tool::ClaudeCode)?;
         let mut acumulador = Acumulador::with_working_dir(request.working_dir.clone());
         let env_pairs: Vec<(&str, &str)> = request
             .env_vars
@@ -97,6 +99,46 @@ impl AgentRunner for ClaudeCodeRunner {
             RunError::Protocol("a ferramenta terminou sem o evento final `result`".into())
         })?;
         Ok(outcome)
+    }
+}
+
+/// Arquivo temporário com a configuração MCP, apagado ao fim da execução.
+struct McpConfigFile(std::path::PathBuf);
+
+impl McpConfigFile {
+    /// Cabeçalhos HTTP costumam levar tokens, e a linha de comando é visível a outros
+    /// processos: com cabeçalhos, o `--mcp-config` passa a apontar para um arquivo 0600.
+    fn mover_para_arquivo(
+        request: &RunRequest,
+        args: &mut [String],
+    ) -> Result<Option<Self>, RunError> {
+        if request.mcp_servers.iter().all(|s| s.headers.is_empty()) {
+            return Ok(None);
+        }
+        let Some(valor) = args
+            .iter()
+            .position(|arg| arg == "--mcp-config")
+            .and_then(|posicao| args.get_mut(posicao + 1))
+        else {
+            return Ok(None);
+        };
+        let caminho = std::env::temp_dir().join(format!("agork-mcp-{}.json", uuid::Uuid::new_v4()));
+        let mut opcoes = std::fs::OpenOptions::new();
+        opcoes.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opcoes, 0o600);
+        opcoes
+            .open(&caminho)
+            .and_then(|mut arquivo| std::io::Write::write_all(&mut arquivo, valor.as_bytes()))
+            .map_err(RunError::Spawn)?;
+        *valor = caminho.display().to_string();
+        Ok(Some(Self(caminho)))
+    }
+}
+
+impl Drop for McpConfigFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
