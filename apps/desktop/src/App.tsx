@@ -21,6 +21,7 @@ import { BarraLateral, type ProjectThreadItem } from "./ui/BarraLateral";
 import { Cabecalho, type PainelId } from "./ui/Cabecalho";
 import { ALTURA_BARRA_JANELA, BarraJanela, BotaoReabrirColuna } from "./ui/BarraJanela";
 import { plataforma } from "./ui/plataforma";
+import { reposDaConversa, useRepositorios } from "./ui/repositorios";
 import { lerFixados, ordenarProjetos } from "./ui/projetos-fixados";
 import { SplitWorkspaceView } from "./ui/SplitWorkspaceView";
 import { PainelLateral } from "./ui/PainelLateral";
@@ -469,6 +470,8 @@ export default function App() {
   const [painelAberto, setPainelAberto] = useState<PainelId | null>(null);
   const [maximizado, setMaximizado] = useState(false);
   const [threadSelecionadaId, setThreadSelecionadaId] = useState<string | null>(null);
+  // Repositório que o painel Git deve abrir; `seq` repete o pedido ao clicar de novo.
+  const [repoDoPainel, setRepoDoPainel] = useState<{ path: string; seq: number } | null>(null);
   const [threadsPorProjeto, setThreadsPorProjeto] = useState<Record<string, ProjectThreadItem[]>>({});
   const [mensagensPorProjeto, setMensagensPorProjeto] = useState<Record<string, ChatMessage[]>>({});
   const [threadStatusPorId, setThreadStatusPorId] = useState<Record<string, "running" | "completed">>({});
@@ -983,7 +986,7 @@ export default function App() {
                 );
               }
               if (kind === "git") {
-                return <PainelGit maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} />;
+                return <PainelGit repoAlvo={repoDoPainel} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} />;
               }
               return null;
             }}
@@ -1016,7 +1019,7 @@ export default function App() {
           setApprovalIdPendente(null);
           setTarefasAguardandoLiberacao(false);
         }} />}
-        {painelAberto === "git" && <PainelGit maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} />}
+        {painelAberto === "git" && <PainelGit repoAlvo={repoDoPainel} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} />}
         {painelAberto === "agents" && (
           <PainelAgentes
             runs={execucoesAgentes}
@@ -1472,6 +1475,22 @@ export default function App() {
     return () => { canceled = true; };
   }, [projetoAtual?.root]);
 
+  const repositorios = useRepositorios(
+    projetoAtual,
+    Object.entries(threadStatusPorId).filter(([, status]) => status === "running").map(([id]) => id).join(),
+  );
+  const reposUsados = useMemo(
+    () => reposDaConversa(
+      // Continua valendo com o painel Git aberto a partir da conversa.
+      threadSelecionadaId
+        ? mensagensProjeto.filter((message) => message.id === threadSelecionadaId || message.threadId === threadSelecionadaId)
+        : [],
+      repositorios,
+      projetoAtual?.root ?? "",
+    ),
+    [threadSelecionadaId, mensagensProjeto, repositorios, projetoAtual?.root],
+  );
+
   // Sair de qualquer tela cheia antes de navegar pela coluna lateral.
   const sairDasTelas = () => {
     if (settingsAberto) fecharSettings();
@@ -1554,6 +1573,15 @@ export default function App() {
         );
         return restantes;
       });
+    },
+    repositorios,
+    reposDaConversa: reposUsados,
+    onAbrirRepositorio: (path: string) => {
+      sairDasTelas();
+      setChatOnly(false);
+      setRepoDoPainel((atual) => ({ path, seq: (atual?.seq ?? 0) + 1 }));
+      setPainelAberto("git");
+      setMaximizado(false);
     },
     onAbrirProjeto: (projeto: ProjectInfo) => {
       sairDasTelas();

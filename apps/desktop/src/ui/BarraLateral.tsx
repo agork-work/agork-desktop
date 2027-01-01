@@ -27,6 +27,8 @@ import type { ChatSession } from "./chat-types";
 import type { InboxItem } from "./inbox-types";
 import { ControlesJanela } from "./BarraJanela";
 import { plataforma } from "./plataforma";
+import { BlocoRepositorios } from "./BlocoRepositorios";
+import type { Repositorio } from "./repositorios";
 import { SeletorProjeto, type AvisoDoProjeto } from "./SeletorProjeto";
 import { gravarFixados, lerFixados } from "./projetos-fixados";
 
@@ -80,6 +82,9 @@ interface Props {
   onExcluirChat: (chat: ChatSession) => void;
   onExcluirProjeto: (projeto: ProjectInfo) => void;
   onEditarProjeto?: (projeto: ProjectInfo) => void;
+  repositorios: Repositorio[];
+  reposDaConversa: Set<string>;
+  onAbrirRepositorio: (path: string) => void;
   onConfiguracoes: () => void;
   onMinimizarSidebar?: () => void;
   podeVoltar?: boolean;
@@ -133,6 +138,9 @@ export function BarraLateral({
   onExcluirChat,
   onExcluirProjeto,
   onEditarProjeto,
+  repositorios,
+  reposDaConversa,
+  onAbrirRepositorio,
   onConfiguracoes,
   onMinimizarSidebar,
   podeVoltar = false,
@@ -658,6 +666,10 @@ export function BarraLateral({
             )}
         </Stack>
       </ScrollArea>
+
+      {comSeletor && !inboxAtivo && (
+        <BlocoRepositorios key={projetoAtual?.root} repos={repositorios} daConversa={reposDaConversa} onAbrir={onAbrirRepositorio} />
+      )}
 
       <Group gap={4} wrap="nowrap" pt={6} style={{ flexShrink: 0, borderTop: "1px solid var(--mantine-color-default-border)" }}>
         <NavLink

@@ -12,6 +12,7 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 - Os comandos de branch, commit e push aceitam o repositório escolhido e usam a configuração de Git do projeto.
 
 ### Adicionado
+- A coluna lateral lista os repositórios do projeto com a branch, o PR aberto e o pipeline quebrado de cada um; os alterados na conversa atual aparecem primeiro, destacados, e o clique abre o painel Git no repositório.
 - Novo setup de projetos em três passos: **Projeto** (nome, descrição, ícone e cor), **Conexão** (perfil do Git, transporte e GitHub) e **Contexto** (pastas e repositórios) (#118, #75).
 - Contexto com várias pastas e com repositórios do GitHub: um, vários ou a organização inteira, clonados com progresso e cancelamento (#118).
 - 76 ícones e 20 cores para representar o projeto (#118).
