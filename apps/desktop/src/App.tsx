@@ -1022,7 +1022,7 @@ export default function App() {
                 );
               }
               if (kind === "git") {
-                return <PainelGit repoAlvo={repoDoPainel} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} initialRepo={gitInitialRepo} projectRoot={projetoAtual?.root ?? null} />;
+                return <PainelGit repoAlvo={repoDoPainel} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} initialRepo={gitInitialRepo} />;
               }
               return null;
             }}
@@ -1059,7 +1059,7 @@ export default function App() {
             detail: { prompt: `Vamos trabalhar no ticket ${ticket.key} do Jira: ${ticket.summary}\n${ticket.url}` },
           })), 0);
         } : undefined} />}
-        {painelAberto === "git" && <PainelGit repoAlvo={repoDoPainel} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} initialRepo={gitInitialRepo} projectRoot={projetoAtual?.root ?? null} />}
+        {painelAberto === "git" && <PainelGit repoAlvo={repoDoPainel} maximizado={maximizado} onAlternarMaximizado={alternarMaximizado} onFechar={fecharPainel} initialRepo={gitInitialRepo} />}
         {painelAberto === "agents" && (
           <PainelAgentes
             runs={execucoesAgentes}

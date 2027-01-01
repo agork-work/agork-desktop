@@ -12,6 +12,9 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 - Nas threads, ferramentas seguidas formam um grupo só, fechado, com o resumo. Ficam à vista as edições de arquivo e o que falhou; durante a execução, a linha do grupo mostra a ferramenta atual (#170).
 - No chat principal, cada conversa mostra um botão com o resumo dos PRs (total, abertos e com falha no CI) no lugar de um botão por PR. O clique abre a lista, com os abertos primeiro (#167).
 
+### Removido
+- Botões **Criar PR com IA**, **Criar branch**, **Commit** e **Push** do painel Git: o agente faz isso pela conversa. O painel fica só para consulta (#174).
+
 ### Corrigido
 - Em respostas antigas, a lista de ferramentas aparecia fora do bloco do agente. O `cd pasta &&` não esconde mais o comando, e o detalhe mostra o comando em vez do JSON (#170).
 
@@ -30,8 +33,7 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 - Quando o banco em disco não abre, o app mostra o motivo em um aviso fixo e bloqueia a interface em modo somente leitura para evitar alterações que seriam perdidas ao fechar (#94).
 - Servidores MCP por HTTP agora são sinalizados como não suportados nos provedores de API, sem tentar conectá-los como se estivessem disponíveis (#93).
 - Formulário de novo projeto com uma só rolagem, botões sempre visíveis e fundo igual em todos os temas (#128).
-- Com vários repositórios no projeto, o painel de controle de versão lê branch e histórico do repositório selecionado, não da raiz, e "Criar PR com IA" diz ao agente em qual repositório abrir o PR.
-- Os comandos de branch, commit e push aceitam o repositório escolhido e usam a configuração de Git do projeto.
+- Com vários repositórios no projeto, o painel de controle de versão lê branch e histórico do repositório selecionado, não da raiz.
 
 ### Adicionado
 - Plugin do **Jira Cloud** em Módulos: login pelo navegador, linha **Tickets** na coluna lateral com os abertos atribuídos a você, "Começar conversa" a partir de um ticket, e o servidor MCP do Jira entregue aos agentes.
@@ -43,7 +45,6 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 - Coluna lateral única no lugar da barra de ícones, com atalho `Ctrl/⌘+B` e controles de janela dedicados (#120).
 - Nova crate `agork-cloud` e seção **Conta Agork** em Settings para login por código no `agork-server`, registro de dispositivo, sincronização de skills ao abrir e sob demanda (com backup local em conflitos), gateway de modelos como provedor selecionável (`agork-cloud`) e fila offline de totais de uso (#114, #115, #116, #117).
 - Tela de **Histórico de execuções** no painel de Workflow consumindo `list_workflow_runs` (#108).
-- Botões **Criar branch**, **Commit** e **Push** integrados ao painel Git (#109).
 - Restauração de backup ZIP (`restore_agork_settings`) e inclusão de workflows, conversas e ambientes no backup exportado (#107).
 - Persistência incremental de conversas/mensagens no SQLite (migração v5) com carregamento paginado e deduplicação de diffs por hash sob demanda (#99, #100).
 - Botão explícito **Modo plano** no chat, substituindo a detecção automática por palavras-chave (#102).

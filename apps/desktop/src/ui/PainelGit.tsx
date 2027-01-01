@@ -1,4 +1,3 @@
-import { usePrepararPr } from "./use-preparar-pr";
 import { LinkExterno } from "./LinkExterno";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -8,9 +7,6 @@ import {
   carregarHistoricoRepositorio,
   carregarPainelGitHub,
   carregarStatusDoRepositorio,
-  commitarAlteracoesGit,
-  criarBranchGit,
-  enviarPushGit,
   desconectarGitHubApp,
   listarSubRepositoriosGit,
   statusGitHubApp,
@@ -58,16 +54,14 @@ function formatDateTime(raw: string | null | undefined, language: string): strin
   });
 }
 
-export function PainelGit({ repoAlvo, maximizado: _maximizado, onAlternarMaximizado: _onAlternarMaximizado, onFechar, initialRepo, projectRoot }: {
+export function PainelGit({ repoAlvo, maximizado: _maximizado, onAlternarMaximizado: _onAlternarMaximizado, onFechar, initialRepo }: {
   repoAlvo?: { path: string; seq: number } | null;
   maximizado: boolean;
   onAlternarMaximizado: () => void;
   onFechar: () => void;
   initialRepo?: string | null;
-  projectRoot: string | null;
 }) {
   const t = useT();
-  const prQuality = usePrepararPr();
   const confirmar = useConfirmar();
   const idioma = useLanguage();
   const textoDoErro = useTextoDoErro();
@@ -83,63 +77,6 @@ export function PainelGit({ repoAlvo, maximizado: _maximizado, onAlternarMaximiz
   const [error, setError] = useState<string | null>(null);
   const [githubStatus, setGithubStatus] = useState<GitHubAppStatus | null>(null);
   const [githubModalOpened, setGithubModalOpened] = useState(false);
-  const [gitActionBusy, setGitActionBusy] = useState(false);
-  const [gitActionNotice, setGitActionNotice] = useState<string | null>(null);
-  const [gitActionError, setGitActionError] = useState<string | null>(null);
-
-  const handleCreateBranch = async () => {
-    const name = window.prompt(t("Nome da nova branch em {repo}:", { repo: selectedSubRepo }));
-    if (!name?.trim()) return;
-    setGitActionBusy(true);
-    setGitActionError(null);
-    setGitActionNotice(null);
-    try {
-      const res = await criarBranchGit(name.trim(), selectedSubRepo);
-      setGitActionNotice(res.message || `Branch '${name.trim()}' criada.`);
-      await refreshAll(selectedSubRepo);
-    } catch (e) {
-      setGitActionError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setGitActionBusy(false);
-    }
-  };
-
-  const handleCommit = async () => {
-    const message = window.prompt(t("Mensagem do commit de todas as alterações em {repo}:", { repo: selectedSubRepo }));
-    if (!message?.trim()) return;
-    setGitActionBusy(true);
-    setGitActionError(null);
-    setGitActionNotice(null);
-    try {
-      const res = await commitarAlteracoesGit(message.trim(), selectedSubRepo);
-      setGitActionNotice(res.message || t("Commit criado com sucesso."));
-      await refreshAll(selectedSubRepo);
-    } catch (e) {
-      setGitActionError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setGitActionBusy(false);
-    }
-  };
-
-  const handlePush = async () => {
-    if (!(await confirmar({
-      titulo: t("Enviar branch?"),
-      texto: t("Enviar a branch {branch} do repositório {repo} para o remoto?", { branch: branchAtual, repo: selectedSubRepo }),
-      acao: t("Push"),
-    }))) return;
-    setGitActionBusy(true);
-    setGitActionError(null);
-    setGitActionNotice(null);
-    try {
-      const res = await enviarPushGit(selectedSubRepo);
-      setGitActionNotice(res.message || t("Push enviado para o remoto."));
-      await refreshAll(selectedSubRepo);
-    } catch (e) {
-      setGitActionError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setGitActionBusy(false);
-    }
-  };
 
   const refreshAll = useCallback(async (repoPath?: string) => {
     const targetPath = repoPath ?? selectedSubRepo;
@@ -222,17 +159,6 @@ export function PainelGit({ repoAlvo, maximizado: _maximizado, onAlternarMaximiz
   const lastPushDate = dashboard?.repository.pushedAt ?? history?.commits[0]?.date ?? null;
   const language = dashboard?.repository.language ?? null;
   const tagLabel = dashboard?.repository.latestTag ?? branchAtual;
-
-  const criarPrComIa = async () => {
-    if (!projectRoot) return;
-    const result = await prQuality.preparar(projectRoot, selectedSubRepo);
-    if (result.action === "cancel") return;
-    // Com vários repositórios, o agente precisa saber em qual abrir o PR.
-    const alvo = selectedSubRepo === "." ? "" : ` do repositório na pasta \`${selectedSubRepo}\``;
-    const prompt = `Crie um Pull Request no GitHub para a branch atual \`${branchAtual}\`${alvo} com título claro e resumo objetivo das alterações.`;
-    const pedido = [result.action === "fix" ? "Corrija as verificações que falharam, execute-as novamente e então abra o PR." : "", prompt, result.summary, "Inclua a seção de verificações na descrição do PR, atualizando o resultado se executar novas verificações."].filter(Boolean).join("\n\n");
-    window.dispatchEvent(new CustomEvent("agork:chat-prefill", { detail: { prompt: pedido } }));
-  };
 
   return (
     <Stack h="100%" gap={0} style={{ minHeight: 0, background: "var(--mantine-color-body)" }}>
@@ -333,60 +259,33 @@ export function PainelGit({ repoAlvo, maximizado: _maximizado, onAlternarMaximiz
           </Tooltip>
         </Box>
 
-        {/* Card grande de PR */}
-        <Paper p="sm" radius="md" withBorder mt="sm" style={{ background: "var(--mantine-color-default)" }}>
-          {currentBranchPr ? (
-            <Stack gap={6}>
-              <Group justify="space-between" wrap="nowrap">
+        {/* PR da branch atual. Criar branch, commit, push e PR é com o agente, pela conversa. */}
+        {dashboard && (currentBranchPr || !dashboard.errors?.length) && (
+          <Paper p="sm" radius="md" withBorder mt="sm" style={{ background: "var(--mantine-color-default)" }}>
+            {currentBranchPr ? (
+              <Stack gap={6}>
+                <Group justify="space-between" wrap="nowrap">
+                  <Group gap={6} wrap="nowrap" miw={0}>
+                    <IconGitPullRequest size={16} color="var(--mantine-color-green-6)" />
+                    <Text size="sm" fw={600} truncate="end">{t("PR #{number} aberto", { number: currentBranchPr.number })}</Text>
+                  </Group>
+                  <LinkExterno url={currentBranchPr.url} ariaLabel={t("Abrir PR no GitHub")}>
+                    <IconExternalLink size={14} />
+                  </LinkExterno>
+                </Group>
+                <Text size="xs" c="dimmed" lineClamp={2}>{currentBranchPr.title}</Text>
+              </Stack>
+            ) : (
+              <Stack gap={2}>
                 <Group gap={6} wrap="nowrap" miw={0}>
-                  <IconGitPullRequest size={16} color="var(--mantine-color-green-6)" />
-                  <Text size="sm" fw={600} truncate="end">{t("PR #{number} aberto", { number: currentBranchPr.number })}</Text>
+                  <IconGitBranch size={15} color="var(--mantine-color-blue-6)" style={{ flexShrink: 0 }} />
+                  <Text size="sm" fw={600} truncate="end">{branchAtual}</Text>
                 </Group>
-                <LinkExterno url={currentBranchPr.url} ariaLabel={t("Abrir PR no GitHub")}>
-                  <IconExternalLink size={14} />
-                </LinkExterno>
-              </Group>
-              <Text size="xs" c="dimmed" lineClamp={2}>{currentBranchPr.title}</Text>
-            </Stack>
-          ) : (
-            <Stack gap={8}>
-              <Box>
-                <Group gap={6} mb={2}>
-                  <IconGitBranch size={15} color="var(--mantine-color-blue-6)" />
-                  <Text size="sm" fw={600}>{t("Pronto para PR")}</Text>
-                </Group>
-                <Text size="xs" c="dimmed">
-                  {t("Essa branch ainda não tem PR, crie um PR com IA")}
-                </Text>
-              </Box>
-              <Button size="xs" radius="md" leftSection={<IconGitPullRequest size={14} />} loading={!!prQuality.progress} onClick={() => void criarPrComIa()}>
-                {prQuality.progress ? t("Verificando · {done} de {total}", prQuality.progress) : t("Criar PR com IA")}
-              </Button>
-            </Stack>
-          )}
-          <Divider my="xs" />
-          <Group gap={6} wrap="wrap">
-            <Button size="compact-xs" variant="light" loading={gitActionBusy} onClick={() => void handleCreateBranch()}>
-              {t("Criar branch")}
-            </Button>
-            <Button size="compact-xs" variant="light" loading={gitActionBusy} onClick={() => void handleCommit()}>
-              {t("Commit")}
-            </Button>
-            <Button size="compact-xs" variant="light" loading={gitActionBusy} onClick={() => void handlePush()}>
-              {t("Push")}
-            </Button>
-          </Group>
-          {gitActionNotice && (
-            <Alert mt="xs" color="green" variant="light" withCloseButton onClose={() => setGitActionNotice(null)}>
-              {gitActionNotice}
-            </Alert>
-          )}
-          {gitActionError && (
-            <Alert mt="xs" color="red" variant="light" withCloseButton onClose={() => setGitActionError(null)}>
-              {gitActionError}
-            </Alert>
-          )}
-        </Paper>
+                <Text size="xs" c="dimmed">{t("Sem PR aberto para esta branch")}</Text>
+              </Stack>
+            )}
+          </Paper>
+        )}
       </Box>
 
       <Divider />
@@ -581,7 +480,6 @@ export function PainelGit({ repoAlvo, maximizado: _maximizado, onAlternarMaximiz
           </Group>
         </Group>
       )}
-      {prQuality.dialog}
       <GitHubConnectModal
         opened={githubModalOpened}
         onClose={() => setGithubModalOpened(false)}

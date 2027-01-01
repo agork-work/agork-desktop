@@ -850,13 +850,6 @@ pub struct GitRepositoryStatusDto {
     pub changes: Vec<GitChangeDto>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GitActionResultDto {
-    pub message: String,
-    pub status: GitRepositoryStatusDto,
-}
-
 #[allow(dead_code)]
 fn carregar_painel_github(root: &Path) -> Result<GitHubDashboardDto, ErroApp> {
     let git = find_executable("git", Tool::Codex)
