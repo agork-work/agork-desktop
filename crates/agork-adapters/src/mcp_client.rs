@@ -447,13 +447,6 @@ impl McpSessionPool {
             if server.transport != "stdio" && server.transport != "http" {
                 continue;
             }
-            if server.transport == "http" {
-                on_status(format!(
-                    "MCP '{}' não é suportado pelo provedor de API (transporte HTTP)",
-                    server.name
-                ));
-                continue;
-            }
             let cache_key = server_cache_key(server, working_dir);
             let cached = tools_cache()
                 .lock()
