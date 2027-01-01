@@ -7,7 +7,6 @@ import {
   IconArrowRight,
   IconCircleCheck,
   IconDots,
-  IconCode,
   IconInbox,
   IconMessage,
   IconTicket,
@@ -19,8 +18,6 @@ import {
   IconSearch,
   IconPuzzle,
   IconSettings,
-  IconShield,
-  IconShieldCheck,
   IconShieldX,
   IconTrash,
 } from "@tabler/icons-react";
@@ -34,11 +31,9 @@ import { IconeEstadoThread, rotuloEstadoThread } from "./EstadoThreadBarra";
 import type { InboxItem } from "./inbox-types";
 import { ControlesJanela } from "./BarraJanela";
 import { plataforma } from "./plataforma";
-import { BlocoRepositorios } from "./BlocoRepositorios";
-import type { Repositorio } from "./repositorios";
 import { SeletorProjeto, type AvisoDoProjeto } from "./SeletorProjeto";
 import { gravarFixados, lerFixados } from "./projetos-fixados";
-import { estadoDoGate, seloDaThread, type ResumoGate } from "./estado-quality-gate";
+import { seloDaThread, type ResumoGate } from "./estado-quality-gate";
 import { qualityCheckName } from "./quality-output";
 
 export interface ProjectThreadItem {
@@ -47,14 +42,6 @@ export interface ProjectThreadItem {
   status?: "running" | "in_progress" | "done" | "completed";
   estado?: EstadoThread;
   motivo?: string;
-}
-
-function UnstyledRepository({ name, branch, label, icon, onClick }: {
-  name: string; branch: string | null; label: string; icon: React.ReactNode; onClick: () => void;
-}) {
-  return <UnstyledButton onClick={onClick} aria-label={`${name} · ${branch ?? "—"} · ${label}`}>
-    <Group gap={6} wrap="nowrap">{icon}<Text size="xs" truncate>{name}{branch ? ` · ${branch}` : ""}</Text></Group>
-  </UnstyledButton>;
 }
 
 interface Props {
@@ -106,9 +93,6 @@ interface Props {
   onExcluirChat: (chat: ChatSession) => void;
   onExcluirProjeto: (projeto: ProjectInfo) => void;
   onEditarProjeto?: (projeto: ProjectInfo) => void;
-  repositorios: Repositorio[];
-  reposDaConversa: Set<string>;
-  onAbrirRepositorio: (path: string) => void;
   /** Tickets abertos no Jira; `null` quando o plugin não está conectado. */
   tickets: number | null;
   onAbrirTickets: () => void;
@@ -131,7 +115,6 @@ export function BarraLateral({
   threadsPorProjeto,
   threadStatusPorId,
   qualityResults,
-  onOpenQuality,
   threadSelecionadaId,
   showCompletedThreads = false,
   busca,
@@ -171,9 +154,6 @@ export function BarraLateral({
   onExcluirChat,
   onExcluirProjeto,
   onEditarProjeto,
-  repositorios,
-  reposDaConversa,
-  onAbrirRepositorio,
   tickets,
   onAbrirTickets,
   onConfiguracoes,
@@ -231,7 +211,7 @@ export function BarraLateral({
     if (item.status === "pending" && item.projectRoot) avisos[item.projectRoot] = "atencao";
   }
   // O seletor vale no modo código; na lista de skills não há projeto a escolher.
-  const comSeletor = !modoChatAtivo && !skillsAtivo;
+  const comSeletor = !skillsAtivo;
   const threadsDoProjeto = (projetoAtual ? threadsPorProjeto[projetoAtual.root] ?? [] : [])
     .filter((thread) => showCompletedThreads || thread.status !== "done")
     .filter((thread) => !termo || thread.title.toLowerCase().includes(termo));
@@ -244,18 +224,6 @@ export function BarraLateral({
       return [id, { state, check: check ? qualityCheckName(check.kind) : null }];
     }));
   }, [qualityResults]);
-  const qualityRepos = useMemo(() => {
-    if (!projetoAtual) return [];
-    const repos = new Map<string, ResumoGate>();
-    for (const g of [...qualityResults].filter((g) => g.trigger !== "fix").sort((a, b) => b.startedAt - a.startedAt)) {
-      const inside = g.repoPath === projetoAtual.root || g.repoPath.startsWith(projetoAtual.root.replace(/[\\/]$/, "") + "/")
-        || g.repoPath.startsWith(projetoAtual.root.replace(/[\\/]$/, "") + "\\");
-      const existing = repos.get(g.repoPath);
-      if (g.projectRoot === projetoAtual.root && inside && !/[\\/]\.agork[\\/]/.test(g.repoPath)
-        && (!existing || (existing.branch !== existing.currentBranch && g.branch === g.currentBranch))) repos.set(g.repoPath, g);
-    }
-    return [...repos.values()];
-  }, [qualityResults, projetoAtual]);
 
   return (
     <Stack h="100%" gap="sm">
@@ -319,18 +287,6 @@ export function BarraLateral({
         ))}
       </Stack>
 
-      <SegmentedControl
-        fullWidth
-        size="xs"
-        style={{ flexShrink: 0 }}
-        aria-label={t("Modo de trabalho")}
-        value={emOutraTela ? "" : modoChatAtivo ? "chat" : "code"}
-        onChange={(valor) => onMudarModo(valor === "chat")}
-        data={[
-          { value: "chat", label: <Group gap={6} justify="center" wrap="nowrap"><IconMessage size={14} />{t("Chat")}</Group> },
-          { value: "code", label: <Group gap={6} justify="center" wrap="nowrap"><IconCode size={14} />{t("Código")}</Group> },
-        ]}
-      />
 
       {comSeletor && !inboxAtivo && (() => {
         const pendentes = inboxItems.filter((item) => item.status === "pending");
@@ -396,6 +352,8 @@ export function BarraLateral({
             <SeletorProjeto
               projetos={projetos}
               projetoAtual={projetoAtual}
+              modoChatAtivo={modoChatAtivo}
+              onEscolherChat={() => onMudarModo(true)}
               fixados={pinnedRoots}
               avisos={avisos}
               onSelecionar={onAbrirProjeto}
@@ -452,7 +410,7 @@ export function BarraLateral({
               </Stack>
             );
           })()}
-          {!inboxAtivo && (!comSeletor || projetos.length === 0) && (
+          {!inboxAtivo && (!comSeletor || modoChatAtivo || projetos.length === 0) && (
             <Tooltip label={t(skillsAtivo ? "Nova skill" : modoChatAtivo ? "Novo chat" : "Novo projeto")} position="right">
               <NavLink
                 className="sidebar-list-item"
@@ -647,19 +605,6 @@ export function BarraLateral({
                       active={!emOutraTela && !threadSelecionadaId && reportArtifactProjectRoot !== projetoAtual.root}
                       onClick={() => onAbrirProjeto(projetoAtual)}
                     />
-                    {qualityRepos.length > 0 && <Stack gap={2} px={8}>
-                      <Text size="xs" fw={600} c="dimmed">{t("Repositórios")}</Text>
-                      {qualityRepos.map((repo) => {
-                        const state = repo.branch === repo.currentBranch ? estadoDoGate(repo) : "nao_verificado";
-                        const label = state === "passou" ? t("Verificação passou") : state === "falhou" ? t("Falhou na verificação")
-                          : state === "desatualizado" ? t("Desatualizado") : state === "verificando" ? t("Verificando o código") : t("Não verificado");
-                        const Icon = state === "passou" ? IconShieldCheck : state === "falhou" ? IconShieldX : IconShield;
-                        return <Tooltip key={repo.repoPath} label={label}><UnstyledRepository
-                          name={repo.repoPath.split(/[\\/]/).filter(Boolean).at(-1) ?? repo.repoPath}
-                          branch={repo.currentBranch} label={label} icon={<Icon size={15} color={state === "falhou" ? "var(--mantine-color-red-6)" : state === "passou" ? "var(--mantine-color-green-6)" : "var(--mantine-color-dimmed)"} />}
-                          onClick={() => onOpenQuality(repo.id)} /></Tooltip>;
-                      })}
-                    </Stack>}
                     <Text size="xs" fw={600} c="dimmed" px={8} pt={8}>{t("Conversas")}</Text>
                     {threadsDoProjeto.length === 0 && (
                       <Text size="xs" c="dimmed" px={8}>{t("Nenhuma conversa ainda")}</Text>
@@ -772,10 +717,6 @@ export function BarraLateral({
           label="Tickets"
           onClick={onAbrirTickets}
         />
-      )}
-
-      {comSeletor && !inboxAtivo && (
-        <BlocoRepositorios key={projetoAtual?.root} repos={repositorios} daConversa={reposDaConversa} onAbrir={onAbrirRepositorio} />
       )}
 
       <Group gap={4} wrap="nowrap" pt={6} style={{ flexShrink: 0, borderTop: "1px solid var(--mantine-color-default-border)" }}>

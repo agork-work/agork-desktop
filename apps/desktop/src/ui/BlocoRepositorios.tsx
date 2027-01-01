@@ -1,15 +1,24 @@
 import { useState } from "react";
 import { Box, Group, ScrollArea, Stack, Text, Tooltip, UnstyledButton } from "@mantine/core";
-import { IconGitBranch, IconGitPullRequest, IconX } from "@tabler/icons-react";
+import { IconGitBranch, IconGitPullRequest, IconShield, IconShieldCheck, IconShieldX, IconX } from "@tabler/icons-react";
 import { useT } from "./i18n";
 import { ordenarRepositorios, type Repositorio } from "./repositorios";
 
 const VISIVEIS = 4;
 
-export function BlocoRepositorios({ repos, daConversa, onAbrir }: {
+/** Verificação do Quality Gate de um repositório, quando há uma. */
+export interface VerificacaoDoRepo {
+  gateId: string;
+  state: "passou" | "falhou" | "desatualizado" | "verificando" | "nao_verificado";
+  label: string;
+}
+
+export function BlocoRepositorios({ repos, daConversa, onAbrir, verificacoes = {}, onVerificar }: {
   repos: Repositorio[];
   daConversa: Set<string>;
   onAbrir: (path: string) => void;
+  verificacoes?: Record<string, VerificacaoDoRepo>;
+  onVerificar?: (gateId: string) => void;
 }) {
   const t = useT();
   const [todos, setTodos] = useState(false);
@@ -47,6 +56,26 @@ export function BlocoRepositorios({ repos, daConversa, onAbrir }: {
                   {repo.branch && <IconGitBranch size={11} style={{ flexShrink: 0 }} />}
                   <Text size="xs" truncate="end">{repo.branch}</Text>
                 </Group>
+                {verificacoes[repo.path] && onVerificar && (() => {
+                  const verificacao = verificacoes[repo.path];
+                  const Icone = verificacao.state === "passou" ? IconShieldCheck : verificacao.state === "falhou" ? IconShieldX : IconShield;
+                  const cor = verificacao.state === "falhou" ? "red" : verificacao.state === "passou" ? "green" : "dimmed";
+                  return (
+                    <Tooltip label={verificacao.label} withinPortal>
+                      <Box
+                        component="span"
+                        role="button"
+                        tabIndex={0}
+                        aria-label={verificacao.label}
+                        c={cor}
+                        style={{ display: "flex", flexShrink: 0 }}
+                        onClick={(event) => { event.stopPropagation(); onVerificar(verificacao.gateId); }}
+                      >
+                        <Icone size={14} />
+                      </Box>
+                    </Tooltip>
+                  );
+                })()}
                 {repo.pipelineBroken && (
                   <Tooltip label={t("Pipeline quebrado")} withinPortal>
                     <Box component="span" role="img" aria-label={t("Pipeline quebrado")} c="red" style={{ display: "flex" }}>

@@ -1,13 +1,17 @@
 import { LinkExterno } from "./LinkExterno";
-import { useEffect, useState } from "react";
-import { ActionIcon, Badge, Box, Button, Group, Menu, Text, Tooltip } from "@mantine/core";
+import { useEffect, useMemo, useState } from "react";
+import { ActionIcon, Badge, Box, Button, Group, Menu, Popover, Text, Tooltip } from "@mantine/core";
 import { spotlight } from "@mantine/spotlight";
+import { BlocoRepositorios, type VerificacaoDoRepo } from "./BlocoRepositorios";
+import type { Repositorio } from "./repositorios";
+import { estadoDoGate, type ResumoGate } from "./estado-quality-gate";
 import {
   IconArrowLeft,
   IconArrowRight,
   IconCheck,
   IconChevronDown,
   IconGitBranch,
+  IconGitPullRequest,
   IconKey,
   IconLayoutSidebarLeftCollapse,
   IconLayoutSidebarLeftExpand,
@@ -52,6 +56,11 @@ interface Props {
   branchAtual?: string | null;
   projetos: ProjectInfo[];
   modoChatAtivo: boolean;
+  repositorios: Repositorio[];
+  reposDaConversa: Set<string>;
+  onAbrirRepositorio: (path: string) => void;
+  qualityResults: ResumoGate[];
+  onOpenQuality: (gateId: string) => void;
   onAbrirProjeto: (projeto: ProjectInfo) => void;
   painelAberto: PainelId | null;
   onAlternarPainel: (painel: PainelId) => void;
@@ -77,6 +86,11 @@ export function Cabecalho({
   branchAtual = null,
   projetos: _projetos,
   modoChatAtivo,
+  repositorios,
+  reposDaConversa,
+  onAbrirRepositorio,
+  qualityResults,
+  onOpenQuality,
   onAbrirProjeto: _onAbrirProjeto,
   painelAberto,
   onAlternarPainel,
@@ -87,6 +101,29 @@ export function Cabecalho({
   activeAgentCount: _activeAgentCount = 0,
 }: Props) {
   const t = useT();
+  // Um repositório com verificação do Quality Gate no projeto atual; o botão abre o gate dele.
+  const verificacoesPorRepo = useMemo(() => {
+    const porRepo: Record<string, VerificacaoDoRepo> = {};
+    if (!projetoAtual) return porRepo;
+    const rotulos = {
+      passou: "Verificação passou", falhou: "Falhou na verificação", desatualizado: "Desatualizado",
+      verificando: "Verificando o código", nao_verificado: "Não verificado",
+    } as const;
+    const repos = new Map<string, ResumoGate>();
+    for (const g of [...qualityResults].filter((g) => g.trigger !== "fix").sort((a, b) => b.startedAt - a.startedAt)) {
+      const raiz = projetoAtual.root.replace(/[\\/]$/, "");
+      const dentro = g.repoPath === projetoAtual.root || g.repoPath.startsWith(raiz + "/") || g.repoPath.startsWith(raiz + "\\");
+      const existente = repos.get(g.repoPath);
+      if (g.projectRoot === projetoAtual.root && dentro && !/[\\/]\.agork[\\/]/.test(g.repoPath)
+        && (!existente || (existente.branch !== existente.currentBranch && g.branch === g.currentBranch))) repos.set(g.repoPath, g);
+    }
+    for (const [caminho, g] of repos) {
+      const selo = g.branch === g.currentBranch ? estadoDoGate(g) : "nao_verificado";
+      const state: keyof typeof rotulos = selo in rotulos ? (selo as keyof typeof rotulos) : "nao_verificado";
+      porRepo[caminho] = { gateId: g.id, state, label: t(rotulos[state]) };
+    }
+    return porRepo;
+  }, [qualityResults, projetoAtual]);
   const [envConfig, setEnvConfig] = useState<ProjectEnvironments>({ activeId: null, environments: [] });
   const [vStatus, setVStatus] = useState<VaultStatus>("uninitialized");
   const [legacyVaultStatus, setLegacyVaultStatus] = useState<VaultStatus>("uninitialized");
@@ -253,6 +290,32 @@ export function Cabecalho({
         )}
         {!modoChatAtivo && (
           <>
+            {projetoAtual && repositorios.length > 0 && (
+              <Popover position="bottom-end" shadow="md" withinPortal width={340}>
+                <Popover.Target>
+                  <Button
+                    variant="default"
+                    color="gray"
+                    size="compact-xs"
+                    radius="xl"
+                    leftSection={<IconGitPullRequest size={13} stroke={1.8} />}
+                    aria-label={t("Repositórios e pull requests")}
+                  >
+                    {repositorios.length}
+                  </Button>
+                </Popover.Target>
+                <Popover.Dropdown p="xs">
+                  <BlocoRepositorios
+                    key={projetoAtual.root}
+                    repos={repositorios}
+                    daConversa={reposDaConversa}
+                    onAbrir={onAbrirRepositorio}
+                    verificacoes={verificacoesPorRepo}
+                    onVerificar={onOpenQuality}
+                  />
+                </Popover.Dropdown>
+              </Popover>
+            )}
             {projetoAtual && branchAtual && (
               <Tooltip label={painelAberto === "git" ? t("Fechar controle de versão") : t("Abrir controle de versão")} position="bottom">
                 <Button
