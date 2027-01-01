@@ -620,4 +620,3 @@ fn sanitize_tool_name(
     }
     base
 }
-
