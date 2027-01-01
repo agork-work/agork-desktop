@@ -364,25 +364,14 @@ pub fn current_project(state: State<'_, AppState>) -> Result<Option<ProjectInfoD
 /// Projetos recentes que ainda existem no disco, do mais recente para o mais antigo.
 #[tauri::command]
 pub async fn list_projects(state: State<'_, AppState>) -> Result<Vec<ProjectInfoDto>, ErroApp> {
-    let (google_drive_enabled, recentes) = {
+    let recentes = {
         let store = bloquear(&state.store)?;
-        let google_drive_enabled = store
-            .setting("plugins.google_drive.enabled")
-            .map_err(erro_interno)?
-            .is_some_and(|value| value == "true");
-        let recentes = ler_recentes(&store)?;
-        (google_drive_enabled, recentes)
+        ler_recentes(&store)?
     };
     tauri::async_runtime::spawn_blocking(move || {
         recentes
             .into_iter()
-            .filter(|item| {
-                if item.kind == "google-drive" {
-                    google_drive_enabled
-                } else {
-                    Path::new(&item.root).is_dir()
-                }
-            })
+            .filter(|item| Path::new(&item.root).is_dir())
             .collect()
     })
     .await
