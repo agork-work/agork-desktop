@@ -21,7 +21,7 @@ permissions:
 jobs:
   version:
     name: Definir versão e tag
-    runs-on: [self-hosted, agork]
+    runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
@@ -102,7 +102,7 @@ jobs:
     name: Linux x86_64 (.deb, .rpm e AppImage)
     needs: version
     if: needs.version.outputs.should_release == 'true'
-    runs-on: [self-hosted, agork]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - name: Dependências de sistema (WebKitGTK e empacotamento)
@@ -188,7 +188,7 @@ jobs:
     name: Publicar release
     needs: [version, macos-arm64, linux-x86_64, windows-x86_64]
     if: always() && needs.version.outputs.should_release == 'true' && needs.linux-x86_64.result == 'success' && needs.macos-arm64.result == 'success' && needs.windows-x86_64.result == 'success'
-    runs-on: [self-hosted, agork]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
