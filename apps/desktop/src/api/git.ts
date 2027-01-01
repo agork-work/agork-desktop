@@ -165,11 +165,6 @@ export interface GitRepositoryStatus {
   changes: GitChange[];
 }
 
-export interface GitActionResult {
-  message: string;
-  status: GitRepositoryStatus;
-}
-
 export const statusDependenciasGit = () => invoke<GitDependencyStatus[]>("git_dependency_statuses");
 export const lerConfiguracaoGit = () => invoke<GitAuthConfig>("git_auth_config");
 export const salvarConfiguracaoGit = (config: GitAuthConfig) =>
@@ -220,8 +215,3 @@ export const carregarStatusDoRepositorio = (repo?: string) =>
   invoke<GitRepositoryStatus>("git_repository_status", { repoPath: repoPath(repo) });
 export const carregarHistoricoRepositorio = (repo?: string) =>
   invoke<GitHistory>("git_repository_history", { repoPath: repoPath(repo) });
-export const criarBranchGit = (name: string, repo?: string) =>
-  invoke<GitActionResult>("git_create_branch", { name, repoPath: repoPath(repo) });
-export const commitarAlteracoesGit = (message: string, repo?: string) =>
-  invoke<GitActionResult>("git_commit_changes", { message, repoPath: repoPath(repo) });
-export const enviarPushGit = (repo?: string) => invoke<GitActionResult>("git_push", { repoPath: repoPath(repo) });
