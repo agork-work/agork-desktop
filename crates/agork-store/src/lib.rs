@@ -4,6 +4,7 @@
 //! A validação (agente completo, workflow válido) continua no domínio, não no banco.
 
 mod agents;
+mod artifacts;
 mod error;
 mod messages;
 mod quality;
@@ -15,6 +16,7 @@ mod store;
 mod vault;
 mod workflows;
 
+pub use artifacts::{ArtifactRecord, ArtifactScheduleRecord, ArtifactVersionRecord};
 pub use error::{StoreError, StoreResult};
 pub use messages::{ConversationRecord, MessageDiffContent, MessageDiffMeta, MessageRecord};
 pub use quality::{

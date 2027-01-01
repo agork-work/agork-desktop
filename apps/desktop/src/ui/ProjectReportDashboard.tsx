@@ -79,7 +79,7 @@ export function ProjectReportDashboard({ project, threads, messages = [], qualit
             </ThemeIcon>
             <Box>
               <Text size="lg" fw={700}>
-                Report Artifact — {project.appearance?.displayName || project.name}
+                Project report — {project.appearance?.displayName || project.name}
               </Text>
               <Text size="xs" c="dimmed">
                 {t("Relatório consolidado somente leitura do projeto")} ({project.root})

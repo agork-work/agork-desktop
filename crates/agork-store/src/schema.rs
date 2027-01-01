@@ -136,6 +136,51 @@ const MIGRACOES: &[&str] = &[
         PRIMARY KEY(origin_run_id, attempt, path)
     );
     ",
+    // Versão 9: Artifacts HTML por projeto, versões e agendamentos (#181).
+    "
+    CREATE TABLE artifacts (
+        id              TEXT PRIMARY KEY NOT NULL,
+        project_root    TEXT NOT NULL,
+        kind            TEXT NOT NULL DEFAULT 'user',
+        title           TEXT NOT NULL,
+        description     TEXT NOT NULL DEFAULT '',
+        current_version INTEGER NOT NULL DEFAULT 1,
+        theme_mode      TEXT NOT NULL DEFAULT 'app',
+        instructions    TEXT NOT NULL DEFAULT '',
+        agent_id        TEXT,
+        thread_id       TEXT,
+        created_at      INTEGER NOT NULL,
+        updated_at      INTEGER NOT NULL,
+        deleted_at      INTEGER
+    );
+    CREATE INDEX idx_artifacts_project ON artifacts(project_root, deleted_at, updated_at DESC);
+
+    CREATE TABLE artifact_versions (
+        artifact_id  TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+        version      INTEGER NOT NULL,
+        content_hash TEXT NOT NULL,
+        size         INTEGER NOT NULL DEFAULT 0,
+        source       TEXT NOT NULL,
+        run_id       TEXT,
+        created_at   INTEGER NOT NULL,
+        PRIMARY KEY (artifact_id, version)
+    );
+
+    CREATE TABLE artifact_schedules (
+        artifact_id  TEXT PRIMARY KEY NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+        enabled      INTEGER NOT NULL DEFAULT 0,
+        frequency    TEXT NOT NULL,
+        time         TEXT NOT NULL,
+        weekdays     TEXT NOT NULL DEFAULT '[]',
+        day_of_month INTEGER,
+        timezone     TEXT NOT NULL DEFAULT 'UTC',
+        next_run_at  INTEGER,
+        last_run_at  INTEGER,
+        last_status  TEXT,
+        last_error   TEXT,
+        failures     INTEGER NOT NULL DEFAULT 0
+    );
+    ",
 ];
 
 /// Aplica as migrações que ainda não foram aplicadas neste banco.
