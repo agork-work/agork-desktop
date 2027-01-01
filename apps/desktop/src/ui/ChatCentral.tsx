@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type Dispatch, type SetStateAction } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type Dispatch, type SetStateAction } from "react";
 import {
   ActionIcon,
   Alert,
@@ -91,6 +91,7 @@ import { detectarDevChecks, executarDevChecks, type TaskWorktreeInfo } from "../
 import { getProjectEnvironments, setActiveEnvironment, type ProjectEnvironments } from "../api/vault";
 import type { ReactNode } from "react";
 import { avatarGuardavel, type ChatMessage } from "./chat-types";
+import { getChatMessages, initializeChatMessages, subscribeChatMessages } from "./chat-message-store";
 
 interface Props {
   projetoAtual: ProjectInfo | null;
@@ -105,6 +106,7 @@ interface Props {
   threadViewId?: string | null;
   externalRunning?: boolean;
   extraContext?: string;
+  messageStoreKey?: string | null;
   messages: ChatMessage[];
   setMessages: Dispatch<SetStateAction<ChatMessage[]>>;
   tasks?: WorkflowTask[];
@@ -683,7 +685,30 @@ interface AtividadeThreadSnapshot {
 
 const atividadePorThread = new Map<string, AtividadeThreadSnapshot>();
 
-export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOriginMessages, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, tasks = [], keepToolActivityInChat = true, splitAberto = false, onAlternarSplit, branchAtual = null, onAbrirGit, sidebarAberta = true, onExpandirSidebar, maximizado = false, onAlternarMaximizado, onFechar }: Props) {
+const MemoizedMessageRow = memo(function MemoizedMessageRow({ children }: {
+  children: ReactNode;
+  message: ChatMessage;
+  threadTail: ChatMessage | undefined;
+  revision: object;
+}) {
+  return <>{children}</>;
+}, (previous, next) => previous.message === next.message
+  && previous.threadTail === next.threadTail
+  && previous.revision === next.revision);
+
+export const ChatCentral = memo(function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOriginMessages, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messageStoreKey = null, messages: initialMessages, setMessages: setMessagesProp, tasks = [], keepToolActivityInChat = true, splitAberto = false, onAlternarSplit, branchAtual = null, onAbrirGit, sidebarAberta = true, onExpandirSidebar, maximizado = false, onAlternarMaximizado, onFechar }: Props) {
+  if (messageStoreKey) initializeChatMessages(messageStoreKey, initialMessages);
+  const subscribe = useCallback((listener: () => void) => messageStoreKey ? subscribeChatMessages(messageStoreKey, listener) : () => {}, [messageStoreKey]);
+  const getSnapshot = useCallback(() => messageStoreKey ? getChatMessages(messageStoreKey) : initialMessages, [messageStoreKey, initialMessages]);
+  const storedMessages = useSyncExternalStore(
+    subscribe,
+    getSnapshot,
+    getSnapshot,
+  );
+  const messages = threadViewId
+    ? storedMessages.filter((message) => message.id === threadViewId || message.threadId === threadViewId)
+    : storedMessages;
+  const setMessages = setMessagesProp;
   const t = useT();
   const confirmar = useConfirmar();
   const idioma = useLanguage();
@@ -1188,6 +1213,10 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
   const imagensRecentes = useMemo(
     () => [...messages].reverse().flatMap((message) => message.images?.filter((image) => image.root === "chat" || image.root === "attachment" || image.root === projetoAtual?.root).map((image) => ({ ...image, threadId: message.threadId ?? message.id })) ?? []),
     [messages, projetoAtual?.root],
+  );
+  const messageRowRevision = useMemo(
+    () => ({ agents, projectRoot: projetoAtual?.root, idioma, keepToolActivityInChat, running, threadAbertaId, selectedAgentId }),
+    [agents, projetoAtual?.root, idioma, keepToolActivityInChat, running, threadAbertaId, selectedAgentId],
   );
   // Imagens de avatar não ficam na mensagem (ver avatarGuardavel): vêm do perfil ou do agente.
   const agenteDaMensagem = (message: ChatMessage) =>
@@ -3308,6 +3337,12 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                 </Tooltip>
               );
               return (
+              <MemoizedMessageRow
+                key={message.id ?? index}
+                message={message}
+                threadTail={thread.messages.at(-1)}
+                revision={messageRowRevision}
+              >
               <Paper component="blockquote" key={index} id={`chat-msg-${message.id ?? index}`} className={`chat-message chat-message--${message.role}`}>
                 <Box className="chat-message__body">
                   <Group className="chat-message__row" align="flex-start" gap={8} wrap="nowrap" w="100%">
@@ -3566,6 +3601,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                 </Group>}
                 </Box>
               </Paper>
+              </MemoizedMessageRow>
               );
                   })}
                 </>
@@ -4060,4 +4096,4 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
       />
     </Box>
   );
-}
+});
