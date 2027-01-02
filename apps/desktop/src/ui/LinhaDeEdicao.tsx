@@ -49,8 +49,6 @@ export function LinhaDeEdicao({ edits, tools, projectRoot, onCommentLine }: {
       {failed ? <IconX size={14} color="var(--mantine-color-red-6)" aria-label={t("Falhou")} /> : !running && <IconCheck size={14} color="var(--mantine-color-teal-6)" aria-label={t("Concluída")} />}
       {patchAvailable && (open ? <IconChevronDown size={14} aria-hidden="true" /> : <IconChevronRight size={14} aria-hidden="true" />)}
     </Box>
-    {tools.some(tool => tool.callId.startsWith("command-change:")) && <Text size="xs" c="dimmed">{t("Alterado por comandos")}</Text>}
-    {edits.some(item => item.redacted) && <Text size="xs" c="dimmed">{t("Valores ocultos. A reversão automática está indisponível.")}</Text>}
     {open && patchAvailable && <Box mt={4}>
       {edits.some(item => item.fullPatch) && <Text size="xs" c="dimmed">{t("Ver a mudança completa do arquivo")}</Text>}
       {viewers(true)}
