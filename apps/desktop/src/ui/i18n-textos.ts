@@ -1872,6 +1872,8 @@ for (const [pt, en, es] of threadTexts) {
 
 // Artifacts (#198): texto em português, inglês e espanhol.
 const artifactTexts: [string, string, string][] = [
+  ["Outros artifacts", "Other artifacts", "Otros artifacts"],
+  ["Nenhum artifact encontrado.", "No artifacts found.", "No se encontraron artifacts."],
   ["Conversa", "Chat", "Conversación"],
   ["Peça uma alteração ou pergunte sobre a página…", "Ask for a change or about the page…", "Pide un cambio o pregunta sobre la página…"],
   ["Peça alterações ou pergunte sobre a página. Use @ para escolher o agente.", "Ask for changes or about the page. Use @ to choose the agent.", "Pide cambios o pregunta sobre la página. Usa @ para elegir el agente."],

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Alert,
@@ -15,7 +15,9 @@ import {
   Textarea,
   TextInput,
   Title,
+  UnstyledButton,
 } from "@mantine/core";
+import { useElementSize } from "@mantine/hooks";
 import {
   IconArrowLeft,
   IconFileCode,
@@ -44,15 +46,30 @@ import {
   useExecucaoDoArtifact,
 } from "./ArtifactConversas";
 import { montarPagina, temaDaPagina } from "./artifact-pagina";
+import { ordenarPorUso, registrarAbertura, type UsoDosArtifacts } from "./artifact-uso";
 import type { ConversaExterna } from "./ChatCentral";
 import { ChatCentralConectado } from "./ChatCentralConectado";
 import { useConfirmar } from "./Confirmacao";
-import { useT, useTextoDoErro } from "./i18n";
+import { useLanguage, useT, useTextoDoErro } from "./i18n";
 import { ProjectReportDashboard } from "./ProjectReportDashboard";
 
 type ArtifactsWorkspaceProps = ComponentProps<typeof ProjectReportDashboard> & { keepToolActivityInChat?: boolean };
 
 const CHAVE_COLUNA = "agork.artifacts.chatOpen";
+
+const CHAVE_USO = "agork.artifacts.usage";
+/** Cards do topo além do Project report. */
+const CARDS_EM_DESTAQUE = 4;
+
+function lerUso(): UsoDosArtifacts {
+  try {
+    const uso: unknown = JSON.parse(localStorage.getItem(CHAVE_USO) ?? "{}");
+    return uso && typeof uso === "object" ? uso as UsoDosArtifacts : {};
+  } catch {
+    return {};
+  }
+}
+const gravarUso = (uso: UsoDosArtifacts) => localStorage.setItem(CHAVE_USO, JSON.stringify(uso));
 
 const STARTER_EXAMPLES = [
   "Resumo semanal do projeto",
@@ -113,6 +130,51 @@ function PaginaDoArtifact({ titulo, html }: { titulo: string; html: string }) {
   );
 }
 
+/** Conteúdo real em miniatura, sem foco nem cliques. `largura` é a da tela simulada. */
+function Miniatura({ largura, children }: { largura: number; children: ReactNode }) {
+  const { ref, width } = useElementSize();
+  const escala = width / largura;
+  return (
+    <Box ref={ref} aria-hidden="true" style={{ position: "relative", aspectRatio: "4 / 3", overflow: "hidden", background: "var(--mantine-color-body)" }}>
+      {width > 0 && (
+        <Box inert style={{
+          position: "absolute", top: 0, left: 0, width: largura, height: largura * 0.75, display: "flex", flexDirection: "column",
+          transform: `scale(${escala})`, transformOrigin: "top left", pointerEvents: "none", overflow: "hidden",
+        }}>
+          {children}
+        </Box>
+      )}
+    </Box>
+  );
+}
+
+function PreviaDoArtifact({ artifact }: { artifact: ArtifactRecord }) {
+  const [html, setHtml] = useState<string | null>(null);
+  const { id, currentVersion, hasContent } = artifact;
+  useEffect(() => {
+    if (!hasContent) { setHtml(null); return; }
+    let vivo = true;
+    lerHtmlArtifact(id).then((lido) => { if (vivo) setHtml(lido); }).catch(() => { if (vivo) setHtml(null); });
+    return () => { vivo = false; };
+  }, [id, currentVersion, hasContent]);
+  return (
+    <Miniatura largura={640}>
+      {html !== null
+        ? <PaginaDoArtifact titulo={artifact.title} html={html} />
+        : <Stack align="center" justify="center" style={{ flex: 1 }}><IconFileCode size={96} stroke={1} color="var(--mantine-color-dimmed)" /></Stack>}
+    </Miniatura>
+  );
+}
+
+function EstadoDoArtifact({ item }: { item: ArtifactRecord }) {
+  const t = useT();
+  if (item.kind === "system") return <Badge size="xs" variant="light" color="teal" style={{ flexShrink: 0 }}>{t("Ao vivo")}</Badge>;
+  if (item.generationRunId) return <Badge size="xs" variant="light" leftSection={<Loader size={8} />} style={{ flexShrink: 0 }}>{t("Gerando")}</Badge>;
+  if (item.generationError) return <Badge size="xs" variant="light" color="red" style={{ flexShrink: 0 }}>{t("Falhou")}</Badge>;
+  if (!item.hasContent) return <Badge size="xs" variant="light" color="yellow" style={{ flexShrink: 0 }}>{t("Sem conteúdo")}</Badge>;
+  return <Badge size="xs" variant="light" color="gray" style={{ flexShrink: 0 }}>v{item.currentVersion}</Badge>;
+}
+
 export function ArtifactsWorkspace({
   project,
   threads,
@@ -125,11 +187,13 @@ export function ArtifactsWorkspace({
   keepToolActivityInChat = true,
 }: ArtifactsWorkspaceProps) {
   const t = useT();
+  const language = useLanguage();
   const textoDoErro = useTextoDoErro();
   const confirmar = useConfirmar();
   const { agentes, padrao } = useAgentesDoProjeto(project.root);
   const [artifacts, setArtifacts] = useState<ArtifactRecord[]>([]);
   const [query, setQuery] = useState("");
+  const [uso, setUso] = useState(lerUso);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [pagina, setPagina] = useState<{ chave: string; html: string } | null>(null);
   const [erro, setErro] = useState<unknown>(null);
@@ -206,16 +270,20 @@ export function ArtifactsWorkspace({
     return () => { vivo = false; };
   }, [idDaConversa]);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return artifacts;
-    return artifacts.filter(
-      (item) =>
-        item.kind === "system" ||
-        item.title.toLowerCase().includes(q) ||
-        item.description.toLowerCase().includes(q)
-    );
-  }, [artifacts, query]);
+  const busca = query.trim().toLowerCase();
+  const { destaques, lista } = useMemo(() => {
+    if (busca) {
+      return {
+        destaques: [],
+        lista: artifacts.filter((item) => item.title.toLowerCase().includes(busca) || item.description.toLowerCase().includes(busca)),
+      };
+    }
+    const usados = ordenarPorUso(artifacts.filter((item) => item.kind === "user"), uso);
+    return {
+      destaques: [...artifacts.filter((item) => item.kind === "system"), ...usados.slice(0, CARDS_EM_DESTAQUE)],
+      lista: usados.slice(CARDS_EM_DESTAQUE),
+    };
+  }, [artifacts, busca, uso]);
 
   const hasUserArtifacts = artifacts.some((item) => item.kind === "user");
 
@@ -223,6 +291,11 @@ export function ArtifactsWorkspace({
     setErro(null);
     setAgenteEscolhido(null);
     setSelectedId(id);
+    if (id) {
+      const atual = registrarAbertura(lerUso(), id);
+      gravarUso(atual);
+      setUso(atual);
+    }
   };
 
   const abrirModalNovo = (sugestao = "") => {
@@ -293,6 +366,9 @@ export function ArtifactsWorkspace({
     if (!ok) return;
     try {
       await excluirArtifact(selected.id);
+      const { [selected.id]: _, ...restante } = lerUso();
+      gravarUso(restante);
+      setUso(restante);
       await excluirConversaDoArtifact(selected.id);
       abrirArtifact(null);
     } catch (falha) {
@@ -489,63 +565,76 @@ export function ArtifactsWorkspace({
 
       {!creating && avisoDeErro}
 
-      <Stack gap="xs">
-        {filtered.map((item) => (
-          <Paper
-            key={item.id}
-            withBorder
-            radius="md"
-            p="sm"
-            component="button"
-            type="button"
-            style={{ cursor: "pointer", textAlign: "left", font: "inherit", color: "inherit", flexShrink: 0 }}
-            onClick={() => abrirArtifact(item.id)}
-          >
-            <Group justify="space-between" wrap="nowrap" gap="sm">
-              <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
-                {item.kind === "system" ? (
-                  <IconPin size={16} aria-hidden="true" />
-                ) : (
-                  <IconFileCode size={16} aria-hidden="true" />
-                )}
-                <Stack gap={2} style={{ minWidth: 0 }}>
-                  <Text size="sm" fw={600} truncate>
-                    {item.title}
-                  </Text>
+      {destaques.length > 0 && (
+        <Box style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(176px, 1fr))", gap: "var(--mantine-spacing-sm)", flexShrink: 0 }}>
+          {destaques.map((item) => (
+            <Paper key={item.id} withBorder radius="md" style={{ position: "relative", overflow: "hidden" }}>
+              {item.kind === "system" ? (
+                <Miniatura largura={900}>
+                  <ProjectReportDashboard
+                    project={project}
+                    threads={threads}
+                    messages={messages}
+                    qualityResults={qualityResults}
+                    loaded={loaded}
+                    onOpenThread={onOpenThread}
+                    onOpenChat={onOpenChat}
+                    onConnectGitHub={onConnectGitHub}
+                  />
+                </Miniatura>
+              ) : <PreviaDoArtifact artifact={item} />}
+              <Stack gap={4} p="xs" style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}>
+                <Text size="sm" fw={600} truncate title={item.title}>{item.title}</Text>
+                <Group justify="space-between" gap="xs" wrap="nowrap">
                   <Text size="xs" c="dimmed" truncate>
                     {item.kind === "system"
                       ? t("Dashboard do projeto")
-                      : item.description || `v${item.currentVersion}`}
+                      : new Date(item.updatedAt * 1000).toLocaleDateString(language, { day: "numeric", month: "short" })}
                   </Text>
-                </Stack>
-              </Group>
-              {item.kind === "system" ? (
-                <Badge size="xs" variant="light" color="teal">
-                  {t("Ao vivo")}
-                </Badge>
-              ) : item.generationRunId ? (
-                <Badge size="xs" variant="light" leftSection={<Loader size={8} />}>
-                  {t("Gerando")}
-                </Badge>
-              ) : item.generationError ? (
-                <Badge size="xs" variant="light" color="red">
-                  {t("Falhou")}
-                </Badge>
-              ) : !item.hasContent ? (
-                <Badge size="xs" variant="light" color="yellow">
-                  {t("Sem conteúdo")}
-                </Badge>
-              ) : (
-                <Badge size="xs" variant="light" color="gray">
-                  v{item.currentVersion}
-                </Badge>
-              )}
-            </Group>
-          </Paper>
-        ))}
-      </Stack>
+                  <EstadoDoArtifact item={item} />
+                </Group>
+              </Stack>
+              {/* O botão cobre o card: a prévia tem controles próprios e não pode ficar dentro dele. */}
+              <UnstyledButton aria-label={item.title} onClick={() => abrirArtifact(item.id)}
+                style={{ position: "absolute", inset: 0, borderRadius: "inherit" }} />
+            </Paper>
+          ))}
+        </Box>
+      )}
 
-      {!hasUserArtifacts && (
+      {lista.length > 0 && (
+        <Stack gap="xs">
+          {!busca && <Text size="sm" fw={600} mt="xs">{t("Outros artifacts")}</Text>}
+          {lista.map((item) => (
+            <Paper
+              key={item.id}
+              withBorder
+              radius="md"
+              p="sm"
+              component="button"
+              type="button"
+              style={{ cursor: "pointer", textAlign: "left", font: "inherit", color: "inherit", flexShrink: 0 }}
+              onClick={() => abrirArtifact(item.id)}
+            >
+              <Group justify="space-between" wrap="nowrap" gap="sm">
+                <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
+                  {item.kind === "system" ? <IconPin size={16} aria-hidden="true" /> : <IconFileCode size={16} aria-hidden="true" />}
+                  <Stack gap={2} style={{ minWidth: 0 }}>
+                    <Text size="sm" fw={600} truncate>{item.title}</Text>
+                    <Text size="xs" c="dimmed" truncate>
+                      {item.kind === "system" ? t("Dashboard do projeto") : item.description || `v${item.currentVersion}`}
+                    </Text>
+                  </Stack>
+                </Group>
+                <EstadoDoArtifact item={item} />
+              </Group>
+            </Paper>
+          ))}
+        </Stack>
+      )}
+      {busca && lista.length === 0 && <Text size="sm" c="dimmed">{t("Nenhum artifact encontrado.")}</Text>}
+
+      {!busca && !hasUserArtifacts && (
         <Paper withBorder radius="md" p="md">
           <Stack gap="xs">
             <Text size="sm" c="dimmed">
