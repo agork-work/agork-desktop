@@ -23,6 +23,7 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 - Botões **Criar PR com IA**, **Criar branch**, **Commit** e **Push** do painel Git: o agente faz isso pela conversa. O painel fica só para consulta (#174).
 
 ### Corrigido
+- **Artifacts** saíam só com o título e o pedido. Agora o agente escolhido escreve a página, a tela mostra o andamento e o erro, e dá para tentar de novo ou atualizar. Os criados antes aparecem como "Sem conteúdo" e podem ser gerados (#198).
 - O aviso de falha ao atualizar as skills padrão não aparece mais quando o download funciona. A release agora falha se o instalador for gerado sem as skills (#196).
 - Quality Gate: a correção automática volta a resolver as falhas que encontra. A nova verificação repete só os comandos da entrega (antes incluía testes e build), alterações com `split(` ou `commit(` não são mais tratadas como remoção de teste, e falhas novas em outros arquivos também vão para o agente (#188).
 - Quality Gate: o agente recebe uma instrução, os comandos que falharam e o erro de todas as verificações. Se ele não corrigir, o cartão mostra a explicação dele, e uma correção interrompida pode ser retomada (#188).

@@ -173,6 +173,9 @@ struct EventContext {
 
 impl EventContext {
     fn emitir_agora(&self, app: &AppHandle, evento: RunEvent, node: Option<String>) {
+        if crate::artifact_run::receber_evento(app, &self.run_id, &evento) {
+            return;
+        }
         let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
         if let Some(payload) = envelopar(evento, &self.run_id, &self.thread_id, sequence, node) {
             let _ = app.emit(EVENTO_EXECUCAO, payload);
@@ -1357,6 +1360,14 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
                 },
                 None,
             );
+            crate::artifact_run::encerrar(
+                &app,
+                &event_context.run_id,
+                StatusFinal::Failed,
+                &[],
+                None,
+                "",
+            );
             crate::quality_fix::notify_fix_finished(
                 &event_context.run_id,
                 StatusFinal::Failed,
@@ -1378,6 +1389,7 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
                         .err()
                         .map(|message| ErroApp::new("run.workspace_failed", message));
                     let cancelled = error.is_none();
+                    let erro_artifact = error.clone();
                     registro.status = if cancelled { "cancelled" } else { "failed" }.into();
                     registro.finished_at = Some(started_at);
                     let _ = salvar_registro_run(&app, &registro);
@@ -1398,6 +1410,18 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
                             changes: Vec::new(),
                         },
                         None,
+                    );
+                    crate::artifact_run::encerrar(
+                        &app,
+                        &event_context.run_id,
+                        if cancelled {
+                            StatusFinal::Cancelled
+                        } else {
+                            StatusFinal::Failed
+                        },
+                        &[],
+                        erro_artifact,
+                        "",
                     );
                     crate::quality_fix::notify_fix_finished(
                         &event_context.run_id,
@@ -1764,22 +1788,26 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
                 changes,
                 error,
                 ..
-            } => Some((
-                *status,
-                changes.clone(),
-                error.as_ref().map(ToString::to_string),
-            )),
+            } => Some((*status, changes.clone(), error.clone())),
             _ => None,
         };
         event_context.emitir(&app, fim, None);
         if let Some((status, changes, error)) = fix_result {
+            crate::artifact_run::encerrar(
+                &app,
+                &event_context.run_id,
+                status,
+                &changes,
+                error.clone(),
+                resposta.texto(),
+            );
             crate::quality_fix::notify_fix_finished(
                 &event_context.run_id,
                 status,
                 &changes,
                 fix_input,
                 fix_output,
-                error,
+                error.map(|erro| erro.to_string()),
                 resposta.texto(),
             );
         }

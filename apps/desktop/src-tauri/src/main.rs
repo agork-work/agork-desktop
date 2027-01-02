@@ -153,6 +153,7 @@ fn main() {
             commands::list_projects,
             commands::list_artifacts,
             commands::create_artifact,
+            commands::generate_artifact,
             commands::get_artifact_html,
             commands::delete_artifact,
             commands::remove_recent_project,

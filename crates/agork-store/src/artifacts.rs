@@ -126,11 +126,8 @@ impl Store {
             .map_err(Into::into)
     }
 
-    pub fn create_artifact(
-        &self,
-        artifact: &ArtifactRecord,
-        initial_version: &ArtifactVersionRecord,
-    ) -> StoreResult<()> {
+    /// Registra o artifact. Cada página entra depois, por `add_artifact_version`.
+    pub fn create_artifact(&self, artifact: &ArtifactRecord) -> StoreResult<()> {
         self.conexao().execute(
             "INSERT INTO artifacts (
                 id, project_root, kind, title, description, current_version,
@@ -152,19 +149,13 @@ impl Store {
                 artifact.deleted_at,
             ],
         )?;
+        Ok(())
+    }
+
+    pub fn set_artifact_agent(&self, artifact_id: &str, agent_id: &str) -> StoreResult<()> {
         self.conexao().execute(
-            "INSERT INTO artifact_versions (
-                artifact_id, version, content_hash, size, source, run_id, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                initial_version.artifact_id,
-                initial_version.version,
-                initial_version.content_hash,
-                initial_version.size,
-                initial_version.source,
-                initial_version.run_id,
-                initial_version.created_at,
-            ],
+            "UPDATE artifacts SET agent_id = ?2 WHERE id = ?1",
+            params![artifact_id, agent_id],
         )?;
         Ok(())
     }
@@ -322,7 +313,7 @@ mod tests {
             kind: "user".to_string(),
             title: "Resumo semanal de PRs".to_string(),
             description: "PRs dos últimos 7 dias".to_string(),
-            current_version: 1,
+            current_version: 0,
             theme_mode: "app".to_string(),
             instructions: "Listar PRs".to_string(),
             agent_id: Some("analista".to_string()),
@@ -340,7 +331,20 @@ mod tests {
             run_id: Some("run-1".to_string()),
             created_at: 100,
         };
-        store.create_artifact(&user_art, &v1).expect("create");
+        store.create_artifact(&user_art).expect("create");
+        let criado = store.get_artifact("art-1").expect("get").expect("existe");
+        assert_eq!(criado.current_version, 0);
+        assert!(store
+            .list_artifact_versions("art-1")
+            .expect("versions")
+            .is_empty());
+        store.add_artifact_version(&v1).expect("v1");
+        store
+            .set_artifact_agent("art-1", "escritor")
+            .expect("agente");
+        let criado = store.get_artifact("art-1").expect("get").expect("existe");
+        assert_eq!(criado.current_version, 1);
+        assert_eq!(criado.agent_id.as_deref(), Some("escritor"));
 
         let list = store.list_artifacts("/tmp/proj").expect("list");
         assert_eq!(list.len(), 2);

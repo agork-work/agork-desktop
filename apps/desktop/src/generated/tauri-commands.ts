@@ -58,6 +58,7 @@ export const TAURI_COMMANDS = [
   "delete_workflow",
   "detect_project_dev_checks",
   "do_list_contexts",
+  "generate_artifact",
   "get_agent_agy_permissions",
   "get_agent_defaults",
   "get_agent_limit",
