@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  ActionIcon,
   Alert,
   Badge,
   Box,
@@ -23,6 +24,7 @@ import {
   IconPlus,
   IconRefresh,
   IconSearch,
+  IconSend,
   IconTrash,
 } from "@tabler/icons-react";
 import { listarAgentes } from "../api/agents";
@@ -129,6 +131,9 @@ export function ArtifactsWorkspace({
   const [newInstructions, setNewInstructions] = useState("");
   const [agenteEscolhido, setAgenteEscolhido] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // Pedido de alteração por artifact. Só some quando a versão nova fica pronta.
+  const [alteracoes, setAlteracoes] = useState<Record<string, string>>({});
+  const alteracaoEnviada = useRef<Record<string, number>>({});
 
   const selected = artifacts.find((item) => item.id === selectedId) ?? null;
   const gerando = Boolean(selected?.generationRunId);
@@ -176,6 +181,15 @@ export function ArtifactsWorkspace({
     return () => { vivo = false; };
   }, [chaveDaPagina, selectedId]);
 
+  useEffect(() => {
+    for (const item of artifacts) {
+      const enviada = alteracaoEnviada.current[item.id];
+      if (enviada === undefined || item.generationRunId) continue;
+      if (item.currentVersion > enviada) setAlteracoes((atual) => ({ ...atual, [item.id]: "" }));
+      if (item.currentVersion > enviada || item.generationError) delete alteracaoEnviada.current[item.id];
+    }
+  }, [artifacts]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return artifacts;
@@ -191,6 +205,7 @@ export function ArtifactsWorkspace({
 
   const abrirArtifact = (id: string | null) => {
     setErro(null);
+    setAgenteEscolhido(null);
     setSelectedId(id);
   };
 
@@ -202,12 +217,21 @@ export function ArtifactsWorkspace({
     setCreating(true);
   };
 
-  const gerar = async (id: string, agentId: string) => {
+  const gerar = async (id: string, agentId: string, alteracao?: string) => {
     setErro(null);
     setAndamento((atual) => ({ ...atual, [id]: "" }));
     // A falha de início fica registrada no artifact e volta pela lista.
-    await gerarArtifact(id, agentId).catch(console.error);
+    await gerarArtifact(id, agentId, alteracao).catch(console.error);
     await recarregar();
+  };
+
+  const alteracao = selected ? alteracoes[selected.id] ?? "" : "";
+  const agenteDaAlteracao = agenteEscolhido ?? agenteDoArtifact;
+  const podeAlterar = Boolean(alteracao.trim() && agenteDaAlteracao && !gerando);
+  const pedirAlteracao = () => {
+    if (!selected || !agenteDaAlteracao || !podeAlterar) return;
+    alteracaoEnviada.current[selected.id] = selected.currentVersion;
+    void gerar(selected.id, agenteDaAlteracao, alteracao.trim());
   };
 
   const agenteNovo = agenteEscolhido ?? padrao;
@@ -222,6 +246,7 @@ export function ArtifactsWorkspace({
         instructions: newInstructions.trim(),
       });
       setCreating(false);
+      setAgenteEscolhido(null);
       setSelectedId(criado.id);
       await gerar(criado.id, agenteNovo);
     } catch (falha) {
@@ -284,8 +309,8 @@ export function ArtifactsWorkspace({
                   size="compact-xs"
                   variant="subtle"
                   leftSection={<IconRefresh size={14} />}
-                  disabled={!agenteDoArtifact}
-                  onClick={() => { if (agenteDoArtifact) void gerar(selected.id, agenteDoArtifact); }}
+                  disabled={!agenteDaAlteracao}
+                  onClick={() => { if (agenteDaAlteracao) void gerar(selected.id, agenteDaAlteracao); }}
                 >
                   {t("Atualizar")}
                 </Button>
@@ -373,6 +398,51 @@ export function ArtifactsWorkspace({
               </Stack>
             )}
             {mostrarPagina && <PaginaDoArtifact titulo={selected.title} html={pagina.html} />}
+            {selected.hasContent && (
+              <Group
+                component="form"
+                px="md"
+                py="sm"
+                gap="xs"
+                align="flex-end"
+                wrap="nowrap"
+                style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}
+                onSubmit={(evento) => { evento.preventDefault(); pedirAlteracao(); }}
+              >
+                <Textarea
+                  style={{ flex: 1, minWidth: 0 }}
+                  aria-label={t("Pedir alterações ao agente")}
+                  placeholder={t("Peça uma alteração. Ex.: troque a tabela por um gráfico")}
+                  autosize
+                  minRows={1}
+                  maxRows={6}
+                  disabled={gerando}
+                  value={alteracao}
+                  onChange={(evento) => {
+                    const texto = evento.currentTarget.value;
+                    setAlteracoes((atual) => ({ ...atual, [selected.id]: texto }));
+                  }}
+                  onKeyDown={(evento) => {
+                    if (evento.key !== "Enter" || evento.shiftKey || evento.nativeEvent.isComposing) return;
+                    evento.preventDefault();
+                    pedirAlteracao();
+                  }}
+                />
+                <Select
+                  w={160}
+                  aria-label={t("Agente")}
+                  data={opcoesDeAgente}
+                  value={agenteDaAlteracao}
+                  onChange={setAgenteEscolhido}
+                  allowDeselect={false}
+                  disabled={gerando || agentes.length === 0}
+                  placeholder={agentes.length === 0 ? t("Nenhum agente pronto neste projeto.") : undefined}
+                />
+                <ActionIcon type="submit" size={36} disabled={!podeAlterar} aria-label={t("Enviar pedido")} title={t("Enviar pedido")}>
+                  <IconSend size={16} />
+                </ActionIcon>
+              </Group>
+            )}
           </>
         )}
       </Stack>

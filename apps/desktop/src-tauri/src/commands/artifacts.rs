@@ -101,13 +101,14 @@ pub fn create_artifact(
     para_dto(&store, artifact)
 }
 
-/// Inicia o agente que escreve a página. O fim chega por `artifact-event`.
+/// Inicia o agente que escreve a página. `change` traz o que mudar na versão atual. O fim chega por `artifact-event`.
 #[tauri::command]
 pub fn generate_artifact(
     app: AppHandle,
     state: State<'_, AppState>,
     artifact_id: String,
     agent_id: String,
+    change: Option<String>,
     today: String,
 ) -> Result<(), ErroApp> {
     let (artifact, anterior) = {
@@ -134,8 +135,14 @@ pub fn generate_artifact(
             "abra o projeto deste artifact antes de gerar a página",
         ));
     }
+    let alteracao = change.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let origem = match (artifact.current_version, alteracao) {
+        (0, _) => "create",
+        (_, Some(_)) => "edit",
+        (_, None) => "manual_refresh",
+    };
     let run_id = uuid::Uuid::new_v4().to_string();
-    let rascunho = artifact_run::registrar(&run_id, &artifact.id, anterior.as_deref())?;
+    let rascunho = artifact_run::registrar(&run_id, &artifact.id, anterior.as_deref(), origem)?;
     // A trava do banco precisa ser solta antes de `start_run`, que também a usa.
     let agente_salvo = bloquear(&state.store).and_then(|store| {
         store
@@ -147,7 +154,13 @@ pub fn generate_artifact(
             start_run(
                 app.clone(),
                 app.state(),
-                artifact_run::montar_pedido(&artifact, &rascunho, anterior.is_some(), &today),
+                artifact_run::montar_pedido(
+                    &artifact,
+                    &rascunho,
+                    anterior.is_some(),
+                    alteracao,
+                    &today,
+                ),
                 Some(agent_id),
                 true,
                 false,

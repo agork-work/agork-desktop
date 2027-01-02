@@ -38,9 +38,9 @@ export const listarArtifacts = (projectRoot: string) =>
 export const criarArtifact = (params: { projectRoot: string; title: string; instructions: string }) =>
   invoke<ArtifactRecord>("create_artifact", params);
 
-// Só confirma o início; o fim chega por artifact-event.
-export const gerarArtifact = (artifactId: string, agentId: string) =>
-  invoke<void>("generate_artifact", { artifactId, agentId, today: new Date().toLocaleDateString("sv-SE") });
+// Só confirma o início; o fim chega por artifact-event. `change` é o que mudar na versão atual.
+export const gerarArtifact = (artifactId: string, agentId: string, change?: string) =>
+  invoke<void>("generate_artifact", { artifactId, agentId, change: change ?? null, today: new Date().toLocaleDateString("sv-SE") });
 
 export const ouvirArtifacts = (tratar: (evento: ArtifactEvent) => void): Promise<UnlistenFn> =>
   listen<ArtifactEvent>("artifact-event", ({ payload }) => tratar(payload));

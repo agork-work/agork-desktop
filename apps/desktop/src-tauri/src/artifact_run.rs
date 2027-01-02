@@ -24,6 +24,8 @@ const TAMANHO_MAXIMO: usize = 5 * 1024 * 1024;
 struct Geracao {
     artifact_id: String,
     rascunho: PathBuf,
+    /// `source` da versão que esta geração vai gravar.
+    origem: &'static str,
 }
 
 #[derive(Default)]
@@ -76,6 +78,7 @@ pub fn registrar(
     run_id: &str,
     artifact_id: &str,
     anterior: Option<&Path>,
+    origem: &'static str,
 ) -> Result<PathBuf, ErroApp> {
     let rascunho = pasta_dos_artifacts().join(artifact_id).join("draft");
     let mut estado = estado();
@@ -103,6 +106,7 @@ pub fn registrar(
         Geracao {
             artifact_id: artifact_id.to_owned(),
             rascunho: rascunho.clone(),
+            origem,
         },
     );
     Ok(rascunho)
@@ -183,7 +187,7 @@ pub fn encerrar(
     };
     let resultado = match status {
         StatusFinal::Completed => ler_entrega(&geracao.rascunho, resposta)
-            .and_then(|html| gravar_versao(app, &geracao.artifact_id, run_id, &html)),
+            .and_then(|html| gravar_versao(app, &geracao, run_id, &html)),
         StatusFinal::Cancelled => Err(ErroApp::new(
             "artifacts.cancelled",
             "a geração foi cancelada",
@@ -218,10 +222,11 @@ pub fn encerrar(
 
 fn gravar_versao(
     app: &AppHandle,
-    artifact_id: &str,
+    geracao: &Geracao,
     run_id: &str,
     html: &str,
 ) -> Result<(), ErroApp> {
+    let artifact_id = geracao.artifact_id.as_str();
     let html = agork_adapters::tool_sanitize::redact_common_secrets(html);
     let state = app.state::<AppState>();
     let store = state
@@ -247,12 +252,7 @@ fn gravar_versao(
             version: versao,
             content_hash: hash_do_conteudo(&html),
             size: i64::try_from(html.len()).unwrap_or(i64::MAX),
-            source: if artifact.current_version == 0 {
-                "create"
-            } else {
-                "manual_refresh"
-            }
-            .to_owned(),
+            source: geracao.origem.to_owned(),
             run_id: Some(run_id.to_owned()),
             created_at: agora_unix(),
         })
@@ -348,11 +348,12 @@ fn tem_conteudo_visivel(html: &str) -> bool {
     resto.chars().any(char::is_alphanumeric)
 }
 
-/// Pedido enviado ao agente.
+/// Pedido enviado ao agente. Com `alteracao`, ele muda a versão atual em vez de só atualizar os dados.
 pub fn montar_pedido(
     artifact: &ArtifactRecord,
     rascunho: &Path,
     tem_anterior: bool,
+    alteracao: Option<&str>,
     hoje: &str,
 ) -> String {
     let instrucoes = if artifact.instructions.trim().is_empty() {
@@ -362,17 +363,24 @@ pub fn montar_pedido(
     };
     let destino = rascunho.join("index.html");
     let anterior = if tem_anterior {
-        format!(
-            "\nA versão atual está em `{}`. Mantenha a estrutura dela e atualize os dados.\n",
-            rascunho.join("anterior.html").display()
-        )
+        let arquivo = rascunho.join("anterior.html");
+        let arquivo = arquivo.display();
+        if alteracao.is_some() {
+            format!("\nA versão atual está em `{arquivo}`. Parta dela, faça as alterações pedidas e mantenha o resto como está.\n")
+        } else {
+            format!("\nA versão atual está em `{arquivo}`. Mantenha o conteúdo, a estrutura e o visual dela, mesmo que diferentes do pedido acima, e atualize os dados.\n")
+        }
     } else {
         String::new()
     };
+    let alteracao = alteracao.map_or_else(String::new, |texto| {
+        format!("## Alterações pedidas agora\n{}\n\n", texto.trim())
+    });
     format!(
         "Crie uma página HTML para acompanhar este projeto.\n\n\
          ## Título\n{titulo}\n\n\
          ## O que a página deve mostrar\n{instrucoes}\n\n\
+         {alteracao}\
          ## Entrega\n\
          Grave a página completa em `{destino}`.\n\
          Se não puder gravar nesse caminho, responda com o documento HTML inteiro, de `<!doctype html>` a `</html>`.\n\
@@ -387,7 +395,7 @@ pub fn montar_pedido(
          - Um único arquivo, com o CSS em `<style>`. Sem JavaScript: scripts não são executados. Para gráficos, use SVG ou CSS.\n\
          - Sem endereços externos de estilo, fonte ou imagem. Imagens, só em `data:`.\n\
          - Precisa funcionar de 480 a 1600 px de largura, com bom contraste.\n\
-         - Siga o tema do app com as variáveis que ele já define: `--artifact-bg`, `--artifact-surface`, `--artifact-text`, `--artifact-muted`, `--artifact-border`, `--artifact-accent`, `--artifact-success`, `--artifact-warning`, `--artifact-danger` e `--artifact-font`. Não as redefina. Só use outras cores se o pedido acima solicitar.\n\n\
+         - Siga o tema do app com as variáveis que ele já define: `--artifact-bg`, `--artifact-surface`, `--artifact-text`, `--artifact-muted`, `--artifact-border`, `--artifact-accent`, `--artifact-success`, `--artifact-warning`, `--artifact-danger` e `--artifact-font`. Não as redefina. Só use outras cores se o pedido acima solicitar ou se a versão atual já usar.\n\n\
          Não altere, crie nem apague arquivos do projeto. Não faça perguntas: decida e entregue a página.",
         titulo = artifact.title.trim(),
         destino = destino.display(),
@@ -480,13 +488,18 @@ mod tests {
             deleted_at: None,
         };
         let pasta = Path::new("rascunho");
-        let pedido = montar_pedido(&artifact, pasta, false, "2027-01-02");
+        let pedido = montar_pedido(&artifact, pasta, false, None, "2027-01-02");
         assert!(pedido.contains("PRs abertos por autor"));
         assert!(pedido.contains(&pasta.join("index.html").display().to_string()));
         assert!(pedido.contains("2027-01-02"));
         assert!(!pedido.contains("anterior.html"));
-        assert!(montar_pedido(&artifact, pasta, true, "").contains("anterior.html"));
+        assert!(!pedido.contains("Alterações pedidas"));
+        let atualizar = montar_pedido(&artifact, pasta, true, None, "");
+        assert!(atualizar.contains("anterior.html") && atualizar.contains("atualize os dados"));
+        let alterar = montar_pedido(&artifact, pasta, true, Some(" Troque por gráfico "), "");
+        assert!(alterar.contains("## Alterações pedidas agora\nTroque por gráfico\n\n## Entrega"));
+        assert!(alterar.contains("PRs abertos por autor") && alterar.contains("Parta dela"));
         artifact.instructions.clear();
-        assert!(montar_pedido(&artifact, pasta, false, "").contains("deve mostrar\nResumo"));
+        assert!(montar_pedido(&artifact, pasta, false, None, "").contains("deve mostrar\nResumo"));
     }
 }
