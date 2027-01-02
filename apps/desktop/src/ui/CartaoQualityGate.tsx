@@ -138,7 +138,7 @@ export function ThreadQualityStatus({ ids, onOpen }: { ids: string[]; onOpen?: (
 }
 
 export function CartaoQualityGate({ ids, onOpen, onFix, onAddGate, showOpen = true, recolhido = false }: {
-  ids: string[]; onOpen: () => void; showOpen?: boolean; recolhido?: boolean; onFix: (prompt: string, label: string, gate: QualityGateRecord) => void; onAddGate: (id: string, previousId: string) => void;
+  ids: string[]; onOpen?: (kind?: string) => void; showOpen?: boolean; recolhido?: boolean; onFix: (prompt: string, label: string, gate: QualityGateRecord) => void; onAddGate: (id: string, previousId: string) => void;
 }) {
   const t = useT();
   const textoDoErro = useTextoDoErro();
@@ -189,7 +189,7 @@ export function CartaoQualityGate({ ids, onOpen, onFix, onAddGate, showOpen = tr
   return <Paper ref={cardRef} withBorder={!recolhido} p={recolhido ? 0 : "sm"} radius="md" mt={recolhido ? 0 : "sm"} bg={recolhido ? "transparent" : undefined}>
     <Stack gap="xs">
       {showOpen && <Group justify="space-between">
-        <Button size="compact-xs" variant="subtle" leftSection={<IconShieldCheck size={15} />} onClick={onOpen}>Quality Gate</Button>
+        <Button size="compact-xs" variant="subtle" leftSection={<IconShieldCheck size={15} />} onClick={() => onOpen?.()}>Quality Gate</Button>
       </Group>}
       {grouped.map((gate) => {
         const cycle = cycles[JSON.stringify([gate.originRunId, gate.repoPath])];
@@ -233,9 +233,10 @@ export function CartaoQualityGate({ ids, onOpen, onFix, onAddGate, showOpen = tr
             <Stack gap="xs" mt="xs">
               {shown.checks.map((check) => {
                 const color = check.status === "passed" ? "green" : check.status === "failed" || check.status === "timed_out" ? "red" : check.status === "warning" ? "yellow" : "gray";
-                return <Group key={check.checkId} gap="xs" wrap="nowrap">
+                return <Group key={check.checkId} gap="xs" wrap="nowrap" data-check-kind={check.kind}>
                   <Badge color={color} size="xs">{t(check.status)}</Badge>
-                  <Button size="compact-xs" variant="subtle" onClick={onOpen}>{t(qualityCheckName(check.kind))}</Button>
+                  {onOpen ? <Button size="compact-xs" variant="subtle" onClick={() => onOpen(check.kind)}>{t(qualityCheckName(check.kind))}</Button>
+                    : <Text size="sm" fw={500}>{t(qualityCheckName(check.kind))}</Text>}
                   <Text size="xs" c="dimmed">{(check.durationMs / 1000).toFixed(1)}s</Text>
                 </Group>;
               })}
