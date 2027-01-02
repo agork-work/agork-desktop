@@ -1364,6 +1364,7 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
                 0,
                 0,
                 Some("Falha ao registrar a execução.".into()),
+                "",
             );
             return;
         }
@@ -1409,6 +1410,7 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
                         0,
                         0,
                         None,
+                        "",
                     );
                     return;
                 }
@@ -1479,7 +1481,9 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
             pending_approval_id,
         };
         let mut uso_execucao = agork_cloud::UsageAccumulator::default();
+        let mut resposta = UltimaResposta::default();
         let mut ao_evento = |evento: EngineEvent| {
+            resposta.registrar(&evento);
             match &evento {
                 EngineEvent::TaskUpdated {
                     batch_id,
@@ -1776,6 +1780,7 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
                 fix_input,
                 fix_output,
                 error,
+                resposta.texto(),
             );
         }
     });
@@ -1906,6 +1911,48 @@ fn evento_do_historico(evento: &EngineEvent) -> Option<RunEvent> {
 }
 
 /// Evento de fim, com o motivo da falha em código.
+/// O que o agente escreveu depois da última ferramenta: a explicação final da execução.
+#[derive(Default)]
+struct UltimaResposta {
+    completo: String,
+    parcial: String,
+    nova: bool,
+}
+
+impl UltimaResposta {
+    fn registrar(&mut self, evento: &EngineEvent) {
+        let (texto, completo) = match evento {
+            EngineEvent::Agent(AgentEvent::Text(texto)) => (texto, true),
+            EngineEvent::Agent(AgentEvent::TextDelta(texto)) => (texto, false),
+            EngineEvent::Agent(AgentEvent::ToolUse { .. } | AgentEvent::ToolActivity { .. }) => {
+                self.nova = true;
+                return;
+            }
+            _ => return,
+        };
+        if std::mem::take(&mut self.nova) {
+            self.completo.clear();
+            self.parcial.clear();
+        }
+        if completo {
+            if !self.completo.is_empty() {
+                self.completo.push('\n');
+            }
+            self.completo.push_str(texto);
+        } else {
+            self.parcial.push_str(texto);
+        }
+    }
+
+    fn texto(&self) -> &str {
+        if self.completo.trim().is_empty() {
+            &self.parcial
+        } else {
+            &self.completo
+        }
+    }
+}
+
 fn evento_de_fim(resultado: &WorkflowRun, agentes: &[Agent]) -> RunEvent {
     let (status, error, base) = match &resultado.outcome {
         RunState::Completed => (
@@ -2145,6 +2192,26 @@ mod tests {
         assert!(!runs["b"].cancelar_flag.load(Ordering::SeqCst));
         cancelar_execucao_por_id(&runs, "inexistente");
         assert!(!runs["b"].cancelar_flag.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn ultima_resposta_fica_com_o_texto_depois_das_ferramentas() {
+        let agente = |e| EngineEvent::Agent(e);
+        let ferramenta = || {
+            agente(AgentEvent::ToolUse {
+                name: "Read".into(),
+                summary: String::new(),
+            })
+        };
+        let mut r = UltimaResposta::default();
+        r.registrar(&agente(AgentEvent::Text("vou olhar".into())));
+        r.registrar(&ferramenta());
+        r.registrar(&agente(AgentEvent::TextDelta("não ".into())));
+        r.registrar(&agente(AgentEvent::TextDelta("dá".into())));
+        assert_eq!(r.texto(), "não dá");
+        r.registrar(&agente(AgentEvent::Text("não dá".into())));
+        r.registrar(&ferramenta());
+        assert_eq!(r.texto(), "não dá");
     }
 
     #[test]

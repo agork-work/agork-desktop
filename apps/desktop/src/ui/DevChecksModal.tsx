@@ -51,7 +51,7 @@ import {
   type DevServerStatus,
   type TaskWorktreeInfo,
 } from "../api/dev_harness";
-import { useT } from "./i18n";
+import { useT, useTextoDoErro } from "./i18n";
 import { useConfirmar } from "./Confirmacao";
 
 interface Props {
@@ -76,6 +76,7 @@ export function DevChecksModal({
   onQualityFix,
 }: Props) {
   const t = useT();
+  const textoDoErro = useTextoDoErro();
   const prQuality = usePrepararPr();
   const confirmar = useConfirmar();
   const [stacks, setStacks] = useState<string[]>([]);
@@ -208,7 +209,7 @@ export function DevChecksModal({
       const available = [...checks, ...savedCustom].map(c => c.id);
       setSelectedIds(preferences.selectedCheckIds?.filter(id => available.includes(id)) ?? available);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(textoDoErro(e));
     } finally {
       setLoading(false);
     }
@@ -238,7 +239,7 @@ export function DevChecksModal({
       const st = await iniciarDevServer(projectRoot, devServerCmd.trim());
       setDevServer(st);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(textoDoErro(e));
     } finally {
       setDevServerBusy(false);
     }
@@ -252,7 +253,7 @@ export function DevChecksModal({
       await pararDevServer(projectRoot);
       await carregarDevServer();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(textoDoErro(e));
     } finally {
       setDevServerBusy(false);
     }
@@ -267,7 +268,7 @@ export function DevChecksModal({
       setNewBranch("");
       await carregarWorktrees();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(textoDoErro(e));
     } finally {
       setWtBusy(false);
     }
@@ -291,7 +292,7 @@ export function DevChecksModal({
       await removerWorktreeTarefa(projectRoot, wtPath, dirty, dirty ? preview.snapshot : undefined);
       await carregarWorktrees();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(textoDoErro(e));
     } finally {
       setWtBusy(false);
     }
@@ -321,7 +322,7 @@ export function DevChecksModal({
       onSendFailuresToAgent(prompt);
       onClose();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(textoDoErro(e));
     } finally {
       setWtBusy(false);
     }
@@ -395,7 +396,7 @@ export function DevChecksModal({
       stopGateListener.current = null;
       manualGate.current = null;
       setRunning(false);
-      setError(e instanceof Error ? e.message : String(e));
+      setError(textoDoErro(e));
     }
   }
 
@@ -404,7 +405,7 @@ export function DevChecksModal({
     try {
       await cancelQualityGate(manualGate.current);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(textoDoErro(e));
     }
   }
 
@@ -542,7 +543,7 @@ export function DevChecksModal({
                               setSelectedIds(next);
                               if (projectRoot) void loadQualityPreferences(projectRoot)
                                 .then(p => saveQualityPreferences(projectRoot, { ...p, selectedCheckIds: next }))
-                                .catch(e => setError(String(e)));
+                                .catch(e => setError(textoDoErro(e)));
                             }}
                           />
                           <Badge size="xs" variant="outline" color={isCustom ? "grape" : "gray"}>

@@ -20,7 +20,7 @@ import { publicarDecisaoPassos } from "./ui/inbox-decisions";
 import { useQualityOverview } from "./ui/use-quality-overview";
 import { acoesDeQualidade } from "./ui/estado-quality-gate";
 import { qualityCheckName } from "./ui/quality-output";
-import { acceptQualityGate, continueQualityFix, getQualityGate, getQualityFixCycle } from "./api/quality-gate";
+import { acceptQualityGate, continueQualityFix, getQualityGate, getQualityFixCycle, montarPedidoDeCorrecao } from "./api/quality-gate";
 import { lerPerfil } from "./api/settings";
 import { CartaoQualityGate } from "./ui/CartaoQualityGate";
 import type { PlannedStep } from "./ui/step-plan";
@@ -2107,7 +2107,7 @@ export default function App() {
                       const project = projetosRef.current.find((p) => p.root === item.projectRoot);
                       if (!project) throw new Error("Projeto não encontrado.");
                       const cycle = gate.originRunId ? await getQualityFixCycle(gate.originRunId, gate.repoPath) : null;
-                      if (cycle && ["review", "exhausted", "interrupted"].includes(cycle.state)) {
+                      if (cycle && ["review", "exhausted", "interrupted", "stopped"].includes(cycle.state)) {
                         await continueQualityFix(gate.id);
                         setInboxAtivo(false);
                         await abrirThreadDoProjeto(project, item.threadId);
@@ -2115,8 +2115,7 @@ export default function App() {
                       }
                       setInboxAtivo(false);
                       await abrirThreadDoProjeto(project, item.threadId);
-                      const prompt = gate.checks.filter((c) => ["failed", "timed_out"].includes(c.status))
-                        .map((c) => `${c.label}\n${c.output}`).join("\n\n");
+                      const prompt = await montarPedidoDeCorrecao(gate);
                       window.dispatchEvent(new CustomEvent("agork:thread-send", { detail: {
                         threadId: item.threadId, text: prompt, direct: true, preserveDraft: true, qualityCorrection: "Quality Gate",
                       } }));
