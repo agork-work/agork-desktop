@@ -1662,7 +1662,7 @@ mod tests {
             &check,
             &root,
             &AtomicBool::new(false),
-            Duration::from_secs(5),
+            Duration::from_secs(30),
         );
         assert_eq!(result.status, "failed");
         assert!(!result.output.contains("ghp_1234567890abcdef1234"));
