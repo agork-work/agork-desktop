@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "agork-adapters"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "agork-core",
  "agork-store",
@@ -59,7 +59,7 @@ dependencies = [
 
 [[package]]
 name = "agork-cli"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "agork-core",
  "agork-store",
@@ -69,7 +69,7 @@ dependencies = [
 
 [[package]]
 name = "agork-cloud"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "agork-store",
  "reqwest",
@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "agork-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -88,7 +88,7 @@ dependencies = [
 
 [[package]]
 name = "agork-desktop"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "agork-adapters",
  "agork-cloud",
@@ -116,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "agork-store"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "aes-gcm",
  "agork-core",
