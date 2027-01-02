@@ -288,12 +288,12 @@ export function BarraLateral({
       </Stack>
 
 
-      {comSeletor && !inboxAtivo && (() => {
+      {comSeletor && (() => {
         const pendentes = inboxItems.filter((item) => item.status === "pending");
         const visiveis = pendentes.slice(0, 3);
         return (
           <>
-            {pendentes.length > 0 && (
+            {pendentes.length > 0 && !inboxAtivo && (
               <Stack gap={1} style={{ flexShrink: 0 }}>
                 <Group justify="space-between" px={8} py={2}>
                   <Group gap={6}>
