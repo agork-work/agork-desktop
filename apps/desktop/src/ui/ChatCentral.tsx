@@ -857,6 +857,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
   const [taskFormOpen, setTaskFormOpen] = useState(false);
   const [importSessionOpen, setImportSessionOpen] = useState(false);
   const [devChecksOpen, setDevChecksOpen] = useState(false);
+  const [focoVerificacao, setFocoVerificacao] = useState<string | null>(null);
   useEffect(() => {
     // O chat principal continua montado atrás da thread; só um dos dois atende.
     const open = (event: Event) => {
@@ -3846,7 +3847,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                       window.dispatchEvent(new CustomEvent("agork:pull-request-created", { detail: prs }));
                     }} />}
                 {message.images?.filter((image) => image.root === "attachment").map((image) => <MiniaturaAnexo key={image.path} path={image.path} />)}
-                {!chatOnly && message.changes && message.changes.length > 0 && <ChangesCard
+                {!chatOnly && message.changes && message.changes.length > 0 && <Box className="chat-message__aligned"><ChangesCard
                   changes={message.changes}
                   onUndo={async () => {
                     await restaurarArquivos(await Promise.all(message.changes!.map(carregarDiff)));
@@ -3866,7 +3867,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                     listarDiretorio("").then((entries) => setProjectFiles(entries.filter((entry) => !entry.isDir))).catch(() => {});
                   }}
                   onCommentLine={comentarLinha}
-                />}
+                /></Box>}
                 {message.role === "assistant" && message.text.trimStart().startsWith("[PERGUNTAS]") &&
                   <Paper p="sm" mt="xs" withBorder radius="md">
                     <Text size="sm" fw={600}>{t("{name} tem perguntas para você", { name: authorName })}</Text>
@@ -3874,16 +3875,16 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                   </Paper>}
                 {!chatOnly && threadViewId && onRevisar && qualityMessage?.qualityGateIds?.length
                   ? <ThreadQualityStatus ids={qualityMessage.qualityGateIds} onOpen={onRevisar} />
-                  : !chatOnly && qualityMessage?.qualityGateIds?.length ? <CartaoQualityGate
+                  : !chatOnly && qualityMessage?.qualityGateIds?.length ? <Box className="chat-message__aligned"><CartaoQualityGate
                   ids={qualityMessage.qualityGateIds}
-                  onOpen={() => setDevChecksOpen(true)}
+                  onOpen={(kind) => { setFocoVerificacao(kind ?? null); setDevChecksOpen(true); }}
                   onAddGate={(id, previousId) => setMessages((current) => current.map((item) => item.id === qualityMessage.id
                     ? { ...item, qualityGateIds: (item.qualityGateIds ?? []).map((old) => old === previousId ? id : old) } : item))}
                   onFix={(prompt, label) => window.dispatchEvent(new CustomEvent("agork:thread-send", {
                     detail: { threadId: qualityMessage.threadId ?? thread.id, text: prompt, selectedAgentId: qualityMessage.agentId,
                       direct: true, preserveDraft: true, qualityCorrection: label },
                   }))}
-                /> : null}
+                /></Box> : null}
                 {message.images?.filter((image) => image.root === projetoAtual?.root || image.root === "chat").map((image) => <ImagemDoProjeto key={`${image.root}:${image.path}`} path={image.path} />)}
                 {mostrarBotaoThread && <Group className="chat-thread-actions" gap="xs">
                   <ThreadQualityStatus ids={thread.messages.flatMap((item) => item.qualityGateIds ?? [])} />
@@ -4494,6 +4495,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
       </Box>
       <DevChecksModal
         opened={devChecksOpen}
+        focusKind={focoVerificacao}
         projectRoot={projetoAtual?.root ?? null}
         projectName={projetoAtual?.appearance?.displayName || projetoAtual?.name || ""}
         activeWorktreePath={activeWorktree?.path ?? null}

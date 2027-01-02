@@ -50,7 +50,7 @@ export function PainelRevisar({ projectRoot, messageKey, threadId }: { projectRo
       <Stack gap={0} pb="md">
         <Group px="sm" py={6} justify="space-between" wrap="nowrap" align="flex-start">
           <Box style={{ flex: 1, minWidth: 0 }}>
-            {ids.length ? <CartaoQualityGate ids={ids} showOpen={false} recolhido onOpen={() => {}}
+            {ids.length ? <CartaoQualityGate ids={ids} showOpen={false} recolhido
               onFix={(prompt, label, gate) => corrigir(prompt, label, gate.id)}
               onAddGate={(id, anterior) => mensagensStore.set(messageKey, (atual) => atual.map((message) =>
                 message.qualityGateIds?.includes(anterior)

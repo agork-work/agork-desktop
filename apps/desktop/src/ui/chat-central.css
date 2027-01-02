@@ -125,6 +125,12 @@
   align-items: flex-start;
 }
 
+.chat-message__aligned {
+  width: 100%;
+  box-sizing: border-box;
+  padding-left: 34px; /* avatar 26px + gap 8px: mesmo recuo do balão */
+}
+
 .chat-message__meta {
   width: 100%;
   max-width: 100%;

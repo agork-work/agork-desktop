@@ -1,16 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { Badge, Button, Code, Group, Loader, Modal, Paper, ScrollArea, Stack, Text, Tooltip } from "@mantine/core";
+import { Badge, Button, Group, Loader, Modal, Paper, ScrollArea, Stack, Text } from "@mantine/core";
 import { IconAlertCircle, IconCheck, IconChevronDown, IconCircleX, IconClock, IconPlayerStop, IconRefresh, IconShieldCheck, IconX } from "@tabler/icons-react";
 import {
-  cancelQualityGate, getQualityGate, listenQualityGates, previewQualityGate, readQualityGateFile,
-  montarPedidoDeCorrecao, refreshQualityGate, startQualityGate, type QualityGateRecord, type QualityFixCycle,
+  cancelQualityGate, getQualityGate, listenQualityGates, previewQualityGate,   montarPedidoDeCorrecao, refreshQualityGate, startQualityGate, type QualityGateRecord, type QualityFixCycle,
   getQualityFixCycle, listenQualityFixes, stopQualityFix, continueQualityFix, acceptQualityFix, getQualityFixFiles, loadQualityPreferences, type QualityFixFile,
 } from "../api/quality-gate";
 import { lerPerfil } from "../api/settings";
 import { CodeDiffViewer } from "./CodeDiffViewer";
 import { useConfirmar } from "./Confirmacao";
 import { useT, useTextoDoErro } from "./i18n";
-import { parseQualityOutput, qualityCheckName } from "./quality-output";
+import { qualityCheckName } from "./quality-output";
 
 function useGates(ids: string[], refresh: boolean, element?: RefObject<HTMLDivElement | null>) {
   const key = [...new Set(ids)].join(",");
@@ -139,7 +138,7 @@ export function ThreadQualityStatus({ ids, onOpen }: { ids: string[]; onOpen?: (
 }
 
 export function CartaoQualityGate({ ids, onOpen, onFix, onAddGate, showOpen = true, recolhido = false }: {
-  ids: string[]; onOpen: () => void; showOpen?: boolean; recolhido?: boolean; onFix: (prompt: string, label: string, gate: QualityGateRecord) => void; onAddGate: (id: string, previousId: string) => void;
+  ids: string[]; onOpen?: (kind?: string) => void; showOpen?: boolean; recolhido?: boolean; onFix: (prompt: string, label: string, gate: QualityGateRecord) => void; onAddGate: (id: string, previousId: string) => void;
 }) {
   const t = useT();
   const textoDoErro = useTextoDoErro();
@@ -165,10 +164,6 @@ export function CartaoQualityGate({ ids, onOpen, onFix, onAddGate, showOpen = tr
     }).catch(console.error);
     return () => { live = false; };
   }, [cycleGateIds]);
-  const [file, setFile] = useState<{ path: string; line: number; content: string } | null>(null);
-  const selectedLine = useRef<HTMLDivElement>(null);
-  useEffect(() => { selectedLine.current?.scrollIntoView({ block: "center" }); }, [file]);
-  const [output, setOutput] = useState<{ label: string; text: string } | null>(null);
   const [fixFiles, setFixFiles] = useState<QualityFixFile[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -190,15 +185,11 @@ export function CartaoQualityGate({ ids, onOpen, onFix, onAddGate, showOpen = tr
       onAddGate(id, gate.id);
     } catch (e) { setError(textoDoErro(e)); } finally { setBusy(null); }
   };
-  const openFile = async (id: string, path: string, line: number) => {
-    try { setFile({ path, line, content: await readQualityGateFile(id, path) }); }
-    catch (e) { setError(textoDoErro(e)); }
-  };
   if (!grouped.length) return <div ref={cardRef} />;
   return <Paper ref={cardRef} withBorder={!recolhido} p={recolhido ? 0 : "sm"} radius="md" mt={recolhido ? 0 : "sm"} bg={recolhido ? "transparent" : undefined}>
     <Stack gap="xs">
       {showOpen && <Group justify="space-between">
-        <Button size="compact-xs" variant="subtle" leftSection={<IconShieldCheck size={15} />} onClick={onOpen}>Quality Gate</Button>
+        <Button size="compact-xs" variant="subtle" leftSection={<IconShieldCheck size={15} />} onClick={() => onOpen?.()}>Quality Gate</Button>
       </Group>}
       {grouped.map((gate) => {
         const cycle = cycles[JSON.stringify([gate.originRunId, gate.repoPath])];
@@ -241,22 +232,13 @@ export function CartaoQualityGate({ ids, onOpen, onFix, onAddGate, showOpen = tr
             <summary style={{ cursor: "pointer", display: "flex", alignItems: "center", gap: 4, fontSize: "var(--mantine-font-size-sm)" }}><IconChevronDown size={13} /> {t("Ver verificações")}</summary>
             <Stack gap="xs" mt="xs">
               {shown.checks.map((check) => {
-                const parsed = parseQualityOutput(check.output);
                 const color = check.status === "passed" ? "green" : check.status === "failed" || check.status === "timed_out" ? "red" : check.status === "warning" ? "yellow" : "gray";
-                return <BoxCheck key={check.checkId}>
-                  <Group gap="xs" wrap="wrap">
-                    <Badge color={color} size="xs">{t(check.status)}</Badge>
-                    <Tooltip label={check.label}><Text size="sm" fw={500}>{t(qualityCheckName(check.kind))}</Text></Tooltip>
-                    <Text size="xs" c="dimmed">{(check.durationMs / 1000).toFixed(1)}s</Text>
-                  </Group>
-                  <Code block>{check.label}</Code>
-                  {parsed.diagnostics.map((d, i) => <Group key={i} gap="xs">
-                    <Button size="compact-xs" variant="subtle" onClick={() => void openFile(gate.id, d.path, d.line)}>{d.path}:{d.line}</Button>
-                    <Text size="xs">{d.message}</Text>
-                  </Group>)}
-                  {!parsed.diagnostics.length && parsed.fallback && <Code block>{parsed.fallback}</Code>}
-                  {check.output && <Button size="compact-xs" variant="subtle" onClick={() => setOutput({ label: check.label, text: check.output })}>{t("Ver saída completa")}</Button>}
-                </BoxCheck>;
+                return <Group key={check.checkId} gap="xs" wrap="nowrap" data-check-kind={check.kind}>
+                  <Badge color={color} size="xs">{t(check.status)}</Badge>
+                  {onOpen ? <Button size="compact-xs" variant="subtle" onClick={() => onOpen(check.kind)}>{t(qualityCheckName(check.kind))}</Button>
+                    : <Text size="sm" fw={500}>{t(qualityCheckName(check.kind))}</Text>}
+                  <Text size="xs" c="dimmed">{(check.durationMs / 1000).toFixed(1)}s</Text>
+                </Group>;
               })}
             </Stack>
           </details>
@@ -269,19 +251,11 @@ export function CartaoQualityGate({ ids, onOpen, onFix, onAddGate, showOpen = tr
       })}
       {error && <Text size="xs" c="red" role="alert">{error}</Text>}
     </Stack>
-    <Modal opened={Boolean(output)} onClose={() => setOutput(null)} title={output?.label} size="lg">
-      <Stack><ScrollArea.Autosize mah={450}><Code block>{output?.text}</Code></ScrollArea.Autosize>
-        <Button onClick={() => void navigator.clipboard.writeText(output?.text ?? "")}>{t("Copiar")}</Button></Stack>
-    </Modal>
     <Modal opened={fixFiles !== null} onClose={() => setFixFiles(null)} title={t("Alterações da correção")} size="xl">
       <ScrollArea.Autosize mah={550}><Stack>{fixFiles?.map((file) => <Stack key={`${file.attempt}:${file.path}`}>
         <Text size="sm" fw={500}>{t("Tentativa")} {file.attempt} · {file.path}</Text>
         <CodeDiffViewer path={file.path} original={file.original} updated={file.updated} />
       </Stack>)}</Stack></ScrollArea.Autosize>
-    </Modal>
-    <Modal opened={Boolean(file)} onClose={() => setFile(null)} title={file ? `${file.path}:${file.line}` : ""} size="xl">
-      <ScrollArea.Autosize mah={500}><Code block>{file?.content.split("\n").map((line, i) =>
-        <div key={i} ref={i + 1 === file.line ? selectedLine : undefined} style={{ background: i + 1 === file.line ? "var(--mantine-color-yellow-light)" : undefined }}>{String(i + 1).padStart(4)}  {line}</div>)}</Code></ScrollArea.Autosize>
     </Modal>
   </Paper>;
 }
@@ -296,6 +270,3 @@ function DetalheDoCiclo({ detail, cor }: { detail: string; cor: string }) {
   </>;
 }
 
-function BoxCheck({ children }: { children: React.ReactNode }) {
-  return <Paper withBorder p="xs" radius="sm"><Stack gap={4}>{children}</Stack></Paper>;
-}
