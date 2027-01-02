@@ -2,6 +2,7 @@
 //! execuções de workflow e de terminal. A especificação está em `apps/desktop/CONTRATO.md`.
 //! As regras de domínio ficam em `agork-core`; este crate só traduz e expõe.
 
+pub mod artifact_run;
 pub mod aws_sso;
 pub mod cloud;
 pub mod commands;
@@ -25,5 +26,6 @@ pub mod skills_security;
 pub mod state;
 pub mod sudo_prompt;
 pub mod terminal;
+pub mod thread_manager;
 pub mod vault_env;
 pub mod workflow;

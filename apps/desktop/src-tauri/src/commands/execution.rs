@@ -30,6 +30,7 @@ pub fn start_run(
     editor_mode: bool,
     editor_workspace_root: Option<String>,
     worktree_path: Option<String>,
+    project_root: Option<String>,
 ) -> Result<(), ErroApp> {
     let mut pedido = request.trim().to_string();
     if pedido.is_empty() {
@@ -38,6 +39,9 @@ pub fn start_run(
             "escreva o pedido antes de executar",
         ));
     }
+    let rascunho_de_artifact = run_id
+        .as_deref()
+        .and_then(crate::artifact_run::pasta_de_rascunho);
     let cumprimento_simples = eh_cumprimento_simples(&pedido);
     let modo_conversa = chat_only || cumprimento_simples;
     if plan_mode && !modo_conversa {
@@ -395,6 +399,15 @@ pub fn start_run(
             _ => nota_github.to_owned(),
         });
     }
+    if let Some(rascunho) = &rascunho_de_artifact {
+        let pastas = resolved_env
+            .env_vars
+            .entry(agork_adapters::process::ENV_CONTEXT_DIRS.to_owned())
+            .or_default();
+        let mut lista = serde_json::from_str::<Vec<String>>(pastas).unwrap_or_default();
+        lista.push(rascunho.to_string_lossy().into_owned());
+        *pastas = serde_json::to_string(&lista).map_err(erro_interno)?;
+    }
     let mut mcp_servers = resolved_env.mcp_servers.clone();
     // Jira conectado: os agentes recebem o MCP dele. Um servidor "jira" configurado à mão
     // continua valendo no lugar (#149).
@@ -453,7 +466,7 @@ pub fn start_run(
             _ => contexto_modelos,
         });
     }
-    if !chat_only {
+    if !chat_only || rascunho_de_artifact.is_some() {
         garantir_trust_diretorio(&raiz);
     }
     if agentes.is_empty() {
@@ -531,9 +544,11 @@ pub fn start_run(
     let antigravity = agentes
         .iter()
         .any(|agente| agente.tool == Some(Tool::Antigravity));
-    let solicita_criacao_de_imagem = pedido_pede_geracao_de_imagem(&pedido_atual);
-    let solicita_edicao_de_imagem =
-        !imagens_anexadas.is_empty() && pedido_pede_edicao_de_imagem(&pedido_atual);
+    let solicita_criacao_de_imagem =
+        rascunho_de_artifact.is_none() && pedido_pede_geracao_de_imagem(&pedido_atual);
+    let solicita_edicao_de_imagem = rascunho_de_artifact.is_none()
+        && !imagens_anexadas.is_empty()
+        && pedido_pede_edicao_de_imagem(&pedido_atual);
     let preparar_resultado_de_imagem = solicita_criacao_de_imagem || solicita_edicao_de_imagem;
     let tarefa_de_imagem_antigravity = antigravity && preparar_resultado_de_imagem;
     // Threads longas trazem instruções e imagens antigas que competem com o pedido atual.
@@ -542,7 +557,8 @@ pub fn start_run(
     if tarefa_de_imagem_antigravity {
         pedido = format!("Solicitação atual do usuário:\n{pedido_atual}");
     }
-    if chat_only {
+    // Anexos da conversa de um artifact não podem virar arquivos do projeto.
+    if chat_only && rascunho_de_artifact.is_none() {
         let mut referencias_de_imagem = Vec::new();
         if !attachments.is_empty() {
             let pasta_anexos = raiz.join("attachments");
@@ -718,9 +734,18 @@ pub fn start_run(
     }
     drop(runs);
     if !chat_only && !qualidade_correcao {
-        let project = bloquear(&state.project)?.as_ref().map(|p| p.root.clone());
+        let project = project_root
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                bloquear(&state.project)
+                    .ok()
+                    .and_then(|p| p.as_ref().map(|p| p.root.clone()))
+            });
         if let (Some(project), Some(agent)) = (project, agentes.first()) {
-            crate::quality_fix::stop_project(&app, &project.to_string_lossy());
+            crate::quality_fix::stop_project_for_root(&app, &project.to_string_lossy(), &raiz);
             let stored_agent = {
                 let store = bloquear(&state.store)?;
                 store

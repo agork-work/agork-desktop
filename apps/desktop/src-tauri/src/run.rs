@@ -173,6 +173,9 @@ struct EventContext {
 
 impl EventContext {
     fn emitir_agora(&self, app: &AppHandle, evento: RunEvent, node: Option<String>) {
+        if crate::artifact_run::receber_evento(app, &self.run_id, &evento) {
+            return;
+        }
         let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
         if let Some(payload) = envelopar(evento, &self.run_id, &self.thread_id, sequence, node) {
             let _ = app.emit(EVENTO_EXECUCAO, payload);
@@ -1357,6 +1360,14 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
                 },
                 None,
             );
+            crate::artifact_run::encerrar(
+                &app,
+                &event_context.run_id,
+                StatusFinal::Failed,
+                &[],
+                None,
+                "",
+            );
             crate::quality_fix::notify_fix_finished(
                 &event_context.run_id,
                 StatusFinal::Failed,
@@ -1364,6 +1375,7 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
                 0,
                 0,
                 Some("Falha ao registrar a execução.".into()),
+                "",
             );
             return;
         }
@@ -1377,6 +1389,7 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
                         .err()
                         .map(|message| ErroApp::new("run.workspace_failed", message));
                     let cancelled = error.is_none();
+                    let erro_artifact = error.clone();
                     registro.status = if cancelled { "cancelled" } else { "failed" }.into();
                     registro.finished_at = Some(started_at);
                     let _ = salvar_registro_run(&app, &registro);
@@ -1398,6 +1411,18 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
                         },
                         None,
                     );
+                    crate::artifact_run::encerrar(
+                        &app,
+                        &event_context.run_id,
+                        if cancelled {
+                            StatusFinal::Cancelled
+                        } else {
+                            StatusFinal::Failed
+                        },
+                        &[],
+                        erro_artifact,
+                        "",
+                    );
                     crate::quality_fix::notify_fix_finished(
                         &event_context.run_id,
                         if cancelled {
@@ -1409,6 +1434,7 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
                         0,
                         0,
                         None,
+                        "",
                     );
                     return;
                 }
@@ -1479,7 +1505,9 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
             pending_approval_id,
         };
         let mut uso_execucao = agork_cloud::UsageAccumulator::default();
+        let mut resposta = UltimaResposta::default();
         let mut ao_evento = |evento: EngineEvent| {
+            resposta.registrar(&evento);
             match &evento {
                 EngineEvent::TaskUpdated {
                     batch_id,
@@ -1760,22 +1788,27 @@ pub fn iniciar(app: AppHandle, config: RunConfig) -> RunSession {
                 changes,
                 error,
                 ..
-            } => Some((
-                *status,
-                changes.clone(),
-                error.as_ref().map(ToString::to_string),
-            )),
+            } => Some((*status, changes.clone(), error.clone())),
             _ => None,
         };
         event_context.emitir(&app, fim, None);
         if let Some((status, changes, error)) = fix_result {
+            crate::artifact_run::encerrar(
+                &app,
+                &event_context.run_id,
+                status,
+                &changes,
+                error.clone(),
+                resposta.texto(),
+            );
             crate::quality_fix::notify_fix_finished(
                 &event_context.run_id,
                 status,
                 &changes,
                 fix_input,
                 fix_output,
-                error,
+                error.map(|erro| erro.to_string()),
+                resposta.texto(),
             );
         }
     });
@@ -1906,6 +1939,48 @@ fn evento_do_historico(evento: &EngineEvent) -> Option<RunEvent> {
 }
 
 /// Evento de fim, com o motivo da falha em código.
+/// O que o agente escreveu depois da última ferramenta: a explicação final da execução.
+#[derive(Default)]
+struct UltimaResposta {
+    completo: String,
+    parcial: String,
+    nova: bool,
+}
+
+impl UltimaResposta {
+    fn registrar(&mut self, evento: &EngineEvent) {
+        let (texto, completo) = match evento {
+            EngineEvent::Agent(AgentEvent::Text(texto)) => (texto, true),
+            EngineEvent::Agent(AgentEvent::TextDelta(texto)) => (texto, false),
+            EngineEvent::Agent(AgentEvent::ToolUse { .. } | AgentEvent::ToolActivity { .. }) => {
+                self.nova = true;
+                return;
+            }
+            _ => return,
+        };
+        if std::mem::take(&mut self.nova) {
+            self.completo.clear();
+            self.parcial.clear();
+        }
+        if completo {
+            if !self.completo.is_empty() {
+                self.completo.push('\n');
+            }
+            self.completo.push_str(texto);
+        } else {
+            self.parcial.push_str(texto);
+        }
+    }
+
+    fn texto(&self) -> &str {
+        if self.completo.trim().is_empty() {
+            &self.parcial
+        } else {
+            &self.completo
+        }
+    }
+}
+
 fn evento_de_fim(resultado: &WorkflowRun, agentes: &[Agent]) -> RunEvent {
     let (status, error, base) = match &resultado.outcome {
         RunState::Completed => (
@@ -2145,6 +2220,26 @@ mod tests {
         assert!(!runs["b"].cancelar_flag.load(Ordering::SeqCst));
         cancelar_execucao_por_id(&runs, "inexistente");
         assert!(!runs["b"].cancelar_flag.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn ultima_resposta_fica_com_o_texto_depois_das_ferramentas() {
+        let agente = |e| EngineEvent::Agent(e);
+        let ferramenta = || {
+            agente(AgentEvent::ToolUse {
+                name: "Read".into(),
+                summary: String::new(),
+            })
+        };
+        let mut r = UltimaResposta::default();
+        r.registrar(&agente(AgentEvent::Text("vou olhar".into())));
+        r.registrar(&ferramenta());
+        r.registrar(&agente(AgentEvent::TextDelta("não ".into())));
+        r.registrar(&agente(AgentEvent::TextDelta("dá".into())));
+        assert_eq!(r.texto(), "não dá");
+        r.registrar(&agente(AgentEvent::Text("não dá".into())));
+        r.registrar(&ferramenta());
+        assert_eq!(r.texto(), "não dá");
     }
 
     #[test]

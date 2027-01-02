@@ -1,8 +1,8 @@
 {
-  "version": "0.6.0",
-  "buildId": "0.6.0+2fe16cf.1798827770264",
-  "builtAt": "2027-01-01T18:22:50.264Z",
-  "title": "Notas da versão v0.6.0",
-  "summary": "Build 2fe16cf gerado em 01/01/2027, 18:22:50.",
-  "body": "## Notas da versão `v0.6.0`\n\n\n### Commits incluídos\n- feat(ui): thread em tela cheia com painéis Revisar, Ambiente e Terminal (#175) ()\n- ci(release): adicionar build e updater para Windows x86_64 (#95) ()\n- chore: adicionar CODEOWNERS para revisão obrigatória na main ()\n- Merge pull request #173 from agork-work/release-v0.6.0-97 ()\n- fix: mark local session preview counts as partial (#97) ()\n- Merge pull request #171 from agork-work/claude/project-thread-qn31m9 ()\n- Merge branch 'release-v0.6.0-93' into claude/project-thread-qn31m9 ()\n- Merge pull request #169 from agork-work/claude/project-thread-k2qw5a ()\n- Agrupar o uso de ferramentas nas threads (#170) ()\n- Mostrar um botão de PRs por conversa no chat principal (#167) ()\n- Merge pull request #165 from agork-work/release-v0.6.0-164 ()\n- Levar Quality Gate do repositório para o botão do cabeçalho (#164) ()\n- Trocar seletor Chat/Código por opção no seletor de projeto (#164) ()\n- Merge pull request #162 from agork-work/ci/161-release-macos-linux ()\n- ci(release): gera artefatos somente para macOS e Linux nas releases (#161) ()"
+  "version": "0.6.1",
+  "buildId": "0.6.1+92bac8e.1798853020934",
+  "builtAt": "2027-01-02T01:23:40.933Z",
+  "title": "Notas da versão v0.6.1",
+  "summary": "Build 92bac8e gerado em 02/01/2027, 01:23:41.",
+  "body": "## Notas da versão `v0.6.1`\n\n\n### Commits incluídos\n- Merge pull request #187 from agork-work/feat/180-agent-threads-e2e ()\n- Merge branch 'release-v0.6.1' into feat/180-agent-threads-e2e ()\n- Merge pull request #186 from agork-work/feat/181-artifacts-e2e ()\n- feat(threads): expor política de criação de threads por projeto nas Configurações (#180) ()\n- feat(artifacts): conectar comandos Tauri e ArtifactsWorkspace na UI (#181) ()\n- Merge pull request #185 from agork-work/feat/110-remove-unused-code ()\n- chore(cleanup): remover comandos sem uso e flag legada do Google Drive (#110) ()\n- Merge pull request #183 from agork-work/feat/181-project-artifacts ()\n- Merge pull request #182 from agork-work/feat/180-agent-create-threads ()\n- Merge branch 'release-v0.6.1' into feat/181-project-artifacts ()"
 }

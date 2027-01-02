@@ -1,16 +1,34 @@
 //! Baixa as skills padrão (`agork-work/skills`) a cada build para embuti-las no app.
 //! Falhas de rede nunca quebram o build: mantém a última cópia local, se houver.
 //! Defina `AGORK_SKIP_SKILLS_FETCH=1` para pular o download (ex.: builds offline).
+//! Com `AGORK_REQUIRE_SKILLS=1` (release), o build falha se nenhuma skill for embutida.
 
 use std::path::Path;
 use std::process::Command;
 
 const REPO: &str = "https://github.com/agork-work/skills.git";
+const SKILLS_DIR: &str = "resources/default-skills";
 
 fn main() {
     tauri_build::build();
+    baixar_skills();
+    if std::env::var_os("AGORK_REQUIRE_SKILLS").is_some() && !tem_skills(SKILLS_DIR.as_ref()) {
+        panic!("nenhuma skill padrão para embutir: confira o acesso a {REPO}");
+    }
+}
+
+fn tem_skills(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| entry.path().join("SKILL.md").is_file())
+    })
+}
+
+fn baixar_skills() {
     println!("cargo:rerun-if-env-changed=AGORK_SKIP_SKILLS_FETCH");
-    let dir = Path::new("resources/default-skills");
+    println!("cargo:rerun-if-env-changed=AGORK_REQUIRE_SKILLS");
+    let dir = Path::new(SKILLS_DIR);
     let _ = std::fs::create_dir_all(dir);
     let _ = std::fs::write(dir.join(".gitkeep"), "");
     if std::env::var_os("AGORK_SKIP_SKILLS_FETCH").is_some() {

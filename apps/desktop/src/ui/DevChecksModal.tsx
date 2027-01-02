@@ -51,7 +51,7 @@ import {
   type DevServerStatus,
   type TaskWorktreeInfo,
 } from "../api/dev_harness";
-import { useT } from "./i18n";
+import { useT, useTextoDoErro } from "./i18n";
 import { useConfirmar } from "./Confirmacao";
 
 interface Props {
@@ -63,6 +63,7 @@ interface Props {
   onClose: () => void;
   onSendFailuresToAgent: (prompt: string) => void;
   onQualityFix: (prompt: string, label: string, gate: QualityGateRecord) => void;
+  focusKind?: string | null;
 }
 
 export function DevChecksModal({
@@ -74,10 +75,26 @@ export function DevChecksModal({
   onClose,
   onSendFailuresToAgent,
   onQualityFix,
+  focusKind = null,
 }: Props) {
   const t = useT();
+  const textoDoErro = useTextoDoErro();
   const prQuality = usePrepararPr();
   const confirmar = useConfirmar();
+  useEffect(() => {
+    if (!opened || !focusKind) return;
+    setActiveTab("quality");
+    const timer = window.setTimeout(() => {
+      const el = document.querySelector<HTMLElement>(`[data-check-kind="${CSS.escape(focusKind)}"]`);
+      if (!el) return;
+      el.closest("details")?.setAttribute("open", "");
+      el.scrollIntoView({ block: "center", behavior: "smooth" });
+      el.style.outline = "2px solid var(--mantine-color-blue-5)";
+      el.style.borderRadius = "6px";
+      window.setTimeout(() => { el.style.outline = ""; }, 1600);
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [opened, focusKind]);
   const [stacks, setStacks] = useState<string[]>([]);
   const [checks, setChecks] = useState<DevCheckCommand[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -208,7 +225,7 @@ export function DevChecksModal({
       const available = [...checks, ...savedCustom].map(c => c.id);
       setSelectedIds(preferences.selectedCheckIds?.filter(id => available.includes(id)) ?? available);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(textoDoErro(e));
     } finally {
       setLoading(false);
     }
@@ -238,7 +255,7 @@ export function DevChecksModal({
       const st = await iniciarDevServer(projectRoot, devServerCmd.trim());
       setDevServer(st);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(textoDoErro(e));
     } finally {
       setDevServerBusy(false);
     }
@@ -252,7 +269,7 @@ export function DevChecksModal({
       await pararDevServer(projectRoot);
       await carregarDevServer();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(textoDoErro(e));
     } finally {
       setDevServerBusy(false);
     }
@@ -267,7 +284,7 @@ export function DevChecksModal({
       setNewBranch("");
       await carregarWorktrees();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(textoDoErro(e));
     } finally {
       setWtBusy(false);
     }
@@ -291,7 +308,7 @@ export function DevChecksModal({
       await removerWorktreeTarefa(projectRoot, wtPath, dirty, dirty ? preview.snapshot : undefined);
       await carregarWorktrees();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(textoDoErro(e));
     } finally {
       setWtBusy(false);
     }
@@ -321,7 +338,7 @@ export function DevChecksModal({
       onSendFailuresToAgent(prompt);
       onClose();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(textoDoErro(e));
     } finally {
       setWtBusy(false);
     }
@@ -395,7 +412,7 @@ export function DevChecksModal({
       stopGateListener.current = null;
       manualGate.current = null;
       setRunning(false);
-      setError(e instanceof Error ? e.message : String(e));
+      setError(textoDoErro(e));
     }
   }
 
@@ -404,7 +421,7 @@ export function DevChecksModal({
     try {
       await cancelQualityGate(manualGate.current);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(textoDoErro(e));
     }
   }
 
@@ -485,7 +502,7 @@ export function DevChecksModal({
             saveFixPreferences(autoFixEnabled, attempts);
           }} />
         {lastGateIds.length > 0 && <CartaoQualityGate ids={lastGateIds} showOpen={false}
-          onOpen={() => {}} onFix={onQualityFix}
+          onFix={onQualityFix}
           onAddGate={(id, previousId) => setLastGateIds((ids) => ids.map((old) => old === previousId ? id : old))}
         />}
         <Group justify="space-between">
@@ -542,7 +559,7 @@ export function DevChecksModal({
                               setSelectedIds(next);
                               if (projectRoot) void loadQualityPreferences(projectRoot)
                                 .then(p => saveQualityPreferences(projectRoot, { ...p, selectedCheckIds: next }))
-                                .catch(e => setError(String(e)));
+                                .catch(e => setError(textoDoErro(e)));
                             }}
                           />
                           <Badge size="xs" variant="outline" color={isCustom ? "grape" : "gray"}>

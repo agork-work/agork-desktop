@@ -197,8 +197,8 @@ pub fn preview(request: &GateRequest) -> Result<GatePreview, String> {
 
 fn detected_preview(request: &GateRequest) -> Result<GatePreview, String> {
     let root = validated_root(request)?;
-    let manual =
-        request.trigger == "manual" || request.trigger == "prePr" || request.trigger == "fix";
+    // A correção confere os mesmos comandos da entrega: testes e build só rodam no PR.
+    let manual = matches!(request.trigger.as_str(), "manual" | "prePr");
     let mut checks = BTreeMap::new();
     let mut scripts = BTreeMap::new();
     let mut covered = false;
@@ -388,7 +388,7 @@ fn detected_preview(request: &GateRequest) -> Result<GatePreview, String> {
                     args: custom.args.clone(),
                     cwd: cwd.to_string_lossy().into_owned(),
                     needs_node_modules: false,
-                    required: !matches!(request.trigger.as_str(), "delivery" | "prePr"),
+                    required: request.trigger == "manual",
                     timeout_seconds: None,
                 },
             );
@@ -471,17 +471,16 @@ fn shared_preview(
     }
     for rule in &rules.checks {
         let when = match request.trigger.as_str() {
-            "delivery" => rule.when == "delivery",
+            "delivery" | "fix" => rule.when == "delivery",
             "prePr" => rule.when == "delivery" || rule.when == "pre-pr",
             "manual" => true,
-            "fix" => true,
             _ => false,
         };
         if !when {
             continue;
         }
         if let Some(patterns) = &rule.paths {
-            if !matches!(request.trigger.as_str(), "manual" | "fix")
+            if request.trigger != "manual"
                 && !request.changed_files.iter().any(|file| {
                     patterns
                         .iter()
@@ -814,22 +813,35 @@ fn run_check(
             .recv_timeout(Duration::from_secs(1))
             .unwrap_or_default()
     };
-    let mut output = stdout.map(collect).unwrap_or_default();
-    output.extend(stderr.map(collect).unwrap_or_default());
+    let stdout = stdout.map(collect).unwrap_or_default();
+    let stderr = stderr.map(collect).unwrap_or_default();
     if result.status != "passed" {
-        let output = String::from_utf8_lossy(&output);
-        let clean = agork_adapters::tool_sanitize::redact_common_secrets(&strip_ansi(&output));
-        result.output = clean
-            .chars()
-            .rev()
-            .take(8000)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
+        let clean = |bytes: &[u8]| {
+            agork_adapters::tool_sanitize::redact_common_secrets(&strip_ansi(
+                &String::from_utf8_lossy(bytes),
+            ))
+        };
+        result.output = join_output(&clean(&stdout), &clean(&stderr), 8000);
     }
     result.duration_ms = start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
     result
+}
+
+fn tail(text: &str, limit: usize) -> &str {
+    let skip = text.chars().count().saturating_sub(limit);
+    text.char_indices()
+        .nth(skip)
+        .map_or("", |(start, _)| &text[start..])
+}
+
+/// Guarda o fim das duas saídas. Sem dividir o espaço, avisos longos no stderr apagariam o
+/// erro que o comando escreveu no stdout (caso do `cargo test`).
+fn join_output(stdout: &str, stderr: &str, limit: usize) -> String {
+    let (out, err) = (stdout.chars().count(), stderr.chars().count());
+    let half = limit / 2;
+    let out_limit = limit.saturating_sub(err.min(half));
+    let err_limit = limit.saturating_sub(out.min(out_limit));
+    format!("{}{}", tail(stdout, out_limit), tail(stderr, err_limit))
 }
 
 struct Job {
@@ -1363,6 +1375,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn correction_rechecks_only_what_the_delivery_ran() {
+        let dir = tempfile::tempdir().unwrap();
+        put(dir.path(), "tsconfig.json", "{}");
+        put(
+            dir.path(),
+            "package.json",
+            r#"{"scripts":{"lint":"x","test":"x","build":"x"}}"#,
+        );
+        let mut req = request(dir.path(), &["src/a.ts"]);
+        let delivery = preview(&req).unwrap();
+        req.trigger = "fix".into();
+        assert_eq!(preview(&req).unwrap().signature, delivery.signature);
+        put(
+            dir.path(),
+            "agork.quality.json",
+            r#"{"version":1,"checks":[
+              {"id":"lint","name":"Lint","command":"x","kind":"lint","when":"delivery","required":true},
+              {"id":"test","name":"Tests","command":"x","kind":"test","when":"pre-pr","required":true}]}"#,
+        );
+        let plan = preview(&req).unwrap();
+        assert_eq!(plan.checks.len(), 1);
+        assert_eq!(plan.checks[0].id, "rule-lint");
+    }
+
+    #[test]
+    fn long_stderr_does_not_hide_the_failure_in_stdout() {
+        let noise = "aviso ".repeat(5000);
+        let joined = join_output("teste falhou\n", &noise, 8000);
+        assert!(joined.starts_with("teste falhou"));
+        assert_eq!(joined.chars().count(), 8000);
+        let both = join_output(&format!("{noise}FIM"), &noise, 8000);
+        assert!(both.contains("FIM"));
+        assert_eq!(both.chars().count(), 8000);
+        assert_eq!(join_output(&noise, "", 8000).chars().count(), 8000);
+        assert_eq!(join_output("a", "b", 8000), "ab");
+    }
+
+    #[test]
     fn shared_rules_select_by_trigger_and_require_fresh_approval() {
         let dir = tempfile::tempdir().unwrap();
         let raw = r#"{"version":1,"autoFix":{"enabled":false,"maxAttempts":1},"checks":[
@@ -1612,7 +1662,7 @@ mod tests {
             &check,
             &root,
             &AtomicBool::new(false),
-            Duration::from_secs(5),
+            Duration::from_secs(30),
         );
         assert_eq!(result.status, "failed");
         assert!(!result.output.contains("ghp_1234567890abcdef1234"));

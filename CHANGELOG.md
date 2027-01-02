@@ -6,6 +6,14 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 
 ## [Não lançado]
 
+## [v0.6.1] - 2027-01-01
+
+### Adicionado
+- Criação de threads independentes por agentes (`create_thread`, `list_threads`, `read_thread`), política por projeto e servidor MCP HTTP local (#180).
+- Substituição de **Report Artifact** por **Artifacts** com **Project report** fixo, schema SQLite de artifacts/versões/agendamentos e lista dedicada (#181).
+- **Artifacts**: a página principal mostra cinco cards com prévia, o Project report e os quatro mais usados ou atualizados. Os demais ficam em lista abaixo (#202).
+- **Artifacts**: conversa à direita da página, com o mesmo componente do chat. O agente responde primeiro, e a página muda quando ele termina; perguntas são respondidas sem mexer nela. A conversa fica salva e usa a skill `artifact-pages`, quando instalada (#200).
+
 ### Alterado
 - A coluna lateral não tem mais o seletor Chat/Código. "Chat (sem projeto)" é a primeira opção do seletor de projeto, com ícone; escolher um projeto entra no modo dele (#164).
 - Repositórios saem da coluna lateral. Branch, PRs abertos, pipeline e Quality Gate de cada repositório ficam num botão no cabeçalho da conversa (#164).
@@ -17,6 +25,10 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 - Botões **Criar PR com IA**, **Criar branch**, **Commit** e **Push** do painel Git: o agente faz isso pela conversa. O painel fica só para consulta (#174).
 
 ### Corrigido
+- **Artifacts** saíam só com o título e o pedido. Agora o agente escolhido escreve a página, a tela mostra o andamento e o erro, e dá para tentar de novo ou atualizar. Os criados antes aparecem como "Sem conteúdo" e podem ser gerados (#198).
+- O aviso de falha ao atualizar as skills padrão não aparece mais quando o download funciona. A release agora falha se o instalador for gerado sem as skills (#196).
+- Quality Gate: a correção automática volta a resolver as falhas que encontra. A nova verificação repete só os comandos da entrega (antes incluía testes e build), alterações com `split(` ou `commit(` não são mais tratadas como remoção de teste, e falhas novas em outros arquivos também vão para o agente (#188).
+- Quality Gate: o agente recebe uma instrução, os comandos que falharam e o erro de todas as verificações. Se ele não corrigir, o cartão mostra a explicação dele, e uma correção interrompida pode ser retomada (#188).
 - Em respostas antigas, a lista de ferramentas aparecia fora do bloco do agente. O `cd pasta &&` não esconde mais o comando, e o detalhe mostra o comando em vez do JSON (#170).
 
 ## [v0.6.0] - 2026-12-31

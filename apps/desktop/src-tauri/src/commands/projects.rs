@@ -228,15 +228,19 @@ pub fn get_project_agent_selection(
 pub fn save_project_settings(
     state: State<'_, AppState>,
     allow_local_disk_search: bool,
+    agent_thread_creation: Option<agork_core::project::AgentThreadCreationPolicy>,
 ) -> Result<ProjectInfoDto, ErroApp> {
     let info = {
         let mut project = bloquear(&state.project)?;
         let project = project
             .as_mut()
             .ok_or_else(|| ErroApp::new("project.none_open", "abra um projeto primeiro"))?;
+        let agent_thread_creation =
+            agent_thread_creation.unwrap_or(project.settings.agent_thread_creation);
         project
             .save_settings(agork_core::ProjectSettings {
                 allow_local_disk_search,
+                agent_thread_creation,
             })
             .map_err(ErroApp::from)?;
         info_do_projeto(project)
@@ -362,25 +366,14 @@ pub fn current_project(state: State<'_, AppState>) -> Result<Option<ProjectInfoD
 /// Projetos recentes que ainda existem no disco, do mais recente para o mais antigo.
 #[tauri::command]
 pub async fn list_projects(state: State<'_, AppState>) -> Result<Vec<ProjectInfoDto>, ErroApp> {
-    let (google_drive_enabled, recentes) = {
+    let recentes = {
         let store = bloquear(&state.store)?;
-        let google_drive_enabled = store
-            .setting("plugins.google_drive.enabled")
-            .map_err(erro_interno)?
-            .is_some_and(|value| value == "true");
-        let recentes = ler_recentes(&store)?;
-        (google_drive_enabled, recentes)
+        ler_recentes(&store)?
     };
     tauri::async_runtime::spawn_blocking(move || {
         recentes
             .into_iter()
-            .filter(|item| {
-                if item.kind == "google-drive" {
-                    google_drive_enabled
-                } else {
-                    Path::new(&item.root).is_dir()
-                }
-            })
+            .filter(|item| Path::new(&item.root).is_dir())
             .collect()
     })
     .await

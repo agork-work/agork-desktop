@@ -41,7 +41,7 @@ export function agruparPorArquivo(alteracoes: FileChange[], projectRoot: string)
   return [...arquivos.values()];
 }
 
-export interface Apontamento extends QualityDiagnostic { gateId: string; repoPath: string; verificacao: string; saida: string }
+export interface Apontamento extends QualityDiagnostic { gateId: string; checkId: string; repoPath: string; verificacao: string; saida: string }
 
 /** Resolve barras, `.` e `..`, para comparar caminhos de fontes diferentes. */
 function normalizar(path: string): string {

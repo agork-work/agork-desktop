@@ -41,6 +41,8 @@ use crate::workflow;
 // `commands::<comando>` válido para o registro do Tauri e para o restante do crate.
 mod conversations;
 pub use conversations::*;
+mod artifacts;
+pub use artifacts::*;
 mod app;
 pub use app::*;
 mod agents;
@@ -1660,6 +1662,7 @@ pub(crate) fn info_do_projeto(projeto: &Project) -> ProjectInfoDto {
         git_config: projeto.git_config.clone(),
         appearance: projeto.appearance.clone(),
         allow_local_disk_search: projeto.settings.allow_local_disk_search,
+        agent_thread_creation: projeto.settings.agent_thread_creation,
         description: projeto.description.clone(),
         directories: projeto
             .directories

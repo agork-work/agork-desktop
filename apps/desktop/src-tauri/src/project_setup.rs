@@ -733,6 +733,7 @@ mod tests {
         existente
             .save_settings(agork_core::project::ProjectSettings {
                 allow_local_disk_search: true,
+                ..Default::default()
             })
             .expect("salva configurações");
         remoto(&pasta, "org/api");

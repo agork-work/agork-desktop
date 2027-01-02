@@ -101,58 +101,6 @@ pub async fn rtk_tool_statuses() -> Vec<RtkToolStatusDto> {
 }
 
 #[tauri::command]
-pub async fn configure_rtk_tool(tool: Tool) -> Result<RtkToolStatusDto, ErroApp> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let rtk = find_executable("rtk", Tool::Codex).map_err(|_| {
-            ErroApp::new(
-                "rtk.not_installed",
-                "RTK não está instalado ou não foi encontrado no PATH",
-            )
-        })?;
-        let args: &[&str] = match tool {
-            Tool::ClaudeCode => &["init", "--global", "--agent", "claude", "--auto-patch"],
-            Tool::Codex => &["init", "--global", "--codex"],
-            Tool::Antigravity => &["init", "--global", "--agent", "antigravity", "--auto-patch"],
-            Tool::OpenCode => &["init", "--global", "--opencode", "--auto-patch"],
-            Tool::DeepSeek | Tool::OpenAiCompatible => {
-                return Err(ErroApp::new(
-                    "rtk.tool_unsupported",
-                    "A ferramenta DeepSeek ainda não tem uma integração de execução no Agork",
-                ));
-            }
-        };
-        let output = Command::new(rtk)
-            .args(args)
-            .output()
-            .map_err(erro_interno)?;
-        if !output.status.success() {
-            let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            let detail = if detail.is_empty() {
-                String::from_utf8_lossy(&output.stdout).trim().to_owned()
-            } else {
-                detail
-            };
-            return Err(ErroApp::new(
-                "rtk.configure_failed",
-                "não foi possível configurar o RTK para esta ferramenta",
-            )
-            .param("detail", detail));
-        }
-        let status = verificar_integracao_rtk(tool);
-        if !status.configured || !status.working {
-            return Err(ErroApp::new(
-                "rtk.verify_failed",
-                "a integração foi criada, mas a verificação do RTK não passou para esta ferramenta",
-            )
-            .param("tool", tool));
-        }
-        Ok(status)
-    })
-    .await
-    .map_err(erro_interno)?
-}
-
-#[tauri::command]
 pub fn billion_context_status() -> BillionContextStatusDto {
     let marker = arquivo_billion_context_enabled().ok();
     let enabled = marker.as_ref().is_some_and(|path| path.is_file());
@@ -179,52 +127,6 @@ pub fn billion_context_status() -> BillionContextStatusDto {
             version: None,
         },
     }
-}
-
-#[tauri::command]
-pub async fn install_billion_context() -> Result<BillionContextStatusDto, ErroApp> {
-    tauri::async_runtime::spawn_blocking(|| {
-        if !billion_context_status().installed {
-            let npm = find_executable("npm", Tool::Codex).map_err(erro_interno)?;
-            let mut command = Command::new(npm);
-            command.args(["install", "--global", "billion-context"]);
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            {
-                let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
-                    ErroApp::new("billion_context.home_missing", "HOME não está definido")
-                })?;
-                command.args(["--prefix", home.join(".local").to_string_lossy().as_ref()]);
-            }
-            let output = command.output().map_err(erro_interno)?;
-            if !output.status.success() {
-                let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-                return Err(ErroApp::new(
-                    "billion_context.install_failed",
-                    if detail.is_empty() {
-                        "npm não conseguiu instalar billion-context".to_owned()
-                    } else {
-                        detail
-                    },
-                ));
-            }
-        }
-
-        let marker = arquivo_billion_context_enabled()?;
-        if let Some(parent) = marker.parent() {
-            fs::create_dir_all(parent).map_err(erro_interno)?;
-        }
-        fs::write(&marker, b"enabled\n").map_err(erro_interno)?;
-        let status = billion_context_status();
-        if !status.installed {
-            return Err(ErroApp::new(
-                "billion_context.install_not_found",
-                "npm terminou a instalação, mas o comando bili não foi encontrado no PATH do Agork",
-            ));
-        }
-        Ok(status)
-    })
-    .await
-    .map_err(erro_interno)?
 }
 
 /// Detecta o catálogo de modelos quando a CLI da ferramenta o expõe.

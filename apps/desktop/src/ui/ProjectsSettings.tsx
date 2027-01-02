@@ -149,6 +149,7 @@ export function ProjectsSettings({
 
   // Restrição de diretório / pesquisa no disco local
   const [allowLocalDiskSearch, setAllowLocalDiskSearch] = useState(false);
+  const [agentThreadCreation, setAgentThreadCreation] = useState<"auto" | "ask" | "deny">("auto");
   const [savingDiskSearch, setSavingDiskSearch] = useState(false);
   const [diskSearchMsg, setDiskSearchMsg] = useState<string | null>(null);
 
@@ -225,6 +226,7 @@ export function ProjectsSettings({
     setAppearanceMsg(null);
     setGitMsg(null);
     setAllowLocalDiskSearch(Boolean(selectedProject.allowLocalDiskSearch));
+    setAgentThreadCreation(selectedProject.agentThreadCreation ?? "auto");
     setDiskSearchMsg(null);
     void refreshGithub(selectedProject.root);
     void obterContaGhProjeto(selectedProject.root)
@@ -292,7 +294,7 @@ export function ProjectsSettings({
     setDiskSearchMsg(null);
     try {
       await abrirProjetoPorCaminho(selectedProject.root);
-      await salvarConfiguracoesProjeto(checked);
+      await salvarConfiguracoesProjeto(checked, agentThreadCreation);
       setDiskSearchMsg(
         checked
           ? "Pesquisa no disco local habilitada para este projeto."
@@ -502,6 +504,38 @@ export function ProjectsSettings({
                           {diskSearchMsg}
                         </Text>
                       )}
+                    </Stack>
+                  </Paper>
+
+                  <Paper p="md" radius="md" withBorder>
+                    <Stack gap="xs">
+                      <Text size="sm" fw={600}>
+                        Criação de threads por agentes
+                      </Text>
+                      <Text size="xs" c="dimmed">
+                        Defina se agentes podem criar threads independentes para tarefas específicas neste projeto.
+                      </Text>
+                      <SegmentedControl
+                        size="xs"
+                        value={agentThreadCreation}
+                        disabled={savingDiskSearch}
+                        onChange={(val) => {
+                          const next = val as "auto" | "ask" | "deny";
+                          if (!selectedProject) return;
+                          const prev = agentThreadCreation;
+                          setAgentThreadCreation(next);
+                          setSavingDiskSearch(true);
+                          void abrirProjetoPorCaminho(selectedProject.root)
+                            .then(() => salvarConfiguracoesProjeto(allowLocalDiskSearch, next))
+                            .catch(() => setAgentThreadCreation(prev))
+                            .finally(() => setSavingDiskSearch(false));
+                        }}
+                        data={[
+                          { label: "Criar direto", value: "auto" },
+                          { label: "Perguntar antes", value: "ask" },
+                          { label: "Não permitir", value: "deny" },
+                        ]}
+                      />
                     </Stack>
                   </Paper>
 

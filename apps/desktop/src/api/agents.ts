@@ -23,7 +23,6 @@ export interface RtkStatus {
 
 export const verificarRtk = () => invoke<RtkStatus>("rtk_status");
 export const verificarIntegracoesRtk = () => invoke<RtkToolStatus[]>("rtk_tool_statuses");
-export const configurarIntegracaoRtk = (tool: Tool) => invoke<RtkToolStatus>("configure_rtk_tool", { tool });
 
 export interface BillionContextStatus {
   installed: boolean;
@@ -32,7 +31,6 @@ export interface BillionContextStatus {
 }
 
 export const verificarBillionContext = () => invoke<BillionContextStatus>("billion_context_status");
-export const instalarBillionContext = () => invoke<BillionContextStatus>("install_billion_context");
 
 export const listarModelosDaFerramenta = (tool: Agent["tool"]) =>
   tool ? invoke<string[]>("list_tool_models", { tool }) : Promise.resolve([]);

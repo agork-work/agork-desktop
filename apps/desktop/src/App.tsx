@@ -20,7 +20,7 @@ import { publicarDecisaoPassos } from "./ui/inbox-decisions";
 import { useQualityOverview } from "./ui/use-quality-overview";
 import { acoesDeQualidade } from "./ui/estado-quality-gate";
 import { qualityCheckName } from "./ui/quality-output";
-import { acceptQualityGate, continueQualityFix, getQualityGate, getQualityFixCycle } from "./api/quality-gate";
+import { acceptQualityGate, continueQualityFix, getQualityGate, getQualityFixCycle, montarPedidoDeCorrecao } from "./api/quality-gate";
 import { lerPerfil } from "./api/settings";
 import { CartaoQualityGate } from "./ui/CartaoQualityGate";
 import type { PlannedStep } from "./ui/step-plan";
@@ -69,7 +69,8 @@ const NovoProjetoModal = lazy(() => import("./ui/NovoProjetoModal").then((module
 const NovaSkillModal = lazy(() => import("./ui/NovaSkillModal").then((module) => ({ default: module.NovaSkillModal })));
 const InitialSetupWizard = lazy(() => import("./ui/InitialSetupWizard").then((module) => ({ default: module.InitialSetupWizard })));
 const SettingsModal = lazy(() => import("./ui/SettingsModal").then((module) => ({ default: module.SettingsModal })));
-const ProjectReportDashboard = lazy(() => import("./ui/ProjectReportDashboard").then((module) => ({ default: module.ProjectReportDashboard })));
+const ArtifactsWorkspace = lazy(() => import("./ui/ArtifactsWorkspace").then((module) => ({ default: module.ArtifactsWorkspace })));
+const ArtifactConversas = lazy(() => import("./ui/ArtifactConversas").then((module) => ({ default: module.ArtifactConversas })));
 const ChatCentralConectado = lazy(() => import("./ui/ChatCentralConectado").then((module) => ({ default: module.ChatCentralConectado })));
 
 // Cabe o cabeçalho da coluna ao lado dos botões nativos do macOS.
@@ -1473,7 +1474,7 @@ export default function App() {
     carregarSkills();
     // Instala a cópia embutida (offline) e depois busca a versão mais recente das skills padrão.
     void sincronizarSkillsPadrao(false)
-      .catch(() => { setSkillsSyncWarning(true); })
+      .catch(() => { /* Sem cópia embutida: só o resultado do download decide o aviso. */ })
       .then(() => {
         carregarSkills();
         return sincronizarSkillsPadrao(true);
@@ -1937,6 +1938,7 @@ export default function App() {
 
   return (
     <I18nProvider language={preferencias.language}>
+    <Suspense fallback={null}><ArtifactConversas /></Suspense>
     <ConfirmacaoProvider>
       <SudoPrompt />
     <UpdateModal
@@ -2107,7 +2109,7 @@ export default function App() {
                       const project = projetosRef.current.find((p) => p.root === item.projectRoot);
                       if (!project) throw new Error("Projeto não encontrado.");
                       const cycle = gate.originRunId ? await getQualityFixCycle(gate.originRunId, gate.repoPath) : null;
-                      if (cycle && ["review", "exhausted", "interrupted"].includes(cycle.state)) {
+                      if (cycle && ["review", "exhausted", "interrupted", "stopped"].includes(cycle.state)) {
                         await continueQualityFix(gate.id);
                         setInboxAtivo(false);
                         await abrirThreadDoProjeto(project, item.threadId);
@@ -2115,8 +2117,7 @@ export default function App() {
                       }
                       setInboxAtivo(false);
                       await abrirThreadDoProjeto(project, item.threadId);
-                      const prompt = gate.checks.filter((c) => ["failed", "timed_out"].includes(c.status))
-                        .map((c) => `${c.label}\n${c.output}`).join("\n\n");
+                      const prompt = await montarPedidoDeCorrecao(gate);
                       window.dispatchEvent(new CustomEvent("agork:thread-send", { detail: {
                         threadId: item.threadId, text: prompt, direct: true, preserveDraft: true, qualityCorrection: "Quality Gate",
                       } }));
@@ -2131,8 +2132,9 @@ export default function App() {
               {reportArtifactProject && projetoAtual?.root === reportArtifactProject.root && !inboxAtivo && !workflowAtivo && !skillsAtivo && !skillEditor && (
                 <Suspense fallback={null}>
                   <Box style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
-                    <ProjectReportDashboard
+                    <ArtifactsWorkspace
                       project={reportArtifactProject}
+                      keepToolActivityInChat={preferencias.keepToolActivityInChat !== false}
                       qualityResults={quality.results}
                       threads={threadsPorProjeto[reportArtifactProject.root] ?? []}
                       messages={mensagensPorProjeto[reportArtifactProject.root] ?? []}
