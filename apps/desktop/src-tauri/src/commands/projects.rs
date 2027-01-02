@@ -228,13 +228,15 @@ pub fn get_project_agent_selection(
 pub fn save_project_settings(
     state: State<'_, AppState>,
     allow_local_disk_search: bool,
+    agent_thread_creation: Option<agork_core::project::AgentThreadCreationPolicy>,
 ) -> Result<ProjectInfoDto, ErroApp> {
     let info = {
         let mut project = bloquear(&state.project)?;
         let project = project
             .as_mut()
             .ok_or_else(|| ErroApp::new("project.none_open", "abra um projeto primeiro"))?;
-        let agent_thread_creation = project.settings.agent_thread_creation;
+        let agent_thread_creation =
+            agent_thread_creation.unwrap_or(project.settings.agent_thread_creation);
         project
             .save_settings(agork_core::ProjectSettings {
                 allow_local_disk_search,

@@ -1660,6 +1660,7 @@ pub(crate) fn info_do_projeto(projeto: &Project) -> ProjectInfoDto {
         git_config: projeto.git_config.clone(),
         appearance: projeto.appearance.clone(),
         allow_local_disk_search: projeto.settings.allow_local_disk_search,
+        agent_thread_creation: projeto.settings.agent_thread_creation,
         description: projeto.description.clone(),
         directories: projeto
             .directories

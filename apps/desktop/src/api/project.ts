@@ -39,8 +39,14 @@ export const salvarProjeto = (input: ProjectSetupInput) =>
 export const inspecionarProjeto = (path: string) => invoke<ProjectInfo>("inspect_project_setup", { path });
 export const cancelarClonagem = () => invoke<void>("cancel_project_setup");
 
-export const salvarConfiguracoesProjeto = (allowLocalDiskSearch: boolean) =>
-  invoke<ProjectInfo>("save_project_settings", { allowLocalDiskSearch });
+export const salvarConfiguracoesProjeto = (
+  allowLocalDiskSearch: boolean,
+  agentThreadCreation?: "auto" | "ask" | "deny"
+) =>
+  invoke<ProjectInfo>("save_project_settings", {
+    allowLocalDiskSearch,
+    agentThreadCreation,
+  });
 
 export const salvarAparenciaProjeto = (appearance: ProjectAppearance | null) =>
   invoke<ProjectInfo>("save_project_appearance", { appearance });
