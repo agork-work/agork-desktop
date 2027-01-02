@@ -3899,7 +3899,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                     <Button mt="xs" size="compact-xs" variant="light" onClick={() => composerRef.current?.focus()}>{t("Responder")}</Button>
                   </Paper>}
                 {!chatOnly && threadViewId && onRevisar && qualityMessage?.qualityGateIds?.length
-                  ? <ThreadQualityStatus ids={qualityMessage.qualityGateIds} onOpen={onRevisar} />
+                  ? <Box className="chat-message__aligned"><ThreadQualityStatus ids={qualityMessage.qualityGateIds} onOpen={onRevisar} /></Box>
                   : !chatOnly && qualityMessage?.qualityGateIds?.length ? <Box className="chat-message__aligned"><CartaoQualityGate
                   ids={qualityMessage.qualityGateIds}
                   onOpen={(kind) => { setFocoVerificacao(kind ?? null); setDevChecksOpen(true); }}
@@ -3911,7 +3911,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                   }))}
                 /></Box> : null}
                 {message.images?.filter((image) => image.root === projetoAtual?.root || image.root === "chat").map((image) => <ImagemDoProjeto key={`${image.root}:${image.path}`} path={image.path} />)}
-                {mostrarBotaoThread && <Group className="chat-thread-actions" gap="xs">
+                {mostrarBotaoThread && <Box className="chat-message__aligned"><Group className="chat-thread-actions" gap="xs">
                   <ThreadQualityStatus ids={thread.messages.flatMap((item) => item.qualityGateIds ?? [])} />
                   {(() => {
                     const estado = estadoDaThread({ raiz: message,
@@ -3963,7 +3963,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                     );
                   })()}
                   {aberta && <Button size="compact-xs" variant="subtle" leftSection={<IconArrowBackUp size={14} />} onClick={() => { setThreadRespostaId(thread.id); composerRef.current?.focus(); }}>{t("Responder nesta thread")}</Button>}
-                </Group>}
+                </Group></Box>}
                 </Box>
               </ChatMessageRow>
               );
