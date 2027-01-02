@@ -39,6 +39,9 @@ pub fn start_run(
             "escreva o pedido antes de executar",
         ));
     }
+    let rascunho_de_artifact = run_id
+        .as_deref()
+        .and_then(crate::artifact_run::pasta_de_rascunho);
     let cumprimento_simples = eh_cumprimento_simples(&pedido);
     let modo_conversa = chat_only || cumprimento_simples;
     if plan_mode && !modo_conversa {
@@ -396,6 +399,15 @@ pub fn start_run(
             _ => nota_github.to_owned(),
         });
     }
+    if let Some(rascunho) = &rascunho_de_artifact {
+        let pastas = resolved_env
+            .env_vars
+            .entry(agork_adapters::process::ENV_CONTEXT_DIRS.to_owned())
+            .or_default();
+        let mut lista = serde_json::from_str::<Vec<String>>(pastas).unwrap_or_default();
+        lista.push(rascunho.to_string_lossy().into_owned());
+        *pastas = serde_json::to_string(&lista).map_err(erro_interno)?;
+    }
     let mut mcp_servers = resolved_env.mcp_servers.clone();
     // Jira conectado: os agentes recebem o MCP dele. Um servidor "jira" configurado à mão
     // continua valendo no lugar (#149).
@@ -454,7 +466,7 @@ pub fn start_run(
             _ => contexto_modelos,
         });
     }
-    if !chat_only {
+    if !chat_only || rascunho_de_artifact.is_some() {
         garantir_trust_diretorio(&raiz);
     }
     if agentes.is_empty() {
@@ -532,7 +544,8 @@ pub fn start_run(
     let antigravity = agentes
         .iter()
         .any(|agente| agente.tool == Some(Tool::Antigravity));
-    let solicita_criacao_de_imagem = pedido_pede_geracao_de_imagem(&pedido_atual);
+    let solicita_criacao_de_imagem =
+        rascunho_de_artifact.is_none() && pedido_pede_geracao_de_imagem(&pedido_atual);
     let solicita_edicao_de_imagem =
         !imagens_anexadas.is_empty() && pedido_pede_edicao_de_imagem(&pedido_atual);
     let preparar_resultado_de_imagem = solicita_criacao_de_imagem || solicita_edicao_de_imagem;
