@@ -56,9 +56,10 @@
 /* Com um painel ao lado, o cabeçalho fica estreito: sobram os ícones. */
 .chat-central { container-type: inline-size; }
 @container (max-width: 680px) {
-  .painel-rotulo, .cabecalho-contexto { display: none; }
-  .painel-botoes .mantine-Button-section:has(+ .mantine-Button-label > .painel-rotulo) { margin-inline-end: 0; }
+  .cabecalho-contexto { display: none; }
 }
+/* Os botões dos painéis são só ícones; o nome aparece no tooltip. */
+.painel-botoes .painel-mais { display: inline-flex; }
 
 /* A thread ocupa a janela toda, mas o texto mantém uma largura de leitura. */
 .chat-central--thread :is(.chat-central__messages, .chat-central__activity, .chat-central__composer-wrap) { max-width: 860px; }

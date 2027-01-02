@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ActionIcon, Button, Group, Loader, Menu, Text, Tooltip } from "@mantine/core";
+import { ActionIcon, Group, Indicator, Loader, Menu, Tooltip } from "@mantine/core";
 import { IconClipboardList, IconCpu, IconDots, IconFileDiff, IconServer2, IconTerminal2 } from "@tabler/icons-react";
 import { getProjectEnvironments } from "../api/vault";
 import type { PainelId } from "./Cabecalho";
@@ -40,22 +40,28 @@ export function BotoesDoPainel({ projectRoot, messageKey, threadId, aberto, onAl
   return (
     <Group gap={4} wrap="nowrap" className="painel-botoes">
       {threadId && <BotaoRevisar projectRoot={projectRoot} messageKey={messageKey} threadId={threadId} props={botao("revisar")} />}
-      <Tooltip label={t("Ambiente, repositórios e integrações")} withinPortal>
-        <Button {...botao("ambiente")} leftSection={<IconServer2 size={15} />} maw={180} aria-label={ambiente ?? t("Ambiente")}><span className="painel-rotulo">{ambiente ?? t("Ambiente")}</span></Button>
+      <Tooltip label={ambiente ? `${t("Ambiente")}: ${ambiente}` : t("Ambiente, repositórios e integrações")} withinPortal>
+        <ActionIcon {...botao("ambiente")} size="md" aria-label={ambiente ?? t("Ambiente")}><IconServer2 size={17} /></ActionIcon>
       </Tooltip>
-      <Button {...botao("terminal")} leftSection={<IconTerminal2 size={15} />} aria-label="Terminal"><span className="painel-rotulo">Terminal</span></Button>
-      <Menu position="bottom-end" withinPortal>
-        <Menu.Target>
-          <ActionIcon size="sm" variant={aberto === "tasks" || aberto === "agents" ? "light" : "subtle"}
-            color={aberto === "tasks" || aberto === "agents" ? "blue" : "gray"} aria-label={t("Mais painéis")}>
-            <IconDots size={16} />
-          </ActionIcon>
-        </Menu.Target>
-        <Menu.Dropdown>
-          <Menu.Item leftSection={<IconClipboardList size={15} />} onClick={() => onAlternar("tasks")}>{t("Lista de tarefas")}</Menu.Item>
-          <Menu.Item leftSection={<IconCpu size={15} />} onClick={() => onAlternar("agents")}>{t("Agentes")}</Menu.Item>
-        </Menu.Dropdown>
-      </Menu>
+      <Tooltip label="Terminal" withinPortal>
+        <ActionIcon {...botao("terminal")} size="md" aria-label="Terminal"><IconTerminal2 size={17} /></ActionIcon>
+      </Tooltip>
+      <Tooltip label={t("Mais painéis")} withinPortal>
+        <span className="painel-mais">
+          <Menu position="bottom-end" withinPortal>
+            <Menu.Target>
+              <ActionIcon size="md" variant={aberto === "tasks" || aberto === "agents" ? "light" : "subtle"}
+                color={aberto === "tasks" || aberto === "agents" ? "blue" : "gray"} aria-label={t("Mais painéis")}>
+                <IconDots size={17} />
+              </ActionIcon>
+            </Menu.Target>
+            <Menu.Dropdown>
+              <Menu.Item leftSection={<IconClipboardList size={15} />} onClick={() => onAlternar("tasks")}>{t("Lista de tarefas")}</Menu.Item>
+              <Menu.Item leftSection={<IconCpu size={15} />} onClick={() => onAlternar("agents")}>{t("Agentes")}</Menu.Item>
+            </Menu.Dropdown>
+          </Menu>
+        </span>
+      </Tooltip>
     </Group>
   );
 }
@@ -70,10 +76,14 @@ function BotaoRevisar({ projectRoot, messageKey, threadId, props }: {
   const trabalhando = status === "running" || status === "fixing";
   const aviso = status === "fixing" ? t("Corrigindo") : status === "running" ? t("Verificando")
     : status === "failed" ? falhas ? t("{n} com falha", { n: falhas }) : t("Precisa de você") : null;
+  const rotulo = (total === 0 ? t("Revisar") : total === 1 ? t("Revisar 1 arquivo") : t("Revisar {n} arquivos", { n: total })) + (aviso ? ` · ${aviso}` : "");
   return (
-    <Button {...props} leftSection={trabalhando ? <Loader size={13} /> : <IconFileDiff size={15} />}>
-      {total === 0 ? t("Revisar") : total === 1 ? t("Revisar 1 arquivo") : t("Revisar {n} arquivos", { n: total })}
-      {aviso && <Text component="span" inherit c={status === "failed" ? "red" : "dimmed"}>&nbsp;· {aviso}</Text>}
-    </Button>
+    <Tooltip label={rotulo} withinPortal>
+      <Indicator label={total > 0 ? total : undefined} size={14} offset={4} disabled={total === 0 && !trabalhando} color={status === "failed" ? "red" : "blue"} withBorder>
+        <ActionIcon {...props} size="md" aria-label={rotulo}>
+          {trabalhando ? <Loader size={14} /> : <IconFileDiff size={17} />}
+        </ActionIcon>
+      </Indicator>
+    </Tooltip>
   );
 }
