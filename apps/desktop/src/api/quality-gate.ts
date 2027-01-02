@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { DevCheckCommand } from "./dev_harness";
+import { falhasDoGate, pedidoDeCorrecao } from "../ui/pedido-correcao";
 
 export interface QualityPreferences {
   customChecks: DevCheckCommand[];
@@ -73,6 +74,15 @@ export interface QualityGateEvent {
 export const qualityGateRepositories = (request: GateRequest) =>
   invoke<{ root: string; changedFiles: string[] }[]>("quality_gate_repositories", { request });
 export const previewQualityGate = (request: GateRequest) => invoke<GatePreview>("preview_quality_gate", { request });
+/** Pedido de correção com os comandos que falharam; sem o plano, segue só com a saída. */
+export async function montarPedidoDeCorrecao(gate: QualityGateRecord, apontamento?: { checkId: string; texto: string }): Promise<string> {
+  const falhas = falhasDoGate(gate.checks).filter((c) => !apontamento || c.checkId === apontamento.checkId);
+  const plano = gate.request ? await previewQualityGate(gate.request).catch(() => null) : null;
+  return pedidoDeCorrecao(
+    apontamento ? [apontamento.texto] : falhas.map((c) => `${c.label}\n${c.output}`),
+    plano?.checks.filter((c) => falhas.some((f) => f.checkId === c.id)),
+  );
+}
 export const startQualityGate = (request: GateRequest) => invoke<string>("start_quality_gate", { request });
 export const cancelQualityGate = (gateId: string) => invoke<void>("cancel_quality_gate", { gateId });
 export const invalidateUnfingerprintedQualityGates = (projectRoot: string) =>

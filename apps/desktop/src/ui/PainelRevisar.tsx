@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useState } from "react";
 import { ActionIcon, Box, Button, Group, Loader, ScrollArea, Stack, Text, UnstyledButton } from "@mantine/core";
 import { IconAlertCircle, IconChevronDown, IconChevronRight, IconCircleX, IconSettings } from "@tabler/icons-react";
 import { carregarDiff } from "../api/messages_db";
-import type { QualityGateRecord } from "../api/quality-gate";
+import { montarPedidoDeCorrecao, type QualityGateRecord } from "../api/quality-gate";
 import { CartaoQualityGate, useQualidadeDaThread } from "./CartaoQualityGate";
 import { CodeDiffViewer, computeDiffLines, type DiffLineComment } from "./CodeDiffViewer";
 import { useT } from "./i18n";
@@ -17,7 +17,7 @@ function apontamentosDe(gates: QualityGateRecord[]): Apontamento[] {
   return gates.filter((gate) => !gate.stale && gate.status !== "running").flatMap((gate) => gate.checks
     .filter((check) => ["failed", "timed_out"].includes(check.status))
     .flatMap((check) => parseQualityOutput(check.output).diagnostics.map((item) => ({
-      ...item, gateId: gate.id, repoPath: gate.repoPath, verificacao: qualityCheckName(check.kind), saida: `${check.label}\n${check.output}`,
+      ...item, gateId: gate.id, checkId: check.checkId, repoPath: gate.repoPath, verificacao: qualityCheckName(check.kind), saida: `${check.label}\n${check.output}`,
     }))));
 }
 
@@ -39,7 +39,10 @@ export function PainelRevisar({ projectRoot, messageKey, threadId }: { projectRo
   };
   const corrigirApontamento = (item: Apontamento) => {
     setEnviados((atual) => new Set(atual).add(chaveDoApontamento(item)));
-    corrigir(`${item.path}:${item.line}\n${item.message}\n\n${item.saida}`, item.verificacao, item.gateId);
+    const gate = atuais.find((g) => g.id === item.gateId);
+    if (!gate) return;
+    void montarPedidoDeCorrecao(gate, { checkId: item.checkId, texto: `${item.path}:${item.line}\n${item.message}\n\n${item.saida}` })
+      .then((prompt) => corrigir(prompt, item.verificacao, item.gateId)).catch(console.error);
   };
 
   return (

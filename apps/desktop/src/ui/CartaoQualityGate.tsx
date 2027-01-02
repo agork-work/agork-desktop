@@ -3,13 +3,13 @@ import { Badge, Button, Code, Group, Loader, Modal, Paper, ScrollArea, Stack, Te
 import { IconAlertCircle, IconCheck, IconChevronDown, IconCircleX, IconClock, IconPlayerStop, IconRefresh, IconShieldCheck, IconX } from "@tabler/icons-react";
 import {
   cancelQualityGate, getQualityGate, listenQualityGates, previewQualityGate, readQualityGateFile,
-  refreshQualityGate, startQualityGate, type QualityGateRecord, type QualityFixCycle,
+  montarPedidoDeCorrecao, refreshQualityGate, startQualityGate, type QualityGateRecord, type QualityFixCycle,
   getQualityFixCycle, listenQualityFixes, stopQualityFix, continueQualityFix, acceptQualityFix, getQualityFixFiles, loadQualityPreferences, type QualityFixFile,
 } from "../api/quality-gate";
 import { lerPerfil } from "../api/settings";
 import { CodeDiffViewer } from "./CodeDiffViewer";
 import { useConfirmar } from "./Confirmacao";
-import { useT } from "./i18n";
+import { useT, useTextoDoErro } from "./i18n";
 import { parseQualityOutput, qualityCheckName } from "./quality-output";
 
 function useGates(ids: string[], refresh: boolean, element?: RefObject<HTMLDivElement | null>) {
@@ -142,6 +142,7 @@ export function CartaoQualityGate({ ids, onOpen, onFix, onAddGate, showOpen = tr
   ids: string[]; onOpen: () => void; showOpen?: boolean; recolhido?: boolean; onFix: (prompt: string, label: string, gate: QualityGateRecord) => void; onAddGate: (id: string, previousId: string) => void;
 }) {
   const t = useT();
+  const textoDoErro = useTextoDoErro();
   const confirmar = useConfirmar();
   const cardRef = useRef<HTMLDivElement>(null);
   const gates = useGates(ids, true, cardRef);
@@ -187,11 +188,11 @@ export function CartaoQualityGate({ ids, onOpen, onFix, onAddGate, showOpen = tr
       }))) return;
       const id = await startQualityGate({ ...gate.request, approvedSignature: plan.signature });
       onAddGate(id, gate.id);
-    } catch (e) { setError(String(e)); } finally { setBusy(null); }
+    } catch (e) { setError(textoDoErro(e)); } finally { setBusy(null); }
   };
   const openFile = async (id: string, path: string, line: number) => {
     try { setFile({ path, line, content: await readQualityGateFile(id, path) }); }
-    catch (e) { setError(String(e)); }
+    catch (e) { setError(textoDoErro(e)); }
   };
   if (!grouped.length) return <div ref={cardRef} />;
   return <Paper ref={cardRef} withBorder={!recolhido} p={recolhido ? 0 : "sm"} radius="md" mt={recolhido ? 0 : "sm"} bg={recolhido ? "transparent" : undefined}>
@@ -210,8 +211,10 @@ export function CartaoQualityGate({ ids, onOpen, onFix, onAddGate, showOpen = tr
         const name = gate.repoPath.split(/[\\/]/).filter(Boolean).at(-1);
         const podeCorrigir = failed.length > 0 && !fixing && !review && !running && !shown.stale;
         const corrigir = () => {
-          const prompt = failed.map((c) => `${c.label}\n${c.output}`).join("\n\n");
-          onFix(prompt, failed.map((c) => t(qualityCheckName(c.kind))).join(", "), gate);
+          setBusy(gate.id);
+          void montarPedidoDeCorrecao(shown)
+            .then((prompt) => onFix(prompt, failed.map((c) => t(qualityCheckName(c.kind))).join(", "), gate))
+            .catch((e) => setError(textoDoErro(e))).finally(() => setBusy(null));
         };
         return <Stack key={gate.id} gap={5}>
           {grouped.length > 1 && <Text size="xs" c="dimmed">{name}</Text>}
@@ -219,10 +222,10 @@ export function CartaoQualityGate({ ids, onOpen, onFix, onAddGate, showOpen = tr
             <div aria-live="polite"><Group gap={6} wrap="nowrap"><Text component="span" c={info.color} style={{ display: "inline-flex" }}>{info.icon}</Text>
               <Text size="sm" fw={500}>{fixing ? t(cycle.state === "fixing" ? "Corrigindo · tentativa {attempt} de {limit}" : "Verificando o código", { attempt: cycle.attempt, limit: limits[gate.projectRoot] ?? 2 }) : review ? t("Precisa de você") : t(info.label, info.vars)}</Text></Group></div>
             <Group gap={4}>
-              {recolhido && podeCorrigir && <Button size="compact-xs" variant="light" onClick={corrigir}>{t("Corrigir tudo")}</Button>}
-              {fixing && cycle ? <Button size="compact-xs" variant="subtle" onClick={() => void stopQualityFix(cycle.originRunId).catch((e) => setError(String(e)))}>{t("Parar")}</Button>
+              {recolhido && podeCorrigir && <Button size="compact-xs" variant="light" disabled={busy === gate.id} onClick={corrigir}>{t("Corrigir tudo")}</Button>}
+              {fixing && cycle ? <Button size="compact-xs" variant="subtle" onClick={() => void stopQualityFix(cycle.originRunId).catch((e) => setError(textoDoErro(e)))}>{t("Parar")}</Button>
                 : running ? <Button size="compact-xs" variant="subtle" leftSection={<IconPlayerStop size={13} />}
-                onClick={() => void cancelQualityGate(gate.id).catch((e) => setError(String(e)))}>{t("Cancelar")}</Button>
+                onClick={() => void cancelQualityGate(gate.id).catch((e) => setError(textoDoErro(e)))}>{t("Cancelar")}</Button>
                 : <Button size="compact-xs" variant="subtle" loading={busy === gate.id} leftSection={<IconRefresh size={13} />}
                   onClick={() => void rerun(gate)}>{t(gate.stale || gate.status === "cancelled" ? "Verificar agora" : "Rodar de novo")}</Button>}
             </Group>
@@ -231,9 +234,9 @@ export function CartaoQualityGate({ ids, onOpen, onFix, onAddGate, showOpen = tr
           {cycle && <Text size="xs" c="dimmed">{t("Correções")}: {cycle.attempt} · {t("Tokens")}: {cycle.tokensInput + cycle.tokensOutput}
             {cycle.state === "accepted" && cycle.acceptedBy ? ` · ${cycle.acceptedBy}` : ""}</Text>}
           {cycle && cycle.attempt > 0 && <Button size="compact-xs" variant="subtle" onClick={() =>
-            void getQualityFixFiles(cycle.originRunId).then(setFixFiles).catch((e) => setError(String(e)))
+            void getQualityFixFiles(cycle.originRunId).then(setFixFiles).catch((e) => setError(textoDoErro(e)))
           }>{t("Ver alterações da correção")}</Button>}
-          {(review || cycle?.state === "passed") && cycle?.detail && <Text size="xs" c={review ? "orange" : "dimmed"}>{t(cycle.detail)}</Text>}
+          {(review || cycle?.state === "passed") && cycle?.detail && <DetalheDoCiclo detail={cycle.detail} cor={review ? "orange" : "dimmed"} />}
           <details open={!recolhido && gate.status === "failed" && !gate.stale ? true : undefined}>
             <summary style={{ cursor: "pointer", display: "flex", alignItems: "center", gap: 4, fontSize: "var(--mantine-font-size-sm)" }}><IconChevronDown size={13} /> {t("Ver verificações")}</summary>
             <Stack gap="xs" mt="xs">
@@ -258,10 +261,10 @@ export function CartaoQualityGate({ ids, onOpen, onFix, onAddGate, showOpen = tr
             </Stack>
           </details>
           {review && cycle && <Group gap="xs">
-            {cycle.state !== "stopped" && <Button size="compact-xs" variant="light" onClick={() => void continueQualityFix(shown.id).catch((e) => setError(String(e)))}>{t(cycle.state === "interrupted" ? "Continuar correção" : "Tentar mais uma vez")}</Button>}
-            {["review", "exhausted"].includes(cycle.state) && <Button size="compact-xs" variant="subtle" onClick={() => void lerPerfil().then((p) => acceptQualityFix(cycle.originRunId, cycle.root, p.name)).catch((e) => setError(String(e)))}>{t("Seguir assim mesmo")}</Button>}
+            <Button size="compact-xs" variant="light" onClick={() => void continueQualityFix(shown.id).catch((e) => setError(textoDoErro(e)))}>{t(cycle.state === "interrupted" ? "Continuar correção" : cycle.attempt === 0 ? "Corrigir" : "Tentar mais uma vez")}</Button>
+            {["review", "exhausted"].includes(cycle.state) && <Button size="compact-xs" variant="subtle" onClick={() => void lerPerfil().then((p) => acceptQualityFix(cycle.originRunId, cycle.root, p.name)).catch((e) => setError(textoDoErro(e)))}>{t("Seguir assim mesmo")}</Button>}
           </Group>}
-          {podeCorrigir && !recolhido && <Button size="compact-xs" variant="light" onClick={corrigir}>{t("Corrigir")}</Button>}
+          {podeCorrigir && !recolhido && <Button size="compact-xs" variant="light" disabled={busy === gate.id} onClick={corrigir}>{t("Corrigir")}</Button>}
         </Stack>;
       })}
       {error && <Text size="xs" c="red" role="alert">{error}</Text>}
@@ -281,6 +284,16 @@ export function CartaoQualityGate({ ids, onOpen, onFix, onAddGate, showOpen = tr
         <div key={i} ref={i + 1 === file.line ? selectedLine : undefined} style={{ background: i + 1 === file.line ? "var(--mantine-color-yellow-light)" : undefined }}>{String(i + 1).padStart(4)}  {line}</div>)}</Code></ScrollArea.Autosize>
     </Modal>
   </Paper>;
+}
+
+/** Primeira linha: motivo do Agork. O resto é a explicação do agente, que não passa pela tradução. */
+function DetalheDoCiclo({ detail, cor }: { detail: string; cor: string }) {
+  const t = useT();
+  const [motivo, ...resposta] = detail.split("\n");
+  return <>
+    <Text size="xs" c={cor}>{t(motivo)}</Text>
+    {resposta.length > 0 && <Text size="xs" c="dimmed" style={{ whiteSpace: "pre-wrap" }}>{resposta.join("\n")}</Text>}
+  </>;
 }
 
 function BoxCheck({ children }: { children: React.ReactNode }) {

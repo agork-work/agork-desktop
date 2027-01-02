@@ -23,6 +23,8 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 - Botões **Criar PR com IA**, **Criar branch**, **Commit** e **Push** do painel Git: o agente faz isso pela conversa. O painel fica só para consulta (#174).
 
 ### Corrigido
+- Quality Gate: a correção automática volta a resolver as falhas que encontra. A nova verificação repete só os comandos da entrega (antes incluía testes e build), alterações com `split(` ou `commit(` não são mais tratadas como remoção de teste, e falhas novas em outros arquivos também vão para o agente (#188).
+- Quality Gate: o agente recebe uma instrução, os comandos que falharam e o erro de todas as verificações. Se ele não corrigir, o cartão mostra a explicação dele, e uma correção interrompida pode ser retomada (#188).
 - Em respostas antigas, a lista de ferramentas aparecia fora do bloco do agente. O `cd pasta &&` não esconde mais o comando, e o detalhe mostra o comando em vez do JSON (#170).
 
 ## [v0.6.0] - 2026-12-31
