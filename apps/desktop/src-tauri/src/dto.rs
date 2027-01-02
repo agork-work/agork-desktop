@@ -113,6 +113,8 @@ pub struct ProjectInfoDto {
     #[serde(default)]
     pub allow_local_disk_search: bool,
     #[serde(default)]
+    pub agent_thread_creation: agork_core::project::AgentThreadCreationPolicy,
+    #[serde(default)]
     pub description: Option<String>,
     /// Pastas do contexto fora da raiz.
     #[serde(default)]
