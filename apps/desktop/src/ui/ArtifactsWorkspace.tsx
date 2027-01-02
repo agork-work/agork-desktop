@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  ActionIcon,
   Alert,
   Badge,
   Box,
@@ -20,6 +19,7 @@ import {
 import {
   IconArrowLeft,
   IconFileCode,
+  IconLayoutSidebarRight,
   IconPin,
   IconPlus,
   IconRefresh,
@@ -46,6 +46,8 @@ import { useT, useTextoDoErro } from "./i18n";
 import { ProjectReportDashboard } from "./ProjectReportDashboard";
 
 type ArtifactsWorkspaceProps = ComponentProps<typeof ProjectReportDashboard>;
+
+const CHAVE_COLUNA = "agork.artifacts.changesOpen";
 
 const STARTER_EXAMPLES = [
   "Resumo semanal do projeto",
@@ -133,6 +135,11 @@ export function ArtifactsWorkspace({
   const [saving, setSaving] = useState(false);
   // Pedido de alteração por artifact. Só some quando a versão nova fica pronta.
   const [alteracoes, setAlteracoes] = useState<Record<string, string>>({});
+  const [colunaAberta, setColunaAberta] = useState(() => localStorage.getItem(CHAVE_COLUNA) !== "false");
+  const alternarColuna = () => {
+    localStorage.setItem(CHAVE_COLUNA, String(!colunaAberta));
+    setColunaAberta(!colunaAberta);
+  };
   const alteracaoEnviada = useRef<Record<string, number>>({});
 
   const selected = artifacts.find((item) => item.id === selectedId) ?? null;
@@ -281,6 +288,38 @@ export function ArtifactsWorkspace({
 
   if (selected) {
     const mostrarPagina = pagina && pagina.chave === chaveDaPagina;
+    const temAvisos = gerando || Boolean(selected.generationError) || selected.changedFiles.length > 0;
+    const avisosDaGeracao = temAvisos ? (
+      <>
+        {gerando && (
+          <Group gap="sm" wrap="nowrap" role="status">
+            <Loader size="xs" />
+            <Stack gap={0} style={{ flex: 1, minWidth: 0 }}>
+              <Text size="sm">{t(selected.hasContent ? "Atualizando a página" : "O agente está criando a página")}</Text>
+              <Text size="xs" c="dimmed" lineClamp={2} style={{ overflowWrap: "anywhere" }}>
+                {andamento[selected.id] || t("Você pode sair desta tela. O agente continua.")}
+              </Text>
+            </Stack>
+            <Button size="compact-xs" variant="default" onClick={() => {
+              if (selected.generationRunId) void cancelarExecucao(selected.generationRunId).catch(setErro);
+            }}>
+              {t("Cancelar")}
+            </Button>
+          </Group>
+        )}
+        {!gerando && Boolean(selected.generationError) && (
+          <Alert color="red" variant="light" title={t(selected.hasContent ? "A atualização não terminou" : "A página não foi criada")}>
+            {textoDoErro(selected.generationError)}
+          </Alert>
+        )}
+        {!gerando && selected.changedFiles.length > 0 && (
+          <Alert color="yellow" variant="light" title={t("Arquivos do projeto mudaram durante a geração")}>
+            {selected.changedFiles.slice(0, 5).join(", ")}
+            {selected.changedFiles.length > 5 && ` +${selected.changedFiles.length - 5}`}
+          </Alert>
+        )}
+      </>
+    ) : null;
     return (
       <Stack gap={0} style={{ height: "100%", minHeight: 0 }}>
         <Group
@@ -324,6 +363,18 @@ export function ArtifactsWorkspace({
               >
                 {t("Excluir")}
               </Button>
+              {selected.hasContent && (
+                <Button
+                  size="compact-xs"
+                  variant={colunaAberta ? "light" : "subtle"}
+                  leftSection={<IconLayoutSidebarRight size={14} />}
+                  aria-expanded={colunaAberta}
+                  aria-controls="artifact-alteracoes"
+                  onClick={alternarColuna}
+                >
+                  {t("Alterações")}
+                </Button>
+              )}
             </Group>
           )}
         </Group>
@@ -343,33 +394,7 @@ export function ArtifactsWorkspace({
           </Box>
         ) : (
           <>
-            {gerando && (
-              <Group px="md" py="sm" gap="sm" wrap="nowrap" role="status">
-                <Loader size="xs" />
-                <Stack gap={0} style={{ flex: 1, minWidth: 0 }}>
-                  <Text size="sm">{t(selected.hasContent ? "Atualizando a página" : "O agente está criando a página")}</Text>
-                  <Text size="xs" c="dimmed" truncate>
-                    {andamento[selected.id] || t("Você pode sair desta tela. O agente continua.")}
-                  </Text>
-                </Stack>
-                <Button size="compact-xs" variant="default" onClick={() => {
-                  if (selected.generationRunId) void cancelarExecucao(selected.generationRunId).catch(setErro);
-                }}>
-                  {t("Cancelar")}
-                </Button>
-              </Group>
-            )}
-            {!gerando && Boolean(selected.generationError) && (
-              <Alert color="red" variant="light" mx="md" mt="md" title={t(selected.hasContent ? "A atualização não terminou" : "A página não foi criada")}>
-                {textoDoErro(selected.generationError)}
-              </Alert>
-            )}
-            {!gerando && selected.changedFiles.length > 0 && (
-              <Alert color="yellow" variant="light" mx="md" mt="md" title={t("Arquivos do projeto mudaram durante a geração")}>
-                {selected.changedFiles.slice(0, 5).join(", ")}
-                {selected.changedFiles.length > 5 && ` +${selected.changedFiles.length - 5}`}
-              </Alert>
-            )}
+            {!(selected.hasContent && colunaAberta) && Boolean(avisosDaGeracao) && <Stack gap="sm" px="md" pt="md">{avisosDaGeracao}</Stack>}
             {!gerando && !selected.hasContent && (
               <Stack gap="sm" p="md" maw={560}>
                 {!selected.generationError && <Text size="sm">{t("Este artifact ainda não tem conteúdo.")}</Text>}
@@ -397,51 +422,59 @@ export function ArtifactsWorkspace({
                 </Group>
               </Stack>
             )}
-            {mostrarPagina && <PaginaDoArtifact titulo={selected.title} html={pagina.html} />}
             {selected.hasContent && (
-              <Group
-                component="form"
-                px="md"
-                py="sm"
-                gap="xs"
-                align="flex-end"
-                wrap="nowrap"
-                style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}
-                onSubmit={(evento) => { evento.preventDefault(); pedirAlteracao(); }}
-              >
-                <Textarea
-                  style={{ flex: 1, minWidth: 0 }}
-                  aria-label={t("Pedir alterações ao agente")}
-                  placeholder={t("Peça uma alteração. Ex.: troque a tabela por um gráfico")}
-                  autosize
-                  minRows={1}
-                  maxRows={6}
-                  disabled={gerando}
-                  value={alteracao}
-                  onChange={(evento) => {
-                    const texto = evento.currentTarget.value;
-                    setAlteracoes((atual) => ({ ...atual, [selected.id]: texto }));
-                  }}
-                  onKeyDown={(evento) => {
-                    if (evento.key !== "Enter" || evento.shiftKey || evento.nativeEvent.isComposing) return;
-                    evento.preventDefault();
-                    pedirAlteracao();
-                  }}
-                />
-                <Select
-                  w={160}
-                  aria-label={t("Agente")}
-                  data={opcoesDeAgente}
-                  value={agenteDaAlteracao}
-                  onChange={setAgenteEscolhido}
-                  allowDeselect={false}
-                  disabled={gerando || agentes.length === 0}
-                  placeholder={agentes.length === 0 ? t("Nenhum agente pronto neste projeto.") : undefined}
-                />
-                <ActionIcon type="submit" size={36} disabled={!podeAlterar} aria-label={t("Enviar pedido")} title={t("Enviar pedido")}>
-                  <IconSend size={16} />
-                </ActionIcon>
-              </Group>
+              <Box style={{ flex: 1, minHeight: 0, display: "flex" }}>
+                <Box style={{ flex: 1, minWidth: 0, display: "flex" }}>
+                  {mostrarPagina && <PaginaDoArtifact titulo={selected.title} html={pagina.html} />}
+                </Box>
+                {colunaAberta && (
+                  <Stack
+                    component="aside"
+                    id="artifact-alteracoes"
+                    aria-label={t("Alterações")}
+                    gap="md"
+                    p="md"
+                    w={300}
+                    style={{ flexShrink: 0, overflow: "auto", borderLeft: "1px solid var(--mantine-color-default-border)" }}
+                  >
+                    <form onSubmit={(evento) => { evento.preventDefault(); pedirAlteracao(); }}>
+                      <Stack gap="sm">
+                        <Textarea
+                          label={t("Pedir alterações ao agente")}
+                          placeholder={t("Ex.: troque a tabela por um gráfico")}
+                          autosize
+                          minRows={5}
+                          maxRows={14}
+                          disabled={gerando}
+                          value={alteracao}
+                          onChange={(evento) => {
+                            const texto = evento.currentTarget.value;
+                            setAlteracoes((atual) => ({ ...atual, [selected.id]: texto }));
+                          }}
+                          onKeyDown={(evento) => {
+                            if (evento.key !== "Enter" || evento.shiftKey || evento.nativeEvent.isComposing) return;
+                            evento.preventDefault();
+                            pedirAlteracao();
+                          }}
+                        />
+                        <Select
+                          label={t("Agente")}
+                          data={opcoesDeAgente}
+                          value={agenteDaAlteracao}
+                          onChange={setAgenteEscolhido}
+                          allowDeselect={false}
+                          disabled={gerando || agentes.length === 0}
+                          placeholder={agentes.length === 0 ? t("Nenhum agente pronto neste projeto.") : undefined}
+                        />
+                        <Button type="submit" leftSection={<IconSend size={14} />} disabled={!podeAlterar}>
+                          {t("Enviar pedido")}
+                        </Button>
+                      </Stack>
+                    </form>
+                    {avisosDaGeracao}
+                  </Stack>
+                )}
+              </Box>
             )}
           </>
         )}
