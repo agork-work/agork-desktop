@@ -69,7 +69,7 @@ const NovoProjetoModal = lazy(() => import("./ui/NovoProjetoModal").then((module
 const NovaSkillModal = lazy(() => import("./ui/NovaSkillModal").then((module) => ({ default: module.NovaSkillModal })));
 const InitialSetupWizard = lazy(() => import("./ui/InitialSetupWizard").then((module) => ({ default: module.InitialSetupWizard })));
 const SettingsModal = lazy(() => import("./ui/SettingsModal").then((module) => ({ default: module.SettingsModal })));
-const ProjectReportDashboard = lazy(() => import("./ui/ProjectReportDashboard").then((module) => ({ default: module.ProjectReportDashboard })));
+const ArtifactsWorkspace = lazy(() => import("./ui/ArtifactsWorkspace").then((module) => ({ default: module.ArtifactsWorkspace })));
 const ChatCentralConectado = lazy(() => import("./ui/ChatCentralConectado").then((module) => ({ default: module.ChatCentralConectado })));
 
 // Cabe o cabeçalho da coluna ao lado dos botões nativos do macOS.
@@ -2131,7 +2131,7 @@ export default function App() {
               {reportArtifactProject && projetoAtual?.root === reportArtifactProject.root && !inboxAtivo && !workflowAtivo && !skillsAtivo && !skillEditor && (
                 <Suspense fallback={null}>
                   <Box style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
-                    <ProjectReportDashboard
+                    <ArtifactsWorkspace
                       project={reportArtifactProject}
                       qualityResults={quality.results}
                       threads={threadsPorProjeto[reportArtifactProject.root] ?? []}
