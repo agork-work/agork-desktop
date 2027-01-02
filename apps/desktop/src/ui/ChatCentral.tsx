@@ -111,6 +111,15 @@ import { LinkExterno } from "./LinkExterno";
 import { CartaoPullRequest, DetectarPullRequests } from "./CartaoPullRequest";
 import { PrsDaConversa } from "./PrsDaConversa";
 
+/** Conversa executada fora do chat do projeto (ex.: a de um artifact). Exige `threadViewId`. */
+export interface ConversaExterna {
+  placeholder: string;
+  boasVindas: string;
+  onEnviar: (mensagem: { text: string; attachments: string[]; agentId?: string }) => void;
+  onParar: () => void;
+  onRepetir: () => void;
+}
+
 interface Props {
   projetoAtual: ProjectInfo | null;
   chatOnly: boolean;
@@ -123,6 +132,7 @@ interface Props {
   disableThreads?: boolean;
   threadViewId?: string | null;
   externalRunning?: boolean;
+  conversaExterna?: ConversaExterna;
   extraContext?: string;
   messages: ChatMessage[];
   setMessages: Dispatch<SetStateAction<ChatMessage[]>>;
@@ -770,7 +780,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
   );
 });
 
-export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOriginMessages, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, extraContext = "", messages, setMessages, hasOlder, loadingOlder, onLoadOlder, tasks = [], keepToolActivityInChat = true, acoesCabecalho, onVoltarAoChat, onRevisar, branchAtual = null, onAbrirGit, sidebarAberta = true, onExpandirSidebar }: Props) {
+export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOriginMessages, compact = false, disableThreads = false, threadViewId = null, externalRunning = false, conversaExterna, extraContext = "", messages, setMessages, hasOlder, loadingOlder, onLoadOlder, tasks = [], keepToolActivityInChat = true, acoesCabecalho, onVoltarAoChat, onRevisar, branchAtual = null, onAbrirGit, sidebarAberta = true, onExpandirSidebar }: Props) {
   const [pullHosts, setPullHosts] = useState<string[]>([]);
   useEffect(() => {
     let live = true;
@@ -1076,6 +1086,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
     b: { chatOnly: boolean; projectRoot: string | null; chatId: string | null },
   ) => a.chatOnly === b.chatOnly && a.projectRoot === b.projectRoot && a.chatId === b.chatId;
   const pararExecucaoVisivel = () => {
+    if (conversaExterna) { conversaExterna.onParar(); return; }
     const origin = {
       chatOnly,
       projectRoot: chatOnly ? null : (projetoAtual?.root ?? null),
@@ -2833,8 +2844,20 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
     }
   };
 
+  const agenteMencionado = (text: string) => agents.find((agent) => new RegExp(`(?:^|\\s)@${agent.name.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&")}(?=$|\\s|[,!?;:.])`, "i").test(text));
   const submit = async (override?: { text: string; threadId: string; attachments?: string[]; selectedAgentId?: string; direct?: boolean; qualityCorrection?: string }) => {
     const draftAtual = override?.text ?? draftRef.current;
+    if (conversaExterna) {
+      const text = textoDoDraft(draftAtual).trim();
+      const attachments = override ? override.attachments ?? [] : [...files];
+      if (!text && !attachments.length) return;
+      conversaExterna.onEnviar({ text, attachments,
+        agentId: override?.selectedAgentId ?? agentesDoDraft(draftAtual).at(-1) ?? agenteMencionado(text)?.id });
+      if (override) return;
+      atualizarDraft("", true);
+      setFiles([]);
+      return;
+    }
     if (threadViewId && !override) {
       if (!draftAtual.trim() && files.length === 0) return;
       window.dispatchEvent(new CustomEvent("agork:thread-send", {
@@ -2865,7 +2888,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
       setError(t("Abra um projeto antes de enviar uma mensagem."));
       return;
     }
-    const mentionedAgent = agents.find((agent) => new RegExp(`(?:^|\\s)@${agent.name.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&")}(?=$|\\s|[,!?;:.])`, "i").test(text));
+    const mentionedAgent = agenteMencionado(text);
     const referencedAgentIds = agentesDoDraft(draftAtual);
     const contextoThread = parentThreadId ? messages.filter((message) => message.id === parentThreadId || message.threadId === parentThreadId) : [];
     const agenteDaThread = [...contextoThread].reverse().find((message) => message.role === "assistant" && message.agentId)?.agentId;
@@ -3372,6 +3395,8 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
       </Modal>
       <Modal opened={imagemAtividade !== null} onClose={() => setImagemAtividade(null)} title={imagemAtividade?.split(/[\\/]/).at(-1)} size="xl" centered><Box className="chat-activity-image-full">{imagemAtividade && <ImagemCarregavel source={imagemAtividade} alt={imagemAtividade.split(/[\\/]/).at(-1) ?? t("Imagem")} escopo={messages.some((message) => message.images?.some((image) => image.path === imagemAtividade && image.root === projetoAtual?.root)) ? "projeto" : "externa"} />}</Box></Modal>
       {(() => {
+        // Quem hospeda a conversa externa já mostra o título e as ações.
+        if (conversaExterna) return null;
         return (
           <Group
             className="agork-top-header" data-tauri-drag-region
@@ -3564,8 +3589,8 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
         {messages.length === 0 ? (
           <Stack className="chat-central__welcome" align="center" gap="sm">
             <Avatar size={52} radius="xl" color="gray" variant="light"><IconCpu size={24} stroke={1.5} /></Avatar>
-            <Text size="xl" fw={600}>{t("Em que posso ajudar?")}</Text>
-            <Text size="sm" c="dimmed" ta="center">{t("Descreva uma tarefa. Use @ para incluir arquivos e / para chamar uma skill.")}</Text>
+            {!conversaExterna && <Text size="xl" fw={600}>{t("Em que posso ajudar?")}</Text>}
+            <Text size="sm" c="dimmed" ta="center">{conversaExterna?.boasVindas ?? t("Descreva uma tarefa. Use @ para incluir arquivos e / para chamar uma skill.")}</Text>
           </Stack>
         ) : (
           <Stack className="chat-central__messages" gap="xs">
@@ -4281,11 +4306,14 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
             ultimaMensagem: messages.at(-1),
           });
           const exec = raiz.ultimaExecucao;
+          // A conversa externa não se conclui: só mostra o que pede uma ação.
+          if (conversaExterna && (estado === "sua_vez" || estado === "concluida")) return null;
           const seconds = exec?.terminadaEm ? Math.max(0, Math.floor((exec.terminadaEm - exec.iniciadaEm) / 1000)) : 0;
           const duracao = seconds ? seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s` : undefined;
           return <EstadoThreadBarra estado={estado} agente={exec?.agente} motivo={motivoDaThread(raiz)} duracao={duracao}
             onAction={() => {
-              if (estado === "sua_vez" || estado === "concluida") setMessages(current => current.map(item => item.id === threadViewId
+              if (conversaExterna && (estado === "falhou" || estado === "cancelada")) conversaExterna.onRepetir();
+              else if (estado === "sua_vez" || estado === "concluida") setMessages(current => current.map(item => item.id === threadViewId
                 ? { ...item, threadStatus: estado === "concluida" ? "in_progress" : "done" } : item));
               else if (estado === "falhou" || estado === "cancelada") void submit({ text: raiz.text, threadId: threadViewId, direct: true });
               else if (estado === "trabalhando") pararExecucaoVisivel();
@@ -4323,7 +4351,7 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
             role="textbox"
             aria-multiline="true"
             aria-label={t("Mensagem para o agente")}
-            data-placeholder={threadViewId ? (() => {
+            data-placeholder={conversaExterna ? conversaExterna.placeholder : threadViewId ? (() => {
               const raiz = messages.find(message => message.id === threadViewId);
               const estado = raiz ? estadoDaThread({ raiz }) : null;
               return estado === "precisa_de_voce" ? t("Responda ao agente…") : estado === "sua_vez" ? t("Continuar a conversa…") : t("Escreva uma mensagem nesta thread…");
@@ -4428,8 +4456,8 @@ export function ChatCentral({ projetoAtual, chatOnly, chatId = null, onUpdateOri
                 <Menu.Dropdown>
                   <Menu.Item leftSection={<IconAt size={16} />} onClick={() => { restaurarCursorComposer.current = true; atualizarDraft((current) => `${current}${current && !current.endsWith(" ") ? " " : ""}@`, true); composerRef.current?.focus(); }}>{t("Referenciar arquivo")}</Menu.Item>
                   <Menu.Item leftSection={<IconSlash size={16} />} onClick={() => { restaurarCursorComposer.current = true; atualizarDraft((current) => `${current}${current && !current.endsWith(" ") ? " " : ""}/`, true); composerRef.current?.focus(); }}>{t("Usar uma skill")}</Menu.Item>
-                  <Menu.Item leftSection={<IconClipboardCheck size={16} />} onClick={() => setTaskFormOpen(true)} disabled={!projetoAtual && !chatOnly}>{t("Estruturar tarefa")}</Menu.Item>
-                  {!chatOnly && (
+                  {!conversaExterna && <Menu.Item leftSection={<IconClipboardCheck size={16} />} onClick={() => setTaskFormOpen(true)} disabled={!projetoAtual && !chatOnly}>{t("Estruturar tarefa")}</Menu.Item>}
+                  {!chatOnly && !conversaExterna && (
                     <Menu.Item leftSection={<IconPlus size={16} />} onClick={() => setImportSessionOpen(true)} disabled={!projetoAtual}>
                       {t("Importar sessão local")}
                     </Menu.Item>

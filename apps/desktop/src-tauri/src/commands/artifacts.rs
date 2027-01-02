@@ -101,13 +101,19 @@ pub fn create_artifact(
     para_dto(&store, artifact)
 }
 
-/// Inicia o agente que escreve a página. O fim chega por `artifact-event`.
+/// Inicia o agente que responde na conversa do artifact e escreve a página. `message` é o que o
+/// usuário pediu agora e `conversation`, as mensagens anteriores. O fim chega por `artifact-event`.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn generate_artifact(
     app: AppHandle,
     state: State<'_, AppState>,
     artifact_id: String,
     agent_id: String,
+    run_id: String,
+    message: Option<String>,
+    conversation: Option<String>,
+    attachments: Vec<String>,
     today: String,
 ) -> Result<(), ErroApp> {
     let (artifact, anterior) = {
@@ -134,8 +140,14 @@ pub fn generate_artifact(
             "abra o projeto deste artifact antes de gerar a página",
         ));
     }
-    let run_id = uuid::Uuid::new_v4().to_string();
-    let rascunho = artifact_run::registrar(&run_id, &artifact.id, anterior.as_deref())?;
+    let mensagem = message.as_deref().filter(|s| !s.trim().is_empty());
+    let conversa = conversation.as_deref().filter(|s| !s.trim().is_empty());
+    let origem = match (artifact.current_version, mensagem) {
+        (0, _) => "create",
+        (_, Some(_)) => "edit",
+        (_, None) => "manual_refresh",
+    };
+    let rascunho = artifact_run::registrar(&run_id, &artifact.id, anterior.as_deref(), origem)?;
     // A trava do banco precisa ser solta antes de `start_run`, que também a usa.
     let agente_salvo = bloquear(&state.store).and_then(|store| {
         store
@@ -147,11 +159,18 @@ pub fn generate_artifact(
             start_run(
                 app.clone(),
                 app.state(),
-                artifact_run::montar_pedido(&artifact, &rascunho, anterior.is_some(), &today),
+                artifact_run::montar_pedido(
+                    &artifact,
+                    &rascunho,
+                    anterior.is_some(),
+                    mensagem,
+                    conversa,
+                    &today,
+                ),
                 Some(agent_id),
                 true,
                 false,
-                Vec::new(),
+                attachments,
                 Some(format!("artifact-{}", artifact.id)),
                 Some(run_id.clone()),
                 false,

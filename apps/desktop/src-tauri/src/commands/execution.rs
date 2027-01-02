@@ -546,8 +546,9 @@ pub fn start_run(
         .any(|agente| agente.tool == Some(Tool::Antigravity));
     let solicita_criacao_de_imagem =
         rascunho_de_artifact.is_none() && pedido_pede_geracao_de_imagem(&pedido_atual);
-    let solicita_edicao_de_imagem =
-        !imagens_anexadas.is_empty() && pedido_pede_edicao_de_imagem(&pedido_atual);
+    let solicita_edicao_de_imagem = rascunho_de_artifact.is_none()
+        && !imagens_anexadas.is_empty()
+        && pedido_pede_edicao_de_imagem(&pedido_atual);
     let preparar_resultado_de_imagem = solicita_criacao_de_imagem || solicita_edicao_de_imagem;
     let tarefa_de_imagem_antigravity = antigravity && preparar_resultado_de_imagem;
     // Threads longas trazem instruções e imagens antigas que competem com o pedido atual.
@@ -556,7 +557,8 @@ pub fn start_run(
     if tarefa_de_imagem_antigravity {
         pedido = format!("Solicitação atual do usuário:\n{pedido_atual}");
     }
-    if chat_only {
+    // Anexos da conversa de um artifact não podem virar arquivos do projeto.
+    if chat_only && rascunho_de_artifact.is_none() {
         let mut referencias_de_imagem = Vec::new();
         if !attachments.is_empty() {
             let pasta_anexos = raiz.join("attachments");
