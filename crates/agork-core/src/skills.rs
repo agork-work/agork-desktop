@@ -297,10 +297,9 @@ pub fn sync_default_skills(
         let json = serde_json::to_vec_pretty(&names).map_err(io::Error::other)?;
         fs::write(parent.join(DEFAULT_SKILLS_MANIFEST), json)?;
     }
-    if let Some(error) = online_error.or(last_error) {
-        return Err(error);
-    }
-    Ok(names)
+    // Com o repositório baixado, uma cópia embutida vazia ou inválida não é falha.
+    let error = if online { online_error } else { last_error };
+    error.map_or(Ok(names), Err)
 }
 
 /// Skills padrão instaladas, segundo o manifesto gravado por [`sync_default_skills`].
@@ -684,6 +683,48 @@ mod tests {
     fn sync_default_skills_sem_fonte_falha() {
         let t = Teste::novo("defaults-vazio");
         assert!(sync_default_skills(&t.raiz.join("s"), None, "", false).is_err());
+    }
+
+    #[test]
+    fn download_com_sucesso_ignora_copia_embutida_vazia() {
+        let t = Teste::novo("defaults-bundle-vazio");
+        t.escrever("bundle/.gitkeep", "");
+        t.escrever(
+            "repo/skills/teste/SKILL.md",
+            &skill_md("teste", "Descrição"),
+        );
+        let repo = t.raiz.join("repo");
+        for args in [
+            vec!["init", "--quiet"],
+            vec!["add", "."],
+            vec![
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                "t",
+            ],
+        ] {
+            assert!(Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success());
+        }
+        let nomes = sync_default_skills(
+            &t.raiz.join("home/skills"),
+            Some(&t.raiz.join("bundle")),
+            repo.to_str().unwrap(),
+            true,
+        )
+        .expect("o download funcionou");
+        assert_eq!(nomes, vec!["teste".to_string()]);
     }
 
     #[test]

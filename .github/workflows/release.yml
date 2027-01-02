@@ -18,6 +18,10 @@ on:
 permissions:
   contents: write
 
+env:
+  # Sem as skills padrão embutidas, o instalador não deve ser publicado.
+  AGORK_REQUIRE_SKILLS: "1"
+
 jobs:
   version:
     name: Definir versão e tag

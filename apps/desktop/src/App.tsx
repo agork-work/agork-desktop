@@ -1473,7 +1473,7 @@ export default function App() {
     carregarSkills();
     // Instala a cópia embutida (offline) e depois busca a versão mais recente das skills padrão.
     void sincronizarSkillsPadrao(false)
-      .catch(() => { setSkillsSyncWarning(true); })
+      .catch(() => { /* Sem cópia embutida: só o resultado do download decide o aviso. */ })
       .then(() => {
         carregarSkills();
         return sincronizarSkillsPadrao(true);
