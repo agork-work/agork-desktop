@@ -19,19 +19,17 @@ import {
 import {
   IconArrowLeft,
   IconFileCode,
-  IconLayoutSidebarRight,
+  IconMessageCircle,
   IconPin,
   IconPlus,
   IconRefresh,
   IconSearch,
-  IconSend,
   IconTrash,
 } from "@tabler/icons-react";
 import { listarAgentes } from "../api/agents";
 import {
   criarArtifact,
   excluirArtifact,
-  gerarArtifact,
   lerHtmlArtifact,
   listarArtifacts,
   ouvirArtifacts,
@@ -40,14 +38,21 @@ import {
 import { cancelarExecucao } from "../api/run";
 import { lerPadroesAgente } from "../api/settings";
 import type { Agent } from "../api/types";
+import { chaveArtifact, raizDaConversa } from "./artifact-conversa";
+import {
+  carregarConversaDoArtifact, enviarAoArtifact, esvaziarFilaDoArtifact, excluirConversaDoArtifact, repetirNoArtifact,
+  useExecucaoDoArtifact,
+} from "./ArtifactConversas";
 import { montarPagina, temaDaPagina } from "./artifact-pagina";
+import type { ConversaExterna } from "./ChatCentral";
+import { ChatCentralConectado } from "./ChatCentralConectado";
 import { useConfirmar } from "./Confirmacao";
 import { useT, useTextoDoErro } from "./i18n";
 import { ProjectReportDashboard } from "./ProjectReportDashboard";
 
-type ArtifactsWorkspaceProps = ComponentProps<typeof ProjectReportDashboard>;
+type ArtifactsWorkspaceProps = ComponentProps<typeof ProjectReportDashboard> & { keepToolActivityInChat?: boolean };
 
-const CHAVE_COLUNA = "agork.artifacts.changesOpen";
+const CHAVE_COLUNA = "agork.artifacts.chatOpen";
 
 const STARTER_EXAMPLES = [
   "Resumo semanal do projeto",
@@ -117,6 +122,7 @@ export function ArtifactsWorkspace({
   onOpenThread,
   onOpenChat,
   onConnectGitHub,
+  keepToolActivityInChat = true,
 }: ArtifactsWorkspaceProps) {
   const t = useT();
   const textoDoErro = useTextoDoErro();
@@ -126,24 +132,23 @@ export function ArtifactsWorkspace({
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [pagina, setPagina] = useState<{ chave: string; html: string } | null>(null);
-  const [andamento, setAndamento] = useState<Record<string, string>>({});
   const [erro, setErro] = useState<unknown>(null);
   const [creating, setCreating] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [newInstructions, setNewInstructions] = useState("");
   const [agenteEscolhido, setAgenteEscolhido] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  // Pedido de alteração por artifact. Só some quando a versão nova fica pronta.
-  const [alteracoes, setAlteracoes] = useState<Record<string, string>>({});
   const [colunaAberta, setColunaAberta] = useState(() => localStorage.getItem(CHAVE_COLUNA) !== "false");
   const alternarColuna = () => {
     localStorage.setItem(CHAVE_COLUNA, String(!colunaAberta));
     setColunaAberta(!colunaAberta);
   };
-  const alteracaoEnviada = useRef<Record<string, number>>({});
+  const [conversaPronta, setConversaPronta] = useState<string | null>(null);
 
   const selected = artifacts.find((item) => item.id === selectedId) ?? null;
-  const gerando = Boolean(selected?.generationRunId);
+  const execucaoLocal = useExecucaoDoArtifact(selected?.id);
+  const execucao = execucaoLocal ?? selected?.generationRunId;
+  const gerando = Boolean(execucao);
   const idsDosAgentes = new Set(agentes.map((agente) => agente.id));
   const agenteDoArtifact = selected?.agentId && idsDosAgentes.has(selected.agentId) ? selected.agentId : padrao;
   const opcoesDeAgente = agentes.map((agente) => ({ value: agente.id, label: agente.name }));
@@ -167,7 +172,6 @@ export function ArtifactsWorkspace({
     let vivo = true;
     let parar: (() => void) | undefined;
     void ouvirArtifacts((evento) => {
-      setAndamento((atual) => ({ ...atual, [evento.artifactId]: evento.kind === "progress" ? evento.text : "" }));
       if (evento.kind === "finished") void recarregar();
     }).then((unlisten) => {
       if (!vivo) return unlisten();
@@ -188,14 +192,19 @@ export function ArtifactsWorkspace({
     return () => { vivo = false; };
   }, [chaveDaPagina, selectedId]);
 
+  const artifactDaConversa = selected?.kind === "user" ? selected : null;
+  const carregarConversa = useRef(artifactDaConversa);
+  carregarConversa.current = artifactDaConversa;
+  const idDaConversa = artifactDaConversa?.id;
   useEffect(() => {
-    for (const item of artifacts) {
-      const enviada = alteracaoEnviada.current[item.id];
-      if (enviada === undefined || item.generationRunId) continue;
-      if (item.currentVersion > enviada) setAlteracoes((atual) => ({ ...atual, [item.id]: "" }));
-      if (item.currentVersion > enviada || item.generationError) delete alteracaoEnviada.current[item.id];
-    }
-  }, [artifacts]);
+    const artifact = carregarConversa.current;
+    if (!artifact || artifact.id !== idDaConversa) return;
+    let vivo = true;
+    carregarConversaDoArtifact(artifact)
+      .then(() => { if (vivo) setConversaPronta(artifact.id); })
+      .catch((falha) => { if (vivo) setErro(falha); });
+    return () => { vivo = false; };
+  }, [idDaConversa]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -224,21 +233,32 @@ export function ArtifactsWorkspace({
     setCreating(true);
   };
 
-  const gerar = async (id: string, agentId: string, alteracao?: string) => {
+  const enviar = async (artifact: ArtifactRecord, params: Parameters<typeof enviarAoArtifact>[1]) => {
     setErro(null);
-    setAndamento((atual) => ({ ...atual, [id]: "" }));
-    // A falha de início fica registrada no artifact e volta pela lista.
-    await gerarArtifact(id, agentId, alteracao).catch(console.error);
+    // A falha de início fica na conversa e volta pela lista.
+    await enviarAoArtifact(artifact, params).catch(setErro);
     await recarregar();
   };
+  const criarPagina = (artifact: ArtifactRecord, agentId: string) =>
+    enviar(artifact, { text: artifact.instructions || artifact.title, agentId, semMensagem: true });
 
-  const alteracao = selected ? alteracoes[selected.id] ?? "" : "";
-  const agenteDaAlteracao = agenteEscolhido ?? agenteDoArtifact;
-  const podeAlterar = Boolean(alteracao.trim() && agenteDaAlteracao && !gerando);
-  const pedirAlteracao = () => {
-    if (!selected || !agenteDaAlteracao || !podeAlterar) return;
-    alteracaoEnviada.current[selected.id] = selected.currentVersion;
-    void gerar(selected.id, agenteDaAlteracao, alteracao.trim());
+  const acoesDaConversa: ConversaExterna = {
+    placeholder: t("Peça uma alteração ou pergunte sobre a página…"),
+    boasVindas: t("Peça alterações ou pergunte sobre a página. Use @ para escolher o agente."),
+    onEnviar: ({ text, attachments, agentId }) => {
+      if (!selected) return;
+      const agente = agentId ?? agenteDoArtifact;
+      if (agente) void enviar(selected, { text, attachments, agentId: agente });
+      else setErro(new Error(t("Nenhum agente pronto neste projeto.")));
+    },
+    onParar: () => {
+      if (!selected || !execucao) return;
+      esvaziarFilaDoArtifact(selected.id);
+      void cancelarExecucao(execucao).catch(setErro);
+    },
+    onRepetir: () => {
+      if (selected && agenteDoArtifact) void repetirNoArtifact(selected, agenteDoArtifact).catch(setErro).then(recarregar);
+    },
   };
 
   const agenteNovo = agenteEscolhido ?? padrao;
@@ -255,7 +275,7 @@ export function ArtifactsWorkspace({
       setCreating(false);
       setAgenteEscolhido(null);
       setSelectedId(criado.id);
-      await gerar(criado.id, agenteNovo);
+      await criarPagina(criado, agenteNovo);
     } catch (falha) {
       setErro(falha);
     } finally {
@@ -273,6 +293,7 @@ export function ArtifactsWorkspace({
     if (!ok) return;
     try {
       await excluirArtifact(selected.id);
+      await excluirConversaDoArtifact(selected.id);
       abrirArtifact(null);
     } catch (falha) {
       setErro(falha);
@@ -297,12 +318,10 @@ export function ArtifactsWorkspace({
             <Stack gap={0} style={{ flex: 1, minWidth: 0 }}>
               <Text size="sm">{t(selected.hasContent ? "Atualizando a página" : "O agente está criando a página")}</Text>
               <Text size="xs" c="dimmed" lineClamp={2} style={{ overflowWrap: "anywhere" }}>
-                {andamento[selected.id] || t("Você pode sair desta tela. O agente continua.")}
+                {t("Você pode sair desta tela. O agente continua.")}
               </Text>
             </Stack>
-            <Button size="compact-xs" variant="default" onClick={() => {
-              if (selected.generationRunId) void cancelarExecucao(selected.generationRunId).catch(setErro);
-            }}>
+            <Button size="compact-xs" variant="default" onClick={acoesDaConversa.onParar}>
               {t("Cancelar")}
             </Button>
           </Group>
@@ -348,8 +367,12 @@ export function ArtifactsWorkspace({
                   size="compact-xs"
                   variant="subtle"
                   leftSection={<IconRefresh size={14} />}
-                  disabled={!agenteDaAlteracao}
-                  onClick={() => { if (agenteDaAlteracao) void gerar(selected.id, agenteDaAlteracao); }}
+                  disabled={!agenteDoArtifact}
+                  onClick={() => {
+                    if (agenteDoArtifact) void enviar(selected, {
+                      text: t("Atualize os dados da página."), agentId: agenteDoArtifact, semMensagem: true,
+                    });
+                  }}
                 >
                   {t("Atualizar")}
                 </Button>
@@ -363,18 +386,16 @@ export function ArtifactsWorkspace({
               >
                 {t("Excluir")}
               </Button>
-              {selected.hasContent && (
-                <Button
-                  size="compact-xs"
-                  variant={colunaAberta ? "light" : "subtle"}
-                  leftSection={<IconLayoutSidebarRight size={14} />}
-                  aria-expanded={colunaAberta}
-                  aria-controls="artifact-alteracoes"
-                  onClick={alternarColuna}
-                >
-                  {t("Alterações")}
-                </Button>
-              )}
+              <Button
+                size="compact-xs"
+                variant={colunaAberta ? "light" : "subtle"}
+                leftSection={<IconMessageCircle size={14} />}
+                aria-expanded={colunaAberta}
+                aria-controls="artifact-conversa"
+                onClick={alternarColuna}
+              >
+                {t("Conversa")}
+              </Button>
             </Group>
           )}
         </Group>
@@ -393,90 +414,51 @@ export function ArtifactsWorkspace({
             />
           </Box>
         ) : (
-          <>
-            {!(selected.hasContent && colunaAberta) && Boolean(avisosDaGeracao) && <Stack gap="sm" px="md" pt="md">{avisosDaGeracao}</Stack>}
-            {!gerando && !selected.hasContent && (
-              <Stack gap="sm" p="md" maw={560}>
-                {!selected.generationError && <Text size="sm">{t("Este artifact ainda não tem conteúdo.")}</Text>}
-                <Text size="sm" c="dimmed" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{selected.instructions || selected.title}</Text>
-                <Group gap="xs" align="flex-end">
-                  <Select
-                    size="xs"
-                    label={t("Agente")}
-                    data={opcoesDeAgente}
-                    value={agenteEscolhido ?? agenteDoArtifact}
-                    onChange={setAgenteEscolhido}
-                    allowDeselect={false}
-                    nothingFoundMessage={t("Nenhum agente pronto neste projeto.")}
-                  />
-                  <Button
-                    size="xs"
-                    disabled={!(agenteEscolhido ?? agenteDoArtifact)}
-                    onClick={() => {
-                      const agente = agenteEscolhido ?? agenteDoArtifact;
-                      if (agente) void gerar(selected.id, agente);
-                    }}
-                  >
-                    {t(selected.generationError ? "Tentar novamente" : "Gerar página")}
-                  </Button>
-                </Group>
-              </Stack>
-            )}
-            {selected.hasContent && (
-              <Box style={{ flex: 1, minHeight: 0, display: "flex" }}>
-                <Box style={{ flex: 1, minWidth: 0, display: "flex" }}>
-                  {mostrarPagina && <PaginaDoArtifact titulo={selected.title} html={pagina.html} />}
-                </Box>
-                {colunaAberta && (
-                  <Stack
-                    component="aside"
-                    id="artifact-alteracoes"
-                    aria-label={t("Alterações")}
-                    gap="md"
-                    p="md"
-                    w={300}
-                    style={{ flexShrink: 0, overflow: "auto", borderLeft: "1px solid var(--mantine-color-default-border)" }}
-                  >
-                    <form onSubmit={(evento) => { evento.preventDefault(); pedirAlteracao(); }}>
-                      <Stack gap="sm">
-                        <Textarea
-                          label={t("Pedir alterações ao agente")}
-                          placeholder={t("Ex.: troque a tabela por um gráfico")}
-                          autosize
-                          minRows={5}
-                          maxRows={14}
-                          disabled={gerando}
-                          value={alteracao}
-                          onChange={(evento) => {
-                            const texto = evento.currentTarget.value;
-                            setAlteracoes((atual) => ({ ...atual, [selected.id]: texto }));
-                          }}
-                          onKeyDown={(evento) => {
-                            if (evento.key !== "Enter" || evento.shiftKey || evento.nativeEvent.isComposing) return;
-                            evento.preventDefault();
-                            pedirAlteracao();
-                          }}
-                        />
-                        <Select
-                          label={t("Agente")}
-                          data={opcoesDeAgente}
-                          value={agenteDaAlteracao}
-                          onChange={setAgenteEscolhido}
-                          allowDeselect={false}
-                          disabled={gerando || agentes.length === 0}
-                          placeholder={agentes.length === 0 ? t("Nenhum agente pronto neste projeto.") : undefined}
-                        />
-                        <Button type="submit" leftSection={<IconSend size={14} />} disabled={!podeAlterar}>
-                          {t("Enviar pedido")}
-                        </Button>
-                      </Stack>
-                    </form>
-                    {avisosDaGeracao}
-                  </Stack>
-                )}
+          <Box style={{ flex: 1, minHeight: 0, display: "flex" }}>
+            <Stack gap={0} style={{ flex: 1, minWidth: 0 }}>
+              {/* Com a conversa aberta, o andamento e as falhas aparecem nela. */}
+              {!colunaAberta && Boolean(avisosDaGeracao) && <Stack gap="sm" p="md">{avisosDaGeracao}</Stack>}
+              {selected.hasContent
+                ? mostrarPagina && <PaginaDoArtifact titulo={selected.title} html={pagina.html} />
+                : gerando
+                  ? colunaAberta && (
+                    <Stack align="center" justify="center" gap="sm" p="md" style={{ flex: 1 }}>
+                      <Loader size="sm" />
+                      <Text size="sm" c="dimmed" ta="center">{t("A página aparece aqui quando o agente terminar.")}</Text>
+                    </Stack>
+                  )
+                  : (
+                    <Stack align="center" justify="center" gap="sm" p="md" style={{ flex: 1 }}>
+                      <Text size="sm">{t("Este artifact ainda não tem conteúdo.")}</Text>
+                      <Button size="xs" disabled={!agenteDoArtifact} onClick={() => {
+                        if (agenteDoArtifact) void criarPagina(selected, agenteDoArtifact);
+                      }}>
+                        {t("Gerar página")}
+                      </Button>
+                    </Stack>
+                  )}
+            </Stack>
+            {colunaAberta && conversaPronta === selected.id && (
+              <Box
+                component="aside"
+                id="artifact-conversa"
+                aria-label={t("Conversa")}
+                style={{ width: "clamp(320px, 34%, 440px)", flexShrink: 0, display: "flex", flexDirection: "column", minHeight: 0, borderLeft: "1px solid var(--mantine-color-default-border)" }}
+              >
+                <ChatCentralConectado
+                  key={selected.id}
+                  compact
+                  chatOnly={false}
+                  projetoAtual={project}
+                  messageKey={chaveArtifact(selected.id)}
+                  threadViewId={raizDaConversa(selected.id)}
+                  externalRunning={gerando}
+                  conversaExterna={acoesDaConversa}
+                  keepToolActivityInChat={keepToolActivityInChat}
+                />
               </Box>
             )}
-          </>
+          </Box>
         )}
       </Stack>
     );

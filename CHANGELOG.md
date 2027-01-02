@@ -11,7 +11,7 @@ O projeto segue o fluxo de releases da organização **agork-work** (ver `.skill
 ### Adicionado
 - Criação de threads independentes por agentes (`create_thread`, `list_threads`, `read_thread`), política por projeto e servidor MCP HTTP local (#180).
 - Substituição de **Report Artifact** por **Artifacts** com **Project report** fixo, schema SQLite de artifacts/versões/agendamentos e lista dedicada (#181).
-- **Artifacts**: coluna à direita da página aberta para pedir alterações ao agente. Ele parte da versão atual e gera uma nova (#200).
+- **Artifacts**: conversa à direita da página, com o mesmo componente do chat. O agente responde primeiro, e a página muda quando ele termina; perguntas são respondidas sem mexer nela. A conversa fica salva e usa a skill `artifact-pages`, quando instalada (#200).
 
 ### Alterado
 - A coluna lateral não tem mais o seletor Chat/Código. "Chat (sem projeto)" é a primeira opção do seletor de projeto, com ícone; escolher um projeto entra no modo dele (#164).

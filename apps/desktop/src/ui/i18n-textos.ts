@@ -1872,10 +1872,13 @@ for (const [pt, en, es] of threadTexts) {
 
 // Artifacts (#198): texto em português, inglês e espanhol.
 const artifactTexts: [string, string, string][] = [
-  ["Pedir alterações ao agente", "Ask the agent for changes", "Pedir cambios al agente"],
-  ["Ex.: troque a tabela por um gráfico", "E.g. replace the table with a chart", "Ej.: cambia la tabla por un gráfico"],
-  ["Alterações", "Changes", "Cambios"],
-  ["Enviar pedido", "Send request", "Enviar solicitud"],
+  ["Conversa", "Chat", "Conversación"],
+  ["Peça uma alteração ou pergunte sobre a página…", "Ask for a change or about the page…", "Pide un cambio o pregunta sobre la página…"],
+  ["Peça alterações ou pergunte sobre a página. Use @ para escolher o agente.", "Ask for changes or about the page. Use @ to choose the agent.", "Pide cambios o pregunta sobre la página. Usa @ para elegir el agente."],
+  ["Atualize os dados da página.", "Update the data on the page.", "Actualiza los datos de la página."],
+  ["Página atualizada · v{version}", "Page updated · v{version}", "Página actualizada · v{version}"],
+  ["A página não mudou", "The page did not change", "La página no cambió"],
+  ["A página aparece aqui quando o agente terminar.", "The page appears here when the agent finishes.", "La página aparece aquí cuando el agente termina."],
   ["Buscar artifacts...", "Search artifacts...", "Buscar artifacts..."],
   ["Buscar artifacts", "Search artifacts", "Buscar artifacts"],
   ["Novo artifact", "New artifact", "Nuevo artifact"],

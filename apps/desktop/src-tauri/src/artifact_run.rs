@@ -1,8 +1,9 @@
 //! Geração do conteúdo de um artifact por um agente (#181).
 //!
-//! A geração usa `start_run`, como uma conversa, mas não pertence ao chat: os eventos dela saem
-//! por `artifact-event`, e a página só vira uma versão depois de conferida. O agente grava em uma
-//! pasta de rascunho; se não puder gravar lá, vale o HTML escrito na resposta.
+//! A geração usa `start_run` e aparece na conversa do artifact, não no chat do projeto: os eventos
+//! dela saem por `artifact-event`. A página só vira uma versão depois de conferida, no fim da
+//! execução. O agente grava em uma pasta de rascunho; se não puder gravar lá, vale o HTML escrito
+//! na resposta. Uma resposta sem página é só conversa.
 
 use std::collections::HashMap;
 use std::fs;
@@ -47,9 +48,18 @@ pub struct Situacao {
 #[serde(rename_all = "camelCase")]
 struct ArtifactEvent<'a> {
     artifact_id: &'a str,
-    /// `progress` ou `finished`.
+    /// `run` leva em `event` um evento da execução; `finished` leva os campos do resultado.
     kind: &'a str,
-    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    event: Option<&'a RunEvent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<StatusFinal>,
+    /// Versão gravada; ausente quando o agente só respondeu.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<ErroApp>,
+    changes: &'a [FileChange],
 }
 
 fn estado() -> MutexGuard<'static, Estado> {
@@ -155,18 +165,18 @@ pub fn receber_evento(app: &AppHandle, run_id: &str, evento: &RunEvent) -> bool 
     else {
         return false;
     };
-    if let RunEvent::ToolUse { name, summary, .. } = evento {
-        let text = if summary.is_empty() {
-            name.clone()
-        } else {
-            format!("{name}: {summary}")
-        };
+    // O fim sai em `encerrar`, depois que a página foi conferida e gravada.
+    if !matches!(evento, RunEvent::Done { .. }) {
         let _ = app.emit(
             EVENTO_ARTIFACT,
             ArtifactEvent {
                 artifact_id: &artifact_id,
-                kind: "progress",
-                text,
+                kind: "run",
+                event: Some(evento),
+                status: None,
+                version: None,
+                error: None,
+                changes: &[],
             },
         );
     }
@@ -186,8 +196,10 @@ pub fn encerrar(
         return;
     };
     let resultado = match status {
-        StatusFinal::Completed => ler_entrega(&geracao.rascunho, resposta)
-            .and_then(|html| gravar_versao(app, &geracao, run_id, &html)),
+        StatusFinal::Completed => ler_entrega(&geracao.rascunho, resposta).and_then(|html| {
+            html.map(|html| gravar_versao(app, &geracao, run_id, &html))
+                .transpose()
+        }),
         StatusFinal::Cancelled => Err(ErroApp::new(
             "artifacts.cancelled",
             "a geração foi cancelada",
@@ -197,11 +209,17 @@ pub fn encerrar(
         })),
     };
     let _ = fs::remove_dir_all(&geracao.rascunho);
+    let (version, error) = match resultado {
+        Ok(versao) => (versao, None),
+        Err(erro) => (None, Some(erro)),
+    };
     {
         let mut estado = estado();
         estado.por_run.remove(run_id);
-        if let Err(erro) = resultado {
-            estado.falhas.insert(geracao.artifact_id.clone(), erro);
+        if let Some(erro) = &error {
+            estado
+                .falhas
+                .insert(geracao.artifact_id.clone(), erro.clone());
         }
         if !changes.is_empty() {
             estado.arquivos_alterados.insert(
@@ -215,7 +233,15 @@ pub fn encerrar(
         ArtifactEvent {
             artifact_id: &geracao.artifact_id,
             kind: "finished",
-            text: String::new(),
+            event: None,
+            status: Some(if error.is_some() && status == StatusFinal::Completed {
+                StatusFinal::Failed
+            } else {
+                status
+            }),
+            version,
+            error,
+            changes,
         },
     );
 }
@@ -225,7 +251,7 @@ fn gravar_versao(
     geracao: &Geracao,
     run_id: &str,
     html: &str,
-) -> Result<(), ErroApp> {
+) -> Result<i64, ErroApp> {
     let artifact_id = geracao.artifact_id.as_str();
     let html = agork_adapters::tool_sanitize::redact_common_secrets(html);
     let state = app.state::<AppState>();
@@ -256,7 +282,8 @@ fn gravar_versao(
             run_id: Some(run_id.to_owned()),
             created_at: agora_unix(),
         })
-        .map_err(ErroApp::interno)
+        .map_err(ErroApp::interno)?;
+    Ok(versao)
 }
 
 pub fn agora_unix() -> i64 {
@@ -274,8 +301,9 @@ fn hash_do_conteudo(html: &str) -> String {
     format!("{hash:016x}")
 }
 
-/// A página do rascunho ou, se o agente não gravou lá, a que está na resposta.
-fn ler_entrega(rascunho: &Path, resposta: &str) -> Result<String, ErroApp> {
+/// A página do rascunho ou, se o agente não gravou lá, a que está na resposta. `None` quando ele
+/// só conversou: respondeu uma pergunta ou pediu uma decisão.
+fn ler_entrega(rascunho: &Path, resposta: &str) -> Result<Option<String>, ErroApp> {
     let arquivo = rascunho.join("index.html");
     let gravada = fs::read(&arquivo)
         .ok()
@@ -294,11 +322,12 @@ fn ler_entrega(rascunho: &Path, resposta: &str) -> Result<String, ErroApp> {
             "artifacts.too_large",
             "a página passou do limite de 5 MB",
         )),
-        Some(html) => Ok(html),
+        Some(html) => Ok(Some(html)),
         None if houve_entrega || na_resposta.is_some() => Err(ErroApp::new(
             "artifacts.empty_page",
             "o agente entregou uma página sem conteúdo",
         )),
+        None if !resposta.trim().is_empty() && inicio_do_html(resposta).is_none() => Ok(None),
         None => Err(ErroApp::new(
             "artifacts.no_page",
             "o agente terminou sem entregar a página",
@@ -308,12 +337,16 @@ fn ler_entrega(rascunho: &Path, resposta: &str) -> Result<String, ErroApp> {
 
 /// Documento HTML completo dentro da resposta. Sem `</html>`, a resposta foi cortada.
 fn html_da_resposta(resposta: &str) -> Option<&str> {
-    let minusculas = resposta.to_ascii_lowercase();
-    let inicio = minusculas
-        .find("<!doctype html")
-        .or_else(|| minusculas.find("<html"))?;
-    let fim = minusculas.rfind("</html>")? + "</html>".len();
+    let inicio = inicio_do_html(resposta)?;
+    let fim = resposta.to_ascii_lowercase().rfind("</html>")? + "</html>".len();
     resposta.get(inicio..fim)
+}
+
+fn inicio_do_html(resposta: &str) -> Option<usize> {
+    let minusculas = resposta.to_ascii_lowercase();
+    minusculas
+        .find("<!doctype html")
+        .or_else(|| minusculas.find("<html"))
 }
 
 /// A página é mostrada sem scripts: só conta o que aparece sem eles.
@@ -348,12 +381,16 @@ fn tem_conteudo_visivel(html: &str) -> bool {
     resto.chars().any(char::is_alphanumeric)
 }
 
-/// Pedido enviado ao agente. Com `alteracao`, ele muda a versão atual em vez de só atualizar os dados.
+/// Pedido enviado ao agente. `mensagem` é o que o usuário escreveu agora na conversa; sem ela, o
+/// agente cria a página ou só atualiza os dados. `conversa` traz as mensagens anteriores.
+///
+/// As regras ficam aqui, e não só na skill `artifact-pages`, porque ela pode não estar instalada.
 pub fn montar_pedido(
     artifact: &ArtifactRecord,
     rascunho: &Path,
     tem_anterior: bool,
-    alteracao: Option<&str>,
+    mensagem: Option<&str>,
+    conversa: Option<&str>,
     hoje: &str,
 ) -> String {
     let instrucoes = if artifact.instructions.trim().is_empty() {
@@ -365,25 +402,35 @@ pub fn montar_pedido(
     let anterior = if tem_anterior {
         let arquivo = rascunho.join("anterior.html");
         let arquivo = arquivo.display();
-        if alteracao.is_some() {
-            format!("\nA versão atual está em `{arquivo}`. Parta dela, faça as alterações pedidas e mantenha o resto como está.\n")
+        if mensagem.is_some() {
+            format!("\nA versão atual está em `{arquivo}`. Para alterar a página, parta dela, faça o que foi pedido e mantenha o resto como está.\n")
         } else {
             format!("\nA versão atual está em `{arquivo}`. Mantenha o conteúdo, a estrutura e o visual dela, mesmo que diferentes do pedido acima, e atualize os dados.\n")
         }
     } else {
         String::new()
     };
-    let alteracao = alteracao.map_or_else(String::new, |texto| {
-        format!("## Alterações pedidas agora\n{}\n\n", texto.trim())
+    let conversa = conversa.map_or_else(String::new, |texto| {
+        format!("## Conversa até aqui\n{}\n\n", texto.trim())
+    });
+    let mensagem = mensagem.map_or_else(String::new, |texto| {
+        format!("## Nova mensagem do usuário\n{}\n\n", texto.trim())
     });
     format!(
-        "Crie uma página HTML para acompanhar este projeto.\n\n\
+        "Você cuida de uma página HTML que acompanha este projeto e conversa com o usuário sobre ela. Siga a skill /artifact-pages se ela estiver carregada.\n\n\
          ## Título\n{titulo}\n\n\
          ## O que a página deve mostrar\n{instrucoes}\n\n\
-         {alteracao}\
+         {conversa}\
+         {mensagem}\
+         ## Como responder\n\
+         O usuário lê sua resposta em um chat ao lado da página.\n\
+         1. Responda primeiro: antes de usar ferramentas, diga em uma ou duas frases o que entendeu e o que vai fazer.\n\
+         2. Se a mensagem for só uma pergunta ou um comentário, responda e termine sem gravar a página. Se faltar uma decisão que muda o resultado, pergunte e termine sem gravar.\n\
+         3. Nos outros casos, grave a página. Ela só aparece para o usuário quando você termina.\n\
+         4. Termine com um resumo curto do que mudou na página e do que ficou sem dados.\n\n\
          ## Entrega\n\
          Grave a página completa em `{destino}`.\n\
-         Se não puder gravar nesse caminho, responda com o documento HTML inteiro, de `<!doctype html>` a `</html>`.\n\
+         Não cole o HTML na resposta. Só se não puder gravar nesse caminho, responda com o documento HTML inteiro, de `<!doctype html>` a `</html>`.\n\
          {anterior}\n\
          ## Conteúdo\n\
          - Hoje é {hoje}. Mostre a data dos dados na página.\n\
@@ -396,7 +443,7 @@ pub fn montar_pedido(
          - Sem endereços externos de estilo, fonte ou imagem. Imagens, só em `data:`.\n\
          - Precisa funcionar de 480 a 1600 px de largura, com bom contraste.\n\
          - Siga o tema do app com as variáveis que ele já define: `--artifact-bg`, `--artifact-surface`, `--artifact-text`, `--artifact-muted`, `--artifact-border`, `--artifact-accent`, `--artifact-success`, `--artifact-warning`, `--artifact-danger` e `--artifact-font`. Não as redefina. Só use outras cores se o pedido acima solicitar ou se a versão atual já usar.\n\n\
-         Não altere, crie nem apague arquivos do projeto. Não faça perguntas: decida e entregue a página.",
+         Não altere, crie nem apague arquivos do projeto.",
         titulo = artifact.title.trim(),
         destino = destino.display(),
     )
@@ -418,16 +465,21 @@ mod tests {
     #[test]
     fn usa_a_pagina_gravada_ou_a_da_resposta() {
         let pasta = pasta();
+        let ler = |resposta: &str| {
+            ler_entrega(&pasta, resposta)
+                .expect("entrega")
+                .expect("página")
+        };
         let resposta = format!("Pronto:\n```html\n{PAGINA}\n```\nAté mais.");
-        assert_eq!(ler_entrega(&pasta, &resposta).expect("resposta"), PAGINA);
+        assert_eq!(ler(&resposta), PAGINA);
 
         // Arquivo vazio não esconde a página que veio na resposta.
         fs::write(pasta.join("index.html"), "").expect("vazio");
-        assert_eq!(ler_entrega(&pasta, &resposta).expect("resposta"), PAGINA);
+        assert_eq!(ler(&resposta), PAGINA);
 
         let gravada = PAGINA.replace("PRs", "Gravada");
         fs::write(pasta.join("index.html"), &gravada).expect("página");
-        assert_eq!(ler_entrega(&pasta, &resposta).expect("arquivo"), gravada);
+        assert_eq!(ler(&resposta), gravada);
         fs::remove_dir_all(pasta).expect("limpa");
     }
 
@@ -435,7 +487,11 @@ mod tests {
     fn recusa_entrega_sem_pagina_ou_vazia() {
         let pasta = pasta();
         let codigo = |resposta: &str| ler_entrega(&pasta, resposta).expect_err("recusa").code;
-        assert_eq!(codigo("Criei a página."), "artifacts.no_page");
+        assert_eq!(
+            ler_entrega(&pasta, "Qual período?").expect("conversa"),
+            None
+        );
+        assert_eq!(codigo(" "), "artifacts.no_page");
         assert_eq!(
             codigo("<!doctype html><html><body><h1>Cortada"),
             "artifacts.no_page"
@@ -488,18 +544,30 @@ mod tests {
             deleted_at: None,
         };
         let pasta = Path::new("rascunho");
-        let pedido = montar_pedido(&artifact, pasta, false, None, "2027-01-02");
+        let pedido = montar_pedido(&artifact, pasta, false, None, None, "2027-01-02");
         assert!(pedido.contains("PRs abertos por autor"));
         assert!(pedido.contains(&pasta.join("index.html").display().to_string()));
         assert!(pedido.contains("2027-01-02"));
         assert!(!pedido.contains("anterior.html"));
-        assert!(!pedido.contains("Alterações pedidas"));
-        let atualizar = montar_pedido(&artifact, pasta, true, None, "");
+        assert!(!pedido.contains("## Nova mensagem") && !pedido.contains("## Conversa"));
+        assert!(pedido.contains("skill /artifact-pages se"));
+        let atualizar = montar_pedido(&artifact, pasta, true, None, None, "");
         assert!(atualizar.contains("anterior.html") && atualizar.contains("atualize os dados"));
-        let alterar = montar_pedido(&artifact, pasta, true, Some(" Troque por gráfico "), "");
-        assert!(alterar.contains("## Alterações pedidas agora\nTroque por gráfico\n\n## Entrega"));
-        assert!(alterar.contains("PRs abertos por autor") && alterar.contains("Parta dela"));
+        let alterar = montar_pedido(
+            &artifact,
+            pasta,
+            true,
+            Some(" Troque por gráfico "),
+            Some("Ana:\nOi"),
+            "",
+        );
+        assert!(alterar.contains(
+            "## Conversa até aqui\nAna:\nOi\n\n## Nova mensagem do usuário\nTroque por gráfico\n\n## Como responder"
+        ));
+        assert!(alterar.contains("PRs abertos por autor") && alterar.contains("parta dela"));
         artifact.instructions.clear();
-        assert!(montar_pedido(&artifact, pasta, false, None, "").contains("deve mostrar\nResumo"));
+        assert!(
+            montar_pedido(&artifact, pasta, false, None, None, "").contains("deve mostrar\nResumo")
+        );
     }
 }

@@ -70,6 +70,7 @@ const NovaSkillModal = lazy(() => import("./ui/NovaSkillModal").then((module) =>
 const InitialSetupWizard = lazy(() => import("./ui/InitialSetupWizard").then((module) => ({ default: module.InitialSetupWizard })));
 const SettingsModal = lazy(() => import("./ui/SettingsModal").then((module) => ({ default: module.SettingsModal })));
 const ArtifactsWorkspace = lazy(() => import("./ui/ArtifactsWorkspace").then((module) => ({ default: module.ArtifactsWorkspace })));
+const ArtifactConversas = lazy(() => import("./ui/ArtifactConversas").then((module) => ({ default: module.ArtifactConversas })));
 const ChatCentralConectado = lazy(() => import("./ui/ChatCentralConectado").then((module) => ({ default: module.ChatCentralConectado })));
 
 // Cabe o cabeçalho da coluna ao lado dos botões nativos do macOS.
@@ -1937,6 +1938,7 @@ export default function App() {
 
   return (
     <I18nProvider language={preferencias.language}>
+    <Suspense fallback={null}><ArtifactConversas /></Suspense>
     <ConfirmacaoProvider>
       <SudoPrompt />
     <UpdateModal
@@ -2132,6 +2134,7 @@ export default function App() {
                   <Box style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
                     <ArtifactsWorkspace
                       project={reportArtifactProject}
+                      keepToolActivityInChat={preferencias.keepToolActivityInChat !== false}
                       qualityResults={quality.results}
                       threads={threadsPorProjeto[reportArtifactProject.root] ?? []}
                       messages={mensagensPorProjeto[reportArtifactProject.root] ?? []}
